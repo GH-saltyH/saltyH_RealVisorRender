@@ -57,7 +57,7 @@ float4 r2TailHead(int2 s, float4 st, R2Tail T, out float vms, out float dRr) {  
     float arcTot = length(T.q1) + length(T.q2 - T.q1) + length(T.q3 - T.q2);
     return float4(0.5 * min(RW2.y, RW2.x), RW2.y, RW2.x, min(T.L, arcTot - rmm) - dRr);
 }
-void r2TailRiv(int2 s, float4 st, float4 HD, float vms, float2 totMM, float vt, out float4 PP, out float4 PH, out float vph) {
+void r2TailRiv(int2 s, float4 st, float4 HD, float vms, float2 totMM, float vt, bool shrink, out float4 PP, out float4 PH, out float vph) {
     float rmm = r2RadiusMM(st.z);
     float2 h0 = (float2(s) + st.xy) * gR2CellSizeMM;
     // L2b: the head's REAR rim angle (theta_drop - hysteresis / 2: the sliding head recedes at its rear)
@@ -73,6 +73,15 @@ void r2TailRiv(int2 s, float4 st, float4 HD, float vms, float2 totMM, float vt, 
     hwR *= (gR2TailWidthK / max(gR2TrailWidthK, 1e-3)) * (Ws / max(rmm, 1e-3));
     hwR = max(hwR, 0.2 * Ws);                                    // a slowing head keeps a rivulet (it decays with L)
     hR = max(hR, 0.25 * hwR * gR2TrailSlopeMax);
+    // F3 WATER-CARRYING SECTION (docs/RAINFX_V2_TRAIL_REVIEW3.md section 76): the rivulet is as wide as the water it holds -- the
+    // tail water Vt (B4a) over its length gives the section area A = Vt / L; a circular-arc section of the receding angle
+    // (h = hw tan(theta_r / 2), A = (4/3) h hw) -> hw = sqrt(3 A / (4 tan(theta_r / 2))). The Landau-Levich rule above stays the
+    // floor (a thin deposit); a drop that has gathered much water runs a broad stream (reference: 5-10 % of the frame).
+    float tR = tan(0.5 * r2RecedeRad(r2Wet(Fh)));
+    float aSec = vt / max(HD.w + max(HD.z - rmm, 0.0), 0.5);
+    float hwV = min(sqrt(max(3.0 * aSec / (4.0 * max(tR, 0.02)), 0.0)), 0.7 * Ws);
+    hwR = max(hwR, hwV);
+    hR = max(hR, hwV * tR);
     // L2 (section 57): the neck starts at the head centre with half-width W. L2b (section 58): its height is the head cap's own
     // height at rho_n = gR2TailNeckRho of the radius (L2 used the full apex W tan(theta / 2): the cylinder then lay ABOVE the
     // whole rear half of the spherical head, which vanished under its tail -- user 2026-11-25). Now the head stays on top over
@@ -80,13 +89,10 @@ void r2TailRiv(int2 s, float4 st, float4 HD, float vms, float2 totMM, float vt, 
     float rn = saturate(gR2TailNeckRho);
     float hc = Ws * (sqrt(max(1.0 - rn * rn * s30 * s30, 0.0)) - c30) / s30;
     vph = 1.7 * (float)(s.x + 3 * s.y);
-    // B4c (section 64): Lb = the part the head still feeds at its present speed (L_eq of r2TailUpdate, from the drawn rear edge);
-    // the rest of the visible length is the left-behind rivulet, drawn breaking up (r2TailProf)
-    float rT = r2RadiusMM(st.z + vt);                             // the cells update uses the TOTAL water (head + tail, B4a)
-    float sRb = r2TailExcess(rT, vms, r2Wet(Fh), 0.0);
-    float Leq = 1.05 * min(min(gR2TailK * rT * max(sRb - 1.0, 0.0), gR2TailMax * rT), R2_TAIL_RANGE - rT - 1.0);   // 5 %: no
-                                                                  // break zone on a steady tail (field read at the head vs cell)
-    float LbF = gR2TailBreakT > 1e-3 ? saturate(max(Leq - (HD.z - rmm), 0.0) / max(HD.w, 1e-3)) : 1.0;
+    // B4c (section 64): the left-behind rivulet beyond Lb is drawn breaking up (r2TailProf)
+    // B4f (section 77): the break-up zone exists only while the cells flagged the tail as left behind (stored, hysteresis); it is
+    // then the far half of the visible tail (the end recedes over tailBreakT through it) -- no per-frame L_eq any more
+    float LbF = shrink ? 0.5 : 1.0;
     PP = float4(Rr, Ws, 8.0 * LbF, hwR);                         // L2: x = distance rear edge -> head centre; B4c: z = 8 Lb / Lv
     PH = float4(hc, hR, HD.w, 1.0 / max(9.0 * hwR, 0.05));
 }
@@ -109,8 +115,13 @@ float4 main(PS_IN pin) {
                 float vms, dRr;
                 float4 HD = r2TailHead(s, st, T, vms, dRr);
                 float4 PP = float4(0, 0, 0, 0), PH = float4(0, 0, 0, 0); float vph = 0.0;
-                r2TailRiv(s, st, HD, vms, totMM, T.Vt, PP, PH, vph);
-                if (HD.w >= 0.05) res = r2TailTPPack(PP, PH, vph);
+                r2TailRiv(s, st, HD, vms, totMM, T.Vt, T.shrink, PP, PH, vph);
+                // F1 (section 74): the water of the rivulet runs toward the head at the film-law speed of its depth (air shear +
+                // gravity, projected on the tail, toward the head), never faster than the head itself
+                float2 dT = length(T.q1) > 1e-4 ? -normalize(T.q1) : float2(0, 1);      // tail -> head direction
+                float2 tH = ((float2(s) + st.xy) * gR2CellSizeMM) / totMM;
+                float vF = clamp(dot(r2FilmVelocity(tH, max(PH.y, 0.005)) * totMM, dT), 0.0, vms * 1000.0);
+                if (HD.w >= 0.05) res = r2TailTPPack(PP, PH, vph, vF);
             }
         }
     }
@@ -120,8 +131,14 @@ float4 main(PS_IN pin) {
         float texMM = max(totMM.x / ttSize.x, totMM.y / ttSize.y);
         int2 tc = int2((uint2)int2(t * gR2Cells) >> 2);
         float bestS = -1e9;
-        [loop] for (uint it = 0u; it < 81u; ++it) {          // B3c: one flat loop over the 9 x 9 tiles (FXC /O3 stack overflow on the nested pair)
-            int tx = (int)(it % 9u) - 4, ty = (int)(it / 9u) - 4;
+        // B4j (docs/RAINFX_V2_TRAIL_REVIEW3.md section 82): the search window is +-R tiles around the texel (1 tile = 4 cells, about
+        // 4.6 mm). R = 4 covered only 18.4-23 mm (Chebyshev, tile aligned): a texel farther from the head than that never found the
+        // tail -> the far end of a long tail (r + L + neck up to about 29 mm) was cut along a tile edge (a straight line) and the cut
+        // jumped one tile (4.6 mm) whenever the head crossed a tile row (game 2026-11-29: stair-step tail motion, flat cut ends).
+        // R = 7 covers >= 32 mm (crumbs <= 24 mm + neck 4 + texel). Default 5 (user 2026-11-29: 5 already relieves it, 0.137 ms vs 0.206 at 7).
+        uint sR = (uint)clamp(gR2TailSearch, 4.0, 8.0), sN = 2u * sR + 1u;
+        [loop] for (uint it = 0u; it < sN * sN; ++it) {          // B3c: one flat loop over the tiles (FXC /O3 stack overflow on the nested pair)
+            int tx = (int)(it % sN) - (int)sR, ty = (int)(it / sN) - (int)sR;
             int2 tt = tc + int2(tx, ty);
             if (any(tt < int2(0, 0)) || any(tt >= tn)) continue;
             float4 b = txR2Big.Load(int3(tt, 0));
@@ -157,11 +174,15 @@ float4 main(PS_IN pin) {
             float a = bArc - rear - dRr;                             // B3c: mm behind the DRAWN rear edge
             if (a < -HD.z || a > HD.w) continue;                     // L2: from the head centre / past the end
             float4 PP = float4(0, 0, 0, 0), PH = float4(0, 0, 0, 0); float vph = 0.0;
-            r2TailRiv(s, st, HD, vms, totMM, T.Vt, PP, PH, vph);
-            float2 wh = r2TailProf(a, dot(bQ, bT) * PH.w, vph, PP, PH);
+            r2TailRiv(s, st, HD, vms, totMM, T.Vt, T.shrink, PP, PH, vph);
+            float2 wh = r2TailProf(a, dot(bQ, bT) * PH.w, vph, PP, PH, 0.0);   // (selection only: the static profile)
             float w = wh.x, h = wh.y;
             if (w < 0.02 || bd > w + texMM) continue;
-            float sc = bd < w ? h * (1.0 - (bd / w) * (bd / w)) : -(bd - w);
+            // B4g (docs/RAINFX_V2_TRAIL_REVIEW3.md section 78): ONE tail line per texel. A texel outside every tail used to go to the
+            // tail with the nearest EDGE (-(d - w)): a broad stream / neck 1-2 mm away beat a thin rivulet 0.5 mm away, and as the
+            // heads moved the owner of the texels around a thin tail flipped frame to frame -> its pieces blinked. Outside every
+            // tail the nearest CENTRE LINE owns the texel now (a broad tail still owns the texels inside it: positive score).
+            float sc = bd < w ? h * (1.0 - (bd / w) * (bd / w)) : -bd;
             if (sc > bestS) {
                 bestS = sc;
                 int tIdx = tt.x + tn.x * tt.y;

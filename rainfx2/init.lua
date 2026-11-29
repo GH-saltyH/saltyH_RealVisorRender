@@ -111,7 +111,7 @@ local DEFAULTS = {
   growTime = 0.06, fadeTime = 0.10,          -- s: newborn drops grow in, swept drops fade out
   trailWidthK = 0.5,
   coatOn = true, coatWear = 0.3, coatWearRate = 0.0, testDirt = 0.0, dirtMM = 3.0, coatKD = 0.5, coatKC = 0.5, coatKM = 0.4, coatTauA = 1.0, coatTauR = 20.0,   -- B1d coat state
-  tailOn = true, tailWet = true, tailWetT = 1.0, tailMass = true, tailBreakT = 0.6, tailNeckRho = 0.75, tailK = 4.0, tailMax = 20.0, tailWidthK = 0.6, tailTau = 0.1, tailFlat = 0.85, headRound = 1.0, surfH = true, surfK = 0.04, rimPhys = true, steep = true, cubeK = 0.7, cubeMip = 2.0, imgPupilMM = 0.0, lensStable = true, sceneCompress = true, compressK = 0.01, bondFlatK = 0.5,   -- B1 drop tails (docs/RAINFX_V2_TRAIL_REVIEW3.md section 11)
+  tailOn = true, tailShare = 0.25, tailWedge = 0.3, tailWaveK = 0.35, tailWet = true, tailWetT = 1.0, tailMass = true, tailBreakT = 0.0, tailSearch = 5, tailNeckRho = 0.75, tailK = 4.0, tailMax = 20.0, tailWidthK = 0.6, tailTau = 0.1, tailFlat = 0.85, headRound = 1.0, surfH = true, surfK = 0.04, rimPhys = true, steep = true, cubeK = 0.7, cubeMip = 2.0, imgPupilMM = 0.0, lensStable = true, sceneCompress = true, compressK = 0.01, bondFlatK = 0.5,   -- B1 drop tails (docs/RAINFX_V2_TRAIL_REVIEW3.md section 11)
   -- trail water (rule_trail; rev47j width 0.35 -> 0.5 r: reference ~1/4 of the head)
   surfThetaRDeg = 40.0,   -- FILM-UNIFY A (docs/RAINFX_V2_FILM_UNIFY_PLAN.md): ONE receding angle of the coat (user 2026-11-13); trailThetaRDeg,
                           -- filmRecedeDeg and hysteresisDeg are derived from it every frame (R2:syncSurface)
@@ -464,7 +464,11 @@ local function sceneValuesImpl(self, v)
   v.gR2TrailThetaRDeg = p.trailThetaRDeg
   v.gR2TrailWetK = p.trailWetK
   v.gR2TailOn = p.tailOn == false and 0 or 1                     -- B1 drop tails (S quarter 3)
-  v.gR2TailBreakT = p.tailBreakT or 0.6                           -- B4c (section 64): left-behind rivulet recedes / breaks over this time (s)
+  v.gR2TailShare = p.tailShare or 0.25                            -- F3 (section 76): share of a stretched drop's water in its stream
+  v.gR2TailWedge = p.tailWedge or 0.3                             -- F3: the neck narrows over this share of the tail (wedge)
+  v.gR2TailWaveK = p.tailWaveK or 0.35                             -- F1 / F2 (section 74): travelling depth waves of the rivulet / neck
+  v.gR2TailSearch = p.tailSearch or 5                              -- B4j (section 82): tailtex tile search radius (tiles of 4.6 mm; 4 = old, cut long tails)
+  v.gR2TailBreakT = p.tailBreakT or 0.0                           -- B4c (section 64): left-behind rivulet recedes / breaks over this time (s)
   v.gR2TailWetT = p.tailWetT or 1.0                               -- B5a2 (section 72): the passed tail's film keeps the path haze-free / wet (s)
   v.gR2TailWetK = p.tailWet == false and 0 or 1                  -- TA2: the visible tail wets the coat (wetting memory M)
   v.gR2TailMass = p.tailMass == false and 0 or 1                 -- B4a (TRAIL_REVIEW3 section 63): the tail holds its own water (head = total - Vt)
@@ -1003,7 +1007,11 @@ function R2:simulate(sim)
     local ps = self.passSeed
     if not ps then ps = newPass(self, self.src.seed, 'seed'); self.passSeed = ps end
     sceneValues(self, ps.values)
-    ps.values.gR2SeedMode = 0
+    ps.values.gR2SeedMode = self.ladderMode or 0   -- B4g: -1 = tail merge test
+    ps.values.gR2LabOcc = p.labOcc                 -- (the seed shader reads the look-lab values too: unset -> compile error when the
+    ps.values.gR2LabRMinMM = p.labRMinMM           --  ladder / tail-merge test created the pass first)
+    ps.values.gR2LabRMaxMM = p.labRMaxMM
+    self.ladderMode = nil
     if run(self.S[3 - self.si], ps) then self.si = 3 - self.si end
   end
   -- rev13: coalescence runs FIRST (on last frame's state). The merge may leave a drop
@@ -1178,6 +1186,9 @@ local function candValues(self, v)
   v.gR2CapVolume = p.capVolume ~= false and 1 or 0
   v.gR2BigOn, v.gR2BigRMM = p.bigOn and self.BG and 1 or 0, p.bigRMM or 0.8   -- rev48-R7a
   v.gR2KernelScale = p.kernelScale
+  v.gR2TailWaveK = p.tailWaveK or 0.35   -- F1 / F2 (section 74): travelling depth waves (visor = tailtex)
+  v.gR2TailWedge = p.tailWedge or 0.3    -- F3 (section 76): wedge neck (visor = tailtex)
+  v.gR2Time = self.wobbleT or 0            -- F1: the wave clock (tgshared r2TailProf) -- the record pass (rec) compiles it too
   v.gR2TailFlat = p.tailFlat or 0.85     -- B3e: rivulet section flatness (beta along the neck; 0 = dome like the head)
   v.gR2HeadRound = p.headRound or 1.0   -- B3f: sliding head round at its front (0 = symmetric ellipse)
   v.gR2Steep = p.steep ~= false and 1 or 0       -- R-steep: lens reflected ray exits the opposite side of the cap
@@ -1540,6 +1551,25 @@ function R2:offscreenTestUI()
 end
 
 -- UI-1: one collapsible section with a fixed gap before it (layout policy, R2:ui)
+-- UI-2 (2026-11-29 review): a slider shows only what fits its width -- a value placed in the middle / at the end of a long
+-- sentence was cut off together with the text. The value goes FIRST ('0.35 | sentence'), the full sentence with the value is
+-- the tooltip. Same returns as ui.slider (value, changed).
+local function uiSlider(id, value, mn, mx, fmt, power)
+  local disp = fmt
+  if type(fmt) == 'string' then
+    local s, e = fmt:find('%%[-+ #0]*%d*%.?%d*[dfgeis]')
+    if s and s > 1 then
+      local rest = (fmt:sub(1, s - 1) .. '#' .. fmt:sub(e + 1)):gsub('^%s+', '')
+      disp = fmt:sub(s, e) .. '  | ' .. rest
+    end
+  end
+  local v, ch = ui.slider(id, value, mn, mx, disp, power)
+  if type(fmt) == 'string' and ui.itemHovered() then
+    local ok, txt = pcall(string.format, fmt, v)
+    ui.setTooltip(ok and txt or fmt)
+  end
+  return v, ch
+end
 local UI_GAP = 8
 -- UI-1b: information lines carry a marker so they read apart from checkboxes / sliders
 local function uiInfo(t) ui.text('> ' .. t) end
@@ -1563,13 +1593,13 @@ function R2:ui()
   -- motion -> births -> trails / sheet -> look -> tests / metrics / diagnostics); the same gap before every section;
   -- slider ids are unique (##rfx2 + short key) -- duplicated ids made two sliders share one ImGui state.
   uiSection('Rain input', false, function()
-    s.rainExposure = ui.slider('##rfx2exp', s.rainExposure, 0, 1.5, 'Rain exposure (1 = physical): %.2f')
-    self.p.rainSpreadDeg = ui.slider('##rfx2rsd', self.p.rainSpreadDeg, 0, 40, 'Rain direction spread (gusts): %.0f deg')
-    self.p.crownMM = ui.slider('##rfx2cr', self.p.crownMM, 0, 60, 'Helmet crown runoff over the visor top (at rest): %.0f mm catch')
-    self.p.rainWindK = ui.slider('##rfx2rwk', self.p.rainWindK or 0.6, 0, 1, 'Rain drift by the wind (helmet height / shelter): %.2f')
+    s.rainExposure = uiSlider('##rfx2exp', s.rainExposure, 0, 1.5, 'Rain exposure (1 = physical): %.2f')
+    self.p.rainSpreadDeg = uiSlider('##rfx2rsd', self.p.rainSpreadDeg, 0, 40, 'Rain direction spread (gusts): %.0f deg')
+    self.p.crownMM = uiSlider('##rfx2cr', self.p.crownMM, 0, 60, 'Helmet crown runoff over the visor top (at rest): %.0f mm catch')
+    self.p.rainWindK = uiSlider('##rfx2rwk', self.p.rainWindK or 0.6, 0, 1, 'Rain drift by the wind (helmet height / shelter): %.2f')
   end)
   uiSection('Spray and haze (SP0 / SP1 / H1)', true, function()
-    s.sprayK = ui.slider('##rfx2sk', s.sprayK, 0, 5, 'Spray gain (cars ahead / road spray; 0 hides spray): %.2f')
+    s.sprayK = uiSlider('##rfx2sk', s.sprayK, 0, 5, 'Spray gain (cars ahead / road spray; 0 hides spray): %.2f')
     local si, st, d = self.sprayInfo or {}, self.stats, self.diag
     uiInfo(string.format('Wheel water (mm): own front %.2f  rear %.2f | lead %.2f  pack max %.2f  any car <60 m %.2f',
       si.selfFrontMM or -1, si.selfRearMM or -1, si.leadWaterMM or -1, si.packWaterMM or -1, si.aheadWaterMM or -1))
@@ -1581,40 +1611,40 @@ function R2:ui()
     if ui.checkbox('Spray torn by the air as it is made (SP0: median from We 12 at the car speed)', self.p.sprayAeroDn ~= false) then
       self.p.sprayAeroDn = self.p.sprayAeroDn == false
     end
-    self.p.sprayAeroC = ui.slider('##rfx2sac', self.p.sprayAeroC or 0.39, 0.1, 1.0, 'Spray median / largest stable size (SP0): %.2f')
-    self.p.sprayVRelK = ui.slider('##rfx2svr', self.p.sprayVRelK or 0.8, 0.3, 1.2, 'Spray impact speed / air speed (SP1): %.2f')
+    self.p.sprayAeroC = uiSlider('##rfx2sac', self.p.sprayAeroC or 0.39, 0.1, 1.0, 'Spray median / largest stable size (SP0): %.2f')
+    self.p.sprayVRelK = uiSlider('##rfx2svr', self.p.sprayVRelK or 0.8, 0.3, 1.2, 'Spray impact speed / air speed (SP1): %.2f')
     local stt = self.stats or {}
     uiInfo(string.format('Spray median %.3f mm | haze share %.2f, drawn piece %.4f mm3 | rain haze %.4f mm/s',
       stt.sprayDnMM or 0, stt.sprayHazeShare or 0, stt.sprayPieceMM3 or 0, stt.hazeMMs or 0))
     uiInfo(string.format('H3: spray pieces < a_max -> micro layer %.3f of the spray water, arriving r %.3f mm (cell drops >= %.2f mm)',
       stt.sprayCoarseShare or 0, stt.coarseInRMM or 0, self.p.microSplitMM or 0))
-    self.p.hazeK = ui.slider('##rfx2hzk', self.p.hazeK or 1.0, 0, 1.5, 'Haze of sub-visible micro drops (H1): %.2f')
-    self.p.hazeAMM = ui.slider('##rfx2hza', self.p.hazeAMM or 0.015, 0.005, 0.04, 'Haze micro cap radius (H1): %.3f mm')
+    self.p.hazeK = uiSlider('##rfx2hzk', self.p.hazeK or 1.0, 0, 1.5, 'Haze of sub-visible micro drops (H1): %.2f')
+    self.p.hazeAMM = uiSlider('##rfx2hza', self.p.hazeAMM or 0.015, 0.005, 0.04, 'Haze micro cap radius (H1): %.3f mm')
     if ui.checkbox('Saturated haze coalesces into drops (H1b)', self.p.hazeNuc ~= false) then self.p.hazeNuc = self.p.hazeNuc == false end
-    self.p.hazeNucTau = ui.slider('##rfx2hnt', self.p.hazeNucTau or 0.3, 0.05, 3, 'Haze coalescence time (H1b): %.2f s')
+    self.p.hazeNucTau = uiSlider('##rfx2hnt', self.p.hazeNucTau or 0.3, 0.05, 3, 'Haze coalescence time (H1b): %.2f s')
     if ui.checkbox('Coalescence on surface defect sites (N1; off = every saturated cell alike -> lattice)', self.p.hazeNucSite ~= false) then
       self.p.hazeNucSite = self.p.hazeNucSite == false
     end
-    self.p.haloK = ui.slider('##rfx2hlk', self.p.haloK or 0.5, 0, 1.5, 'Wipe halo: outer edge at r x (1 + %.2f) + outer offset (N2)')
-    self.p.haloInMM = ui.slider('##rfx2hli', self.p.haloInMM or 0.1, 0, 0.5, 'Wipe halo: fully clean to r + %.2f mm (N2)')
-    self.p.haloOutMM = ui.slider('##rfx2hlo', self.p.haloOutMM or 0.4, 0, 1.0, 'Wipe halo: outer offset %.2f mm (N2)')
+    self.p.haloK = uiSlider('##rfx2hlk', self.p.haloK or 0.5, 0, 1.5, 'Wipe halo: outer edge at r x (1 + %.2f) + outer offset (N2)')
+    self.p.haloInMM = uiSlider('##rfx2hli', self.p.haloInMM or 0.1, 0, 0.5, 'Wipe halo: fully clean to r + %.2f mm (N2)')
+    self.p.haloOutMM = uiSlider('##rfx2hlo', self.p.haloOutMM or 0.4, 0, 1.0, 'Wipe halo: outer offset %.2f mm (N2)')
     local mic = self:microAtlas()
     if ui.checkbox('Micro-drop layer (H3 atlas; off = flat H1 veil)', self.p.microOn ~= false) then self.p.microOn = self.p.microOn == false end
     if not mic then uiInfo('H3 atlas missing: texture/RAINFX_MicroDrops.dds + .json (docs/tools/rainfx2_bake_microdrops.py)') end
-    self.p.microBias = ui.slider('##rfx2mib', self.p.microBias or 0, -3, 4, 'Micro size bias (DEBUG, 0 = physical): %.1f octaves')
-    self.p.microRefract = ui.slider('##rfx2mir', self.p.microRefract or 1.0, 0, 2, 'Micro lens slope gain: %.2f')
+    self.p.microBias = uiSlider('##rfx2mib', self.p.microBias or 0, -3, 4, 'Micro size bias (DEBUG, 0 = physical): %.1f octaves')
+    self.p.microRefract = uiSlider('##rfx2mir', self.p.microRefract or 1.0, 0, 2, 'Micro lens slope gain: %.2f')
     if ui.checkbox('Micro drops in the one water surface (M-H: same lens / height field as the cell drops; off = own lens layer)', self.p.microH ~= false) then self.p.microH = self.p.microH == false end
-    self.p.microResPx = ui.slider('##rfx2mip', self.p.microResPx or 2.0, 0.1, 4, 'Smallest micro drop drawn (radius): %.2f px (smaller ones = haze veil)')
-    self.p.microHaloK = ui.slider('##rfx2mih', self.p.microHaloK or 0.5, 0, 2, 'Micro drop wipe halo: %.2f x size')
-    self.p.microHaloPx = ui.slider('##rfx2mhp', self.p.microHaloPx or 1.5, 0, 6, 'Micro drop wipe halo, at least: %.1f px')
-    self.p.hazeCoarsenTau = ui.slider('##rfx2hct', self.p.hazeCoarsenTau or 0.5, 0.1, 5, 'Fine -> micro drops time at full coverage (E2): %.2f s')
-    self.p.hazeNucPMax = ui.slider('##rfx2hnp', self.p.hazeNucPMax or 0.02, 0.002, 0.2, 'Cell-drop births from haze, max per cell and frame: %.3f')
+    self.p.microResPx = uiSlider('##rfx2mip', self.p.microResPx or 2.0, 0.1, 4, 'Smallest micro drop drawn (radius): %.2f px (smaller ones = haze veil)')
+    self.p.microHaloK = uiSlider('##rfx2mih', self.p.microHaloK or 0.5, 0, 2, 'Micro drop wipe halo: %.2f x size')
+    self.p.microHaloPx = uiSlider('##rfx2mhp', self.p.microHaloPx or 1.5, 0, 6, 'Micro drop wipe halo, at least: %.1f px')
+    self.p.hazeCoarsenTau = uiSlider('##rfx2hct', self.p.hazeCoarsenTau or 0.5, 0.1, 5, 'Fine -> micro drops time at full coverage (E2): %.2f s')
+    self.p.hazeNucPMax = uiSlider('##rfx2hnp', self.p.hazeNucPMax or 0.02, 0.002, 0.2, 'Cell-drop births from haze, max per cell and frame: %.3f')
     local hm = math.floor(self.p.hazeMask or 1)
     local hmNames = { [0] = 'off (frame-end 25-record gather, A/B)', 'on (T1 substep wipe mask)' }
     if ui.button('Haze wipe (T1): ' .. (hmNames[math.min(hm, 1)] or '?') .. '##rfx2hzm') then self.p.hazeMask = hm >= 1 and 0 or 1 end
-    self.p.hazeOverrunK = ui.slider('##rfx2hov', self.p.hazeOverrunK or 1.0, 0, 2, 'Spray lamellae gather fine caps (I1): x %.2f')
-    self.p.hazeWetMM = ui.slider('##rfx2hwm', self.p.hazeWetMM or 0.02, 0.005, 0.1, 'Water layer that absorbs haze (S1): %.3f mm')
-    self.p.microBlurK = ui.slider('##rfx2mbk', self.p.microBlurK or 0.7, 0, 1, 'Unresolved micro drops as blurred scene (V2): %.2f')
+    self.p.hazeOverrunK = uiSlider('##rfx2hov', self.p.hazeOverrunK or 1.0, 0, 2, 'Spray lamellae gather fine caps (I1): x %.2f')
+    self.p.hazeWetMM = uiSlider('##rfx2hwm', self.p.hazeWetMM or 0.02, 0.005, 0.1, 'Water layer that absorbs haze (S1): %.3f mm')
+    self.p.microBlurK = uiSlider('##rfx2mbk', self.p.microBlurK or 0.7, 0, 1, 'Unresolved micro drops as blurred scene (V2): %.2f')
     if si and d then
       uiInfo(string.format('Spray LWC %.2f g/m3 -> %.3f mm/s on the visor, splash drops %.4f mm/s (road water %.2f, %d cars, nearest %.0f m)  film supply %.3f mm/s',
         st.spray or 0, st.sprayMMs or 0, st.splashMMs or 0, si.wet or 0, si.cars or 0, si.nearestM or -1, st.filmRate or 0))
@@ -1622,17 +1652,17 @@ function R2:ui()
     end
   end)
   uiSection('Helmet air (outer flow, boundary layer, turbulence, depinning law)', true, function()
-    self.p.aeroKU = ui.slider('##rfx2ku', self.p.aeroKU, 0.1, 1.2, 'Air speed at the helmet (x car speed, cockpit shielding): %.2f')
-    self.p.stagElevDeg = ui.slider('##rfx2se', self.p.stagElevDeg, -45, 45, 'Stagnation point above the visor centre: %.0f deg')
+    self.p.aeroKU = uiSlider('##rfx2ku', self.p.aeroKU, 0.1, 1.2, 'Air speed at the helmet (x car speed, cockpit shielding): %.2f')
+    self.p.stagElevDeg = uiSlider('##rfx2se', self.p.stagElevDeg, -45, 45, 'Stagnation point above the visor centre: %.0f deg')
     if ui.checkbox('Boundary layer thickens away from the stagnation point (F2a)', self.p.blGrowth ~= false) then self.p.blGrowth = self.p.blGrowth == false end
-    self.p.pgradK = ui.slider('##rfx2pgk', self.p.pgradK or 1.0, 0, 2, '(%.2f) Stagnation pressure gradient pushes the drop volume (F3, 1 = physical)')
-    self.p.buffetDeg = ui.slider('##rfx2bd', self.p.buffetDeg, 0, 25, 'Helmet buffeting (stagnation wander at 250 km/h): %.1f deg')
-    self.p.buffetHz = ui.slider('##rfx2bh', self.p.buffetHz, 0.5, 8, 'Buffeting frequency: %.1f Hz')
-    self.p.turbI = ui.slider('##rfx2ti', self.p.turbI or 0.15, 0, 0.6, 'Cockpit turbulence intensity (T1, u\' / kU U): %.2f')
-    self.p.turbHz = ui.slider('##rfx2th', self.p.turbHz or 4.0, 0.5, 20, 'Turbulence drift rate (T1): %.1f Hz')
-    self.p.turbMM = ui.slider('##rfx2tm', self.p.turbMM or 15.0, 3, 60, 'Turbulence eddy size (T1): %.0f mm')
-    self.p.shedU10 = ui.slider('##rfx2su', self.p.shedU10 or 20, 5, 40, 'Air speed that depins a 10 uL drop (wind tunnel ~10-20): %.0f m/s')
-    self.p.shedBeta = ui.slider('##rfx2sb', self.p.shedBeta or 0.1, 0.0, 0.35, 'Size law U_c ~ V^-beta (small drops need more air): %.2f')
+    self.p.pgradK = uiSlider('##rfx2pgk', self.p.pgradK or 1.0, 0, 2, '(%.2f) Stagnation pressure gradient pushes the drop volume (F3, 1 = physical)')
+    self.p.buffetDeg = uiSlider('##rfx2bd', self.p.buffetDeg, 0, 25, 'Helmet buffeting (stagnation wander at 250 km/h): %.1f deg')
+    self.p.buffetHz = uiSlider('##rfx2bh', self.p.buffetHz, 0.5, 8, 'Buffeting frequency: %.1f Hz')
+    self.p.turbI = uiSlider('##rfx2ti', self.p.turbI or 0.15, 0, 0.6, 'Cockpit turbulence intensity (T1, u\' / kU U): %.2f')
+    self.p.turbHz = uiSlider('##rfx2th', self.p.turbHz or 4.0, 0.5, 20, 'Turbulence drift rate (T1): %.1f Hz')
+    self.p.turbMM = uiSlider('##rfx2tm', self.p.turbMM or 15.0, 3, 60, 'Turbulence eddy size (T1): %.0f mm')
+    self.p.shedU10 = uiSlider('##rfx2su', self.p.shedU10 or 20, 5, 40, 'Air speed that depins a 10 uL drop (wind tunnel ~10-20): %.0f m/s')
+    self.p.shedBeta = uiSlider('##rfx2sb', self.p.shedBeta or 0.1, 0.0, 0.35, 'Size law U_c ~ V^-beta (small drops need more air): %.2f')
     do
       local P = self.physics
       local function kmh(r) return P.depinKmh(self.p, r, math.rad(45)) end   -- PHYS-UI: full shader law (BL, T1 RMS, F3)
@@ -1642,51 +1672,51 @@ function R2:ui()
   end)
   uiSection('Drop motion on the surface (pinning, stick-slip, speed law)', true, function()
     if ui.checkbox('Dynamic retention: a moving contact line is held more (Cox-Voinov, F2b)', self.p.dynRet ~= false) then self.p.dynRet = self.p.dynRet == false end
-    self.p.defMM = ui.slider('##rfx2dmm', self.p.defMM, 0.3, 5, 'Surface defect size: %.2f mm')
-    self.p.defK = ui.slider('##rfx2dk', self.p.defK, 0, 15, 'Defects steer the head (zig-zag, x pinning asymmetry): %.1f')
-    self.p.defPin = ui.slider('##rfx2dp', self.p.defPin, 0, 0.8, 'Defects hold the head (stick-slip): %.2f')
-    self.p.strongK = ui.slider('##rfx2stk', self.p.strongK or 2.0, 0, 10, 'Strong defects hold x(1 + k S) (J1 stick-slip): %.1f')
-    self.p.strongThr = ui.slider('##rfx2st', self.p.strongThr or 0.74, 0.6, 0.95, 'Strong defect level (0.74 = 15 %% of the area): %.2f')
+    self.p.defMM = uiSlider('##rfx2dmm', self.p.defMM, 0.3, 5, 'Surface defect size: %.2f mm')
+    self.p.defK = uiSlider('##rfx2dk', self.p.defK, 0, 15, 'Defects steer the head (zig-zag, x pinning asymmetry): %.1f')
+    self.p.defPin = uiSlider('##rfx2dp', self.p.defPin, 0, 0.8, 'Defects hold the head (stick-slip): %.2f')
+    self.p.strongK = uiSlider('##rfx2stk', self.p.strongK or 2.0, 0, 10, 'Strong defects hold x(1 + k S) (J1 stick-slip): %.1f')
+    self.p.strongThr = uiSlider('##rfx2st', self.p.strongThr or 0.74, 0.6, 0.95, 'Strong defect level (0.74 = 15 %% of the area): %.2f')
     if ui.checkbox('Held drop escapes where its contact line is free (J1)', self.p.escape ~= false) then self.p.escape = self.p.escape == false end
-    self.p.footPinK = ui.slider('##rfx2fpk', self.p.footPinK, 0, 1, 'Pinning by contact width across the force (Furmidge): %.2f')
-    self.p.dropTau = ui.slider('##rfx2dt', self.p.dropTau, 0.0, 0.2, 'Drop inertia (speed follows the force over): %.3f s')
-    self.p.neckHz = ui.slider('##rfx2nh', self.p.neckHz, 0.5, 15, 'Neck low-pass of accelerations: %.1f Hz')
-    self.p.headAccK = ui.slider('##rfx2hk', self.p.headAccK, 0, 1, 'Head motion (visor transform) acceleration share: %.2f')
+    self.p.footPinK = uiSlider('##rfx2fpk', self.p.footPinK, 0, 1, 'Pinning by contact width across the force (Furmidge): %.2f')
+    self.p.dropTau = uiSlider('##rfx2dt', self.p.dropTau, 0.0, 0.2, 'Drop inertia (speed follows the force over): %.3f s')
+    self.p.neckHz = uiSlider('##rfx2nh', self.p.neckHz, 0.5, 15, 'Neck low-pass of accelerations: %.1f Hz')
+    self.p.headAccK = uiSlider('##rfx2hk', self.p.headAccK, 0, 1, 'Head motion (visor transform) acceleration share: %.2f')
   end)
   uiSection('Drop births and sizes (impacts, splats, size law)', false, function()
-    self.p.fragA = ui.slider('##rfx2fa', self.p.fragA, 0.3, 2.0, 'Size law exponent (0.88 = reference, x0.7 per 1.5x size): %.2f')
-    self.p.fragHi = ui.slider('##rfx2fh', self.p.fragHi, 1.0, 6.0, 'Largest new drop (x typical fragment): %.1f')
-    self.p.fragMax = ui.slider('##rfx2fm', self.p.fragMax, 1, 30, 'Small drops per raindrop impact (max): %.0f')
-    self.p.clusterK = ui.slider('##rfx2ck', self.p.clusterK, 0, 1, 'Drop groups (clustered births): %.2f')
-    self.p.maxRadiusMM = ui.slider('##rfx2mxr', self.p.maxRadiusMM, 0.2, 3.0, 'Largest drop on the visor (safety bound, 3.0): %.2f mm')
-    self.p.fineRMM = ui.slider('##rfx2frm', self.p.fineRMM, 0.1, 0.5, 'Splash satellites below radius %.2f mm leave as mist')
-    self.p.impactLoss = ui.slider('##rfx2il', self.p.impactLoss, 0, 1, 'Impact on a small drop: share splashed off %.2f')
+    self.p.fragA = uiSlider('##rfx2fa', self.p.fragA, 0.3, 2.0, 'Size law exponent (0.88 = reference, x0.7 per 1.5x size): %.2f')
+    self.p.fragHi = uiSlider('##rfx2fh', self.p.fragHi, 1.0, 6.0, 'Largest new drop (x typical fragment): %.1f')
+    self.p.fragMax = uiSlider('##rfx2fm', self.p.fragMax, 1, 30, 'Small drops per raindrop impact (max): %.0f')
+    self.p.clusterK = uiSlider('##rfx2ck', self.p.clusterK, 0, 1, 'Drop groups (clustered births): %.2f')
+    self.p.maxRadiusMM = uiSlider('##rfx2mxr', self.p.maxRadiusMM, 0.2, 3.0, 'Largest drop on the visor (safety bound, 3.0): %.2f mm')
+    self.p.fineRMM = uiSlider('##rfx2frm', self.p.fineRMM, 0.1, 0.5, 'Splash satellites below radius %.2f mm leave as mist')
+    self.p.impactLoss = uiSlider('##rfx2il', self.p.impactLoss, 0, 1, 'Impact on a small drop: share splashed off %.2f')
     if ui.checkbox('Cap volume (R3: drop volume = spherical cap of the contact angle; off = rev7 hemisphere)', self.p.capVolume ~= false) then self.p.capVolume = (self.p.capVolume == false) end
-    self.p.shpImpactK = ui.slider('##rfx2ik', self.p.shpImpactK, 0, 1, 'Impact stretch k: %.2f')
-    self.p.shpImpactMax = ui.slider('##rfx2im', self.p.shpImpactMax, 1, 4, 'Impact stretch max: %.1f')
-    self.p.shpSpreadMin = ui.slider('##rfx2sp0', self.p.shpSpreadMin, 1, 4, 'Impact splat spread min (x final radius): %.2f')
-    self.p.shpSpreadMax = ui.slider('##rfx2sp1', self.p.shpSpreadMax, 1, 5, 'Impact splat spread max: %.2f')
-    self.p.shpRecoilC = ui.slider('##rfx2spt', self.p.shpRecoilC or 3.0, 1, 30, 'Splat recoil: tau = %.1f x sqrt(rho r^3 / gamma) (3 = physical, ~11 ms at 1 mm)')
-    self.p.shpSkidMax = ui.slider('##rfx2skm', self.p.shpSkidMax, 0, 0.15, 'Skid after impact, max: %.3f m/s')
-    self.p.shpSkidK = ui.slider('##rfx2skid', self.p.shpSkidK, 0, 0.05, 'Impact push of a hit drop (newborns stick, U2): %.3f')
-    self.p.shpLamShift = ui.slider('##rfx2lsh', self.p.shpLamShift, 0, 0.5, 'Splat residual walks downstream during recoil (x r (f0-1) aspect): %.2f')
-    self.p.shpRimK = ui.slider('##rfx2rim', self.p.shpRimK or 0.6, 0, 0.85, 'Splat lamella rim share (thick rim, thin interior): %.2f')
-    self.p.shpFingerK = ui.slider('##rfx2fng', self.p.shpFingerK or 0.25, 0, 0.6, 'Splat downstream fingers: %.2f')
-    self.p.shpTearK = ui.slider('##rfx2tk', self.p.shpTearK, 0, 0.3, 'Torn rims of splashing impacts: %.2f')
+    self.p.shpImpactK = uiSlider('##rfx2ik', self.p.shpImpactK, 0, 1, 'Impact stretch k: %.2f')
+    self.p.shpImpactMax = uiSlider('##rfx2im', self.p.shpImpactMax, 1, 4, 'Impact stretch max: %.1f')
+    self.p.shpSpreadMin = uiSlider('##rfx2sp0', self.p.shpSpreadMin, 1, 4, 'Impact splat spread min (x final radius): %.2f')
+    self.p.shpSpreadMax = uiSlider('##rfx2sp1', self.p.shpSpreadMax, 1, 5, 'Impact splat spread max: %.2f')
+    self.p.shpRecoilC = uiSlider('##rfx2spt', self.p.shpRecoilC or 3.0, 1, 30, 'Splat recoil: tau = %.1f x sqrt(rho r^3 / gamma) (3 = physical, ~11 ms at 1 mm)')
+    self.p.shpSkidMax = uiSlider('##rfx2skm', self.p.shpSkidMax, 0, 0.15, 'Skid after impact, max: %.3f m/s')
+    self.p.shpSkidK = uiSlider('##rfx2skid', self.p.shpSkidK, 0, 0.05, 'Impact push of a hit drop (newborns stick, U2): %.3f')
+    self.p.shpLamShift = uiSlider('##rfx2lsh', self.p.shpLamShift, 0, 0.5, 'Splat residual walks downstream during recoil (x r (f0-1) aspect): %.2f')
+    self.p.shpRimK = uiSlider('##rfx2rim', self.p.shpRimK or 0.6, 0, 0.85, 'Splat lamella rim share (thick rim, thin interior): %.2f')
+    self.p.shpFingerK = uiSlider('##rfx2fng', self.p.shpFingerK or 0.25, 0, 0.6, 'Splat downstream fingers: %.2f')
+    self.p.shpTearK = uiSlider('##rfx2tk', self.p.shpTearK, 0, 0.3, 'Torn rims of splashing impacts: %.2f')
   end)
   uiSection('Tail split, turns and sliding shape', false, function()
-    self.p.shpSplitA = ui.slider('##rfx2spa', self.p.shpSplitA, 1.5, 4.5, 'Sliding drop sheds its tail above aspect: %.2f')
-    self.p.shpSplitRate = ui.slider('##rfx2spr', self.p.shpSplitRate, 0, 20, 'Tail split events (while stretched / snapping): %.1f /s')
-    self.p.shpSplitRMin = ui.slider('##rfx2spm', self.p.shpSplitRMin, 0.2, 1.5, 'Only drops above this radius split: %.2f mm')
-    self.p.shpNeckK = ui.slider('##rfx2nk', self.p.shpNeckK, 0, 3, 'Split piece necks toward its parent: %.2f')
-    self.p.shpNeckT = ui.slider('##rfx2nt', self.p.shpNeckT, 0.02, 0.5, 'Neck retracts over: %.2f s')
-    self.p.shpTailTau = ui.slider('##rfx2tt', self.p.shpTailTau, 0.03, 1, 'Pinned tail follows a turn over: %.2f s')
-    self.p.shpTailStretch = ui.slider('##rfx2tst', self.p.shpTailStretch, 0, 0.4, 'Head-tail stretch in a turn: %.2f')
-    self.p.shpHookK = ui.slider('##rfx2hok', self.p.shpHookK, 0, 4, 'Head bends onto the new heading (hook, x tan): %.2f')
-    self.p.shpFrontK = ui.slider('##rfx2frk', self.p.shpFrontK, 0, 3, 'Thick front moves to the outer side: %.2f')
-    self.p.shpSnapDeg = ui.slider('##rfx2sd', self.p.shpSnapDeg, 10, 90, 'Tail lets go above: %.0f deg')
-    self.p.shpMotionK = ui.slider('##rfx2smk', self.p.shpMotionK, 0, 1.5, 'Sliding head elongation: %.2f')
-    self.p.shpRelaxMove = ui.slider('##rfx2sm', self.p.shpRelaxMove, 0.02, 2, 'Sliding drop morphs to its head shape over: %.2f s')
+    self.p.shpSplitA = uiSlider('##rfx2spa', self.p.shpSplitA, 1.5, 4.5, 'Sliding drop sheds its tail above aspect: %.2f')
+    self.p.shpSplitRate = uiSlider('##rfx2spr', self.p.shpSplitRate, 0, 20, 'Tail split events (while stretched / snapping): %.1f /s')
+    self.p.shpSplitRMin = uiSlider('##rfx2spm', self.p.shpSplitRMin, 0.2, 1.5, 'Only drops above this radius split: %.2f mm')
+    self.p.shpNeckK = uiSlider('##rfx2nk', self.p.shpNeckK, 0, 3, 'Split piece necks toward its parent: %.2f')
+    self.p.shpNeckT = uiSlider('##rfx2nt', self.p.shpNeckT, 0.02, 0.5, 'Neck retracts over: %.2f s')
+    self.p.shpTailTau = uiSlider('##rfx2tt', self.p.shpTailTau, 0.03, 1, 'Pinned tail follows a turn over: %.2f s')
+    self.p.shpTailStretch = uiSlider('##rfx2tst', self.p.shpTailStretch, 0, 0.4, 'Head-tail stretch in a turn: %.2f')
+    self.p.shpHookK = uiSlider('##rfx2hok', self.p.shpHookK, 0, 4, 'Head bends onto the new heading (hook, x tan): %.2f')
+    self.p.shpFrontK = uiSlider('##rfx2frk', self.p.shpFrontK, 0, 3, 'Thick front moves to the outer side: %.2f')
+    self.p.shpSnapDeg = uiSlider('##rfx2sd', self.p.shpSnapDeg, 10, 90, 'Tail lets go above: %.0f deg')
+    self.p.shpMotionK = uiSlider('##rfx2smk', self.p.shpMotionK, 0, 1.5, 'Sliding head elongation: %.2f')
+    self.p.shpRelaxMove = uiSlider('##rfx2sm', self.p.shpRelaxMove, 0.02, 2, 'Sliding drop morphs to its head shape over: %.2f s')
   end)
   uiSection('Coating state (B1d: wear, test dirt, wetting memory, tear-off)', false, function()
     if ui.checkbox('Receding angle varies with the coat state (B1d; debug 10 = theta_r map, green = wetting memory)', self.p.coatOn ~= false) then self.p.coatOn = self.p.coatOn == false end
@@ -1695,62 +1725,66 @@ function R2:ui()
       self.coatWear, self.p.coatWear = 0, 0
       self.coatResetFrames = 2
     end
-    local w = ui.slider('##rfx2cw', self.coatWear or self.p.coatWear or 0, 0, 1, 'Coat wear level W (worn / scratched spots): %.2f')
+    local w = uiSlider('##rfx2cw', self.coatWear or self.p.coatWear or 0, 0, 1, 'Coat wear level W (worn / scratched spots): %.2f')
     if w ~= (self.coatWear or self.p.coatWear or 0) then self.coatWear, self.p.coatWear = w, w end
-    self.p.coatWearRate = ui.slider('##rfx2cwr', self.p.coatWearRate or 0, 0, 0.5, 'Wear growth while it rains: %.2f / min (0 = fixed)')
-    self.p.coatKD = ui.slider('##rfx2ckd', self.p.coatKD or 0.5, 0, 0.8, 'Worn coat lowers theta_r by up to: %.2f')
-    self.p.testDirt = ui.slider('##rfx2tdt', self.p.testDirt or 0, 0, 1, 'TEST road dirt level (until the dirt model): %.2f')
-    self.p.coatKC = ui.slider('##rfx2ckc', self.p.coatKC or 0.5, 0, 0.8, 'Dirt lowers theta_r by up to: %.2f')
-    self.p.dirtMM = ui.slider('##rfx2dmm', self.p.dirtMM or 3, 0.5, 20, 'Dirt patch size: %.1f mm')
-    self.p.coatKM = ui.slider('##rfx2ckm', self.p.coatKM or 0.4, 0, 0.8, 'Wetting memory lowers theta_r by up to: %.2f')
-    self.p.coatTauA = ui.slider('##rfx2cta', self.p.coatTauA or 1, 0.1, 10, 'Memory builds under water over: %.1f s')
-    self.p.coatTauR = ui.slider('##rfx2ctr', self.p.coatTauR or 20, 1, 300, 'Memory recovers when dry over: %.0f s')
+    self.p.coatWearRate = uiSlider('##rfx2cwr', self.p.coatWearRate or 0, 0, 0.5, 'Wear growth while it rains: %.2f / min (0 = fixed)')
+    self.p.coatKD = uiSlider('##rfx2ckd', self.p.coatKD or 0.5, 0, 0.8, 'Worn coat lowers theta_r by up to: %.2f')
+    self.p.testDirt = uiSlider('##rfx2tdt', self.p.testDirt or 0, 0, 1, 'TEST road dirt level (until the dirt model): %.2f')
+    self.p.coatKC = uiSlider('##rfx2ckc', self.p.coatKC or 0.5, 0, 0.8, 'Dirt lowers theta_r by up to: %.2f')
+    self.p.dirtMM = uiSlider('##rfx2drm', self.p.dirtMM or 3, 0.5, 20, 'Dirt patch size: %.1f mm')
+    self.p.coatKM = uiSlider('##rfx2ckm', self.p.coatKM or 0.4, 0, 0.8, 'Wetting memory lowers theta_r by up to: %.2f')
+    self.p.coatTauA = uiSlider('##rfx2cta', self.p.coatTauA or 1, 0.1, 10, 'Memory builds under water over: %.1f s')
+    self.p.coatTauR = uiSlider('##rfx2ctr', self.p.coatTauR or 20, 1, 300, 'Memory recovers when dry over: %.0f s')
   end)
   uiSection('Trails and thin film', false, function()
-    self.p.surfThetaRDeg = ui.slider('##rfx2ttr', self.p.surfThetaRDeg or 40, 5, 90, 'Coat receding contact angle (trails, sheet, drops; FILM-UNIFY): %.1f deg')
-    self.p.trailWetK = ui.slider('##rfx2twk', self.p.trailWetK, 0, 0.8, 'Wet surface lowers the receding angle by: %.2f')
-    self.p.trailLL = ui.slider('##rfx2tll', self.p.trailLL, 0, 20, 'Trail depth (x r Ca^2/3): %.1f')
-    self.p.trailWidthK = ui.slider('##rfx2tw', self.p.trailWidthK, 0.1, 1.0, 'Trail width at high speed (x head radius): %.2f')
+    self.p.surfThetaRDeg = uiSlider('##rfx2ttr', self.p.surfThetaRDeg or 40, 5, 90, 'Coat receding contact angle (trails, sheet, drops; FILM-UNIFY): %.1f deg')
+    self.p.trailWetK = uiSlider('##rfx2twk', self.p.trailWetK, 0, 0.8, 'Wet surface lowers the receding angle by: %.2f')
+    self.p.trailLL = uiSlider('##rfx2tll', self.p.trailLL, 0, 20, 'Trail depth (x r Ca^2/3): %.1f')
+    self.p.trailWidthK = uiSlider('##rfx2tw', self.p.trailWidthK, 0.1, 1.0, 'Trail width at high speed (x head radius): %.2f')
     if ui.checkbox('Drop tails (B1: head + attached tail on its path; debug 1 = yellow -> green centre line)', self.p.tailOn ~= false) then self.p.tailOn = self.p.tailOn == false end
-    self.p.tailWidthK = ui.slider('##rfx2tlw', self.p.tailWidthK or 0.6, 0.2, 2, 'Tail rivulet width (x DRAWN head half-width x sqrt(1 - 1/s) / 2, >= 0.2): %.2f')
-    self.p.tailBreakT = ui.slider('##rfx2tbt', self.p.tailBreakT or 0.6, 0, 2, '  Left-behind rivulet breaks up over %.2f s (B4c; 0 = old: shrinks with the tail)')
-    self.p.tailWetT = ui.slider('##rfx2twt', self.p.tailWetT or 1.0, 0, 3, '  Film left by a tail keeps the path clear / wet for %.2f s (B5a2; 0 = only under the tail)')
+    self.p.tailWidthK = uiSlider('##rfx2tlw', self.p.tailWidthK or 0.6, 0.2, 2, 'Tail rivulet width (x DRAWN head half-width x sqrt(1 - 1/s) / 2, >= 0.2): %.2f')
+    self.p.tailShare = uiSlider('##rfx2tsh', self.p.tailShare or 0.25, 0, 0.35, 'stream share %.2f  Water of a stretched drop running as its tail (F3: x (1 - 1/s); 0 = Landau-Levich deposit only)')
+    self.p.tailWedge = uiSlider('##rfx2twg', self.p.tailWedge or 0.3, 0, 1, 'wedge %.2f  Neck narrows over this share of the tail (F3)')
+    self.p.tailWaveK = uiSlider('##rfx2twv', self.p.tailWaveK or 0.35, 0, 1, '  Flowing waves on the tail / neck: depth +-%.2f (F1/F2; they travel toward the head at the water speed)')
+    self.p.tailBreakT = uiSlider('##rfx2tbt', self.p.tailBreakT or 0.0, 0, 2, '  Left-behind rivulet breaks up over %.2f s (B4c; 0 = old: shrinks with the tail)')
+    self.p.tailWetT = uiSlider('##rfx2twt', self.p.tailWetT or 1.0, 0, 3, '  Film left by a tail keeps the path clear / wet for %.2f s (B5a2; 0 = only under the tail)')
     if ui.checkbox('  Tail wets its path (TA2: wetting memory M where a visible tail lies)', self.p.tailWet ~= false) then self.p.tailWet = self.p.tailWet == false end
     if ui.checkbox('  Tail holds its own water (B4a: head = total - tail water; off = tail water not counted)', self.p.tailMass ~= false) then self.p.tailMass = self.p.tailMass == false end
-    self.p.tailNeckRho = ui.slider('##rfx2tnr', self.p.tailNeckRho or 0.75, 0.3, 1.0, 'Tail neck rises out of the head at %.2f x its radius (L2b; 1 = tail stays under the head)')
-    self.p.tailFlat = ui.slider('##rfx2tlf', self.p.tailFlat or 0.85, 0, 0.95, 'Tail rivulet flat top (B3e: 0 = dome lens, 0.85 = transparent interior, refracting edges): %.2f')
+    self.p.tailNeckRho = uiSlider('##rfx2tnr', self.p.tailNeckRho or 0.75, 0.3, 1.0, 'Tail neck rises out of the head at %.2f x its radius (L2b; 1 = tail stays under the head)')
+    self.p.tailFlat = uiSlider('##rfx2tlf', self.p.tailFlat or 0.85, 0, 0.95, 'Tail rivulet flat top (B3e: 0 = dome lens, 0.85 = transparent interior, refracting edges): %.2f')
     if ui.checkbox('Steep drops (R-steep: arrested / merged drops recede to the cap)', self.p.steep ~= false) then self.p.steep = self.p.steep == false end
-    self.p.imgPupilMM = ui.slider('##rfx2ipp', self.p.imgPupilMM or 0.0, 0, 3, 'In-drop image defocus: camera pupil %.2f mm (R-img; 0 = sharp, defocus is a separate pass)')
+    self.p.imgPupilMM = uiSlider('##rfx2ipp', self.p.imgPupilMM or 0.0, 0, 3, 'In-drop image defocus: camera pupil %.2f mm (R-img; 0 = sharp, defocus is a separate pass)')
     if ui.checkbox('Tone-compressed drop image (R-img5: lights do not flood small / blurred drops; off = linear HDR mips)', self.p.sceneCompress ~= false) then self.p.sceneCompress = self.p.sceneCompress == false end
-    self.p.compressK = ui.slider('##rfx2cpk', self.p.compressK or 0.01, 0, 1, '  compression strength %.2f (0 = linear light spread, 1 = full)')
+    self.p.compressK = uiSlider('##rfx2cpk', self.p.compressK or 0.01, 0, 1, '  compression strength %.2f (0 = linear light spread, 1 = full)')
     if ui.checkbox('Stable lens (R-img3: one image mip per drop, no ddx / per-pixel tap noise; off = old)', self.p.lensStable ~= false) then self.p.lensStable = self.p.lensStable == false end
-    self.p.cubeK = ui.slider('##rfx2cbk', self.p.cubeK or 0.7, 0, 3, 'Off-frame lens exits: reflection cubemap brightness %.2f (R-steep2)')
-    self.p.cubeMip = ui.slider('##rfx2cbm', self.p.cubeMip or 2.0, 0, 6, 'Off-frame lens exits: cubemap blur (mip) %.1f')
+    self.p.cubeK = uiSlider('##rfx2cbk', self.p.cubeK or 0.7, 0, 3, 'Off-frame lens exits: reflection cubemap brightness %.2f (R-steep2)')
+    self.p.cubeMip = uiSlider('##rfx2cbm', self.p.cubeMip or 2.0, 0, 6, 'Off-frame lens exits: cubemap blur (mip) %.1f')
     if ui.checkbox('Physical rim angle (S-fix: own angle, hysteresis front / rear, Bond flattening; off = old)', self.p.rimPhys ~= false) then self.p.rimPhys = self.p.rimPhys == false end
-    self.p.bondFlatK = ui.slider('##rfx2bfk', self.p.bondFlatK or 0.5, 0, 4, 'Gravity top flattening k (r / 2.7 mm)^2: %.2f')
+    self.p.bondFlatK = uiSlider('##rfx2bfk', self.p.bondFlatK or 0.5, 0, 4, 'Gravity top flattening k (r / 2.7 mm)^2: %.2f')
     if ui.checkbox('One water height field (B3h: head + tail + drops refract at one surface; off = B3g lens union)', self.p.surfH ~= false) then self.p.surfH = self.p.surfH == false end
-    self.p.surfK = ui.slider('##rfx2sfk', self.p.surfK or 0.04, 0.005, 0.2, 'Height field smooth union width: %.3f mm')
-    self.p.headRound = ui.slider('##rfx2hrd', self.p.headRound or 1.0, 0, 1, 'Sliding head round front (B3f corner drop: 0 = symmetric ellipse): %.2f')
-    self.p.tailK = ui.slider('##rfx2tlk', self.p.tailK or 4, 0, 12, 'Tail length L = k r (s - 1), k: %.1f')
-    self.p.tailMax = ui.slider('##rfx2tlm', self.p.tailMax or 20, 1, 30, 'Tail length max (x head radius; packed points reach 24 mm): %.1f')
-    self.p.tailTau = ui.slider('##rfx2tlt', self.p.tailTau or 0.1, 0.02, 1, 'Tail length follows over: %.2f s')
-    self.p.pearlRate = ui.slider('##rfx2pr', self.p.pearlRate, 0, 2, 'Trail beading into small drops (per cell): %.2f /s')
-    self.p.trailSlopeMax = ui.slider('##rfx2ts2', self.p.trailSlopeMax, 0.1, 1.5, 'Trail edge slope max (rivulet height / width): %.2f')
-    self.p.trailPinMM = ui.slider('##rfx2tp', self.p.trailPinMM, 0.0, 0.1, 'Trail runs along itself above: %.3f mm (below: pinned residue)')
-    self.p.trailFlowK = ui.slider('##rfx2tf', self.p.trailFlowK, 0.0, 5.0, 'Trail flow speed (x film law): %.2f')
-    self.p.runbackMax = ui.slider('##rfx2rm', self.p.runbackMax, 0.01, 0.5, 'Rivulet flow top speed (trail water): %.2f m/s')
-    self.p.trailEvapMMs = ui.slider('##rfx2te', self.p.trailEvapMMs, 0.0, 0.05, 'Trail water evaporation: %.4f mm/s')
-    self.p.filmBeadMM = ui.slider('##rfx2fb', self.p.filmBeadMM, 0.01, 0.2, 'Film gathers into a bead from: %.3f mm')
-    self.p.dewetRate = ui.slider('##rfx2dw', self.p.dewetRate, 0, 20, 'Dewetting rate (per cell): %.1f /s')
+    self.p.surfK = uiSlider('##rfx2sfk', self.p.surfK or 0.04, 0.005, 0.2, 'Height field smooth union width: %.3f mm')
+    self.p.headRound = uiSlider('##rfx2hrd', self.p.headRound or 1.0, 0, 1, 'Sliding head round front (B3f corner drop: 0 = symmetric ellipse): %.2f')
+    self.p.tailK = uiSlider('##rfx2tlk', self.p.tailK or 4, 0, 12, 'Tail length L = k r (s - 1), k: %.1f')
+    self.p.tailSearch = math.floor(uiSlider('##rfx2tsr', self.p.tailSearch or 5, 4, 8, 'search %.0f  Tail raster tile search radius (tiles of 4.6 mm; 4 = old window, cuts tails > 18 mm) (B4j)') + 0.5)
+    self.p.tailMax = uiSlider('##rfx2tlm', self.p.tailMax or 20, 1, 30, 'Tail length max (x head radius; packed points reach 24 mm): %.1f')
+    self.p.tailTau = uiSlider('##rfx2tlt', self.p.tailTau or 0.1, 0.02, 1, 'Tail length follows over: %.2f s')
+    self.p.pearlRate = uiSlider('##rfx2pr', self.p.pearlRate, 0, 2, 'Trail beading into small drops (per cell): %.2f /s')
+    self.p.trailSlopeMax = uiSlider('##rfx2ts2', self.p.trailSlopeMax, 0.1, 1.5, 'Trail edge slope max (rivulet height / width): %.2f')
+    self.p.trailPinMM = uiSlider('##rfx2tp', self.p.trailPinMM, 0.0, 0.1, 'Trail runs along itself above: %.3f mm (below: pinned residue)')
+    self.p.trailFlowK = uiSlider('##rfx2tf', self.p.trailFlowK, 0.0, 5.0, 'Trail flow speed (x film law): %.2f')
+    self.p.runbackMax = uiSlider('##rfx2rm', self.p.runbackMax, 0.01, 0.5, 'Rivulet flow top speed (trail water): %.2f m/s')
+    self.p.trailEvapMMs = uiSlider('##rfx2te', self.p.trailEvapMMs, 0.0, 0.05, 'Trail water evaporation: %.4f mm/s')
+    self.p.filmBeadMM = uiSlider('##rfx2fb', self.p.filmBeadMM, 0.01, 0.2, 'Film gathers into a bead from: %.3f mm')
+    self.p.dewetRate = uiSlider('##rfx2dw', self.p.dewetRate, 0, 20, 'Dewetting rate (per cell): %.1f /s')
   end)
   uiSection('Water film S2 (docs/RAINFX_V2_FILM_S2_DESIGN.md)', false, function()
     if ui.checkbox('Film S2 water model (film rules, transport, caps)', self.p.filmOn) then self.p.filmOn = not self.p.filmOn end
-    self.p.filmFollowK = ui.slider('##rfx2wsf', self.p.filmFollowK, 0, 2, 'Drops follow the water paths: %.2f')
-    s.filmK = ui.slider('##rfx2fk', s.filmK, 0, 5, 'Rain film supply gain (unresolved rain; keep 1): %.2f')
-    self.p.filmJoinMM = ui.slider('##rfx2fjm', self.p.filmJoinMM or 0.10, 0.02, 0.3, 'Drops join a film from (F1): %.2f mm')
-    self.p.filmThickMM = ui.slider('##rfx2ftm', self.p.filmThickMM or 0.30, 0.15, 1.0, 'Drops join a film only while it stays below (F1): %.2f mm')
+    self.p.filmFollowK = uiSlider('##rfx2wsf', self.p.filmFollowK, 0, 2, 'Drops follow the water paths: %.2f')
+    s.filmK = uiSlider('##rfx2fk', s.filmK, 0, 5, 'Rain film supply gain (unresolved rain; keep 1): %.2f')
+    self.p.filmJoinMM = uiSlider('##rfx2fjm', self.p.filmJoinMM or 0.10, 0.02, 0.3, 'Drops join a film from (F1): %.2f mm')
+    self.p.filmThickMM = uiSlider('##rfx2ftm', self.p.filmThickMM or 0.30, 0.15, 1.0, 'Drops join a film only while it stays below (F1): %.2f mm')
     if ui.checkbox('Water beyond the largest drop spreads as film (R1 overflow)', self.p.filmSpill ~= false) then self.p.filmSpill = self.p.filmSpill == false end
-    self.p.stickMin = ui.slider('##rfx2skm', self.p.stickMin or 0.25, 0, 0.5, 'Kept share floor of fast impacts (S1; 0 = old law): %.2f')
+    self.p.stickMin = uiSlider('##rfx2stm', self.p.stickMin or 0.25, 0, 0.5, 'Kept share floor of fast impacts (S1; 0 = old law): %.2f')
     if ui.checkbox('Mass audit (E3: reservoirs and losses, ~0.5 s readback)', self.p.audit == true) then self.p.audit = self.p.audit ~= true end
     local au = self.audit
     if self.p.audit and au then
@@ -1786,38 +1820,38 @@ function R2:ui()
     end
   end)
   uiSection('Drop look (lens, shape, spread, film / scatter veil)', false, function()
-    self.p.lensPhys = ui.slider('##rfx2lp', self.p.lensPhys, 0, 1.5, 'Lens strength (1 = physical water cap, one image): %.2f')
-    s.contactDeg = ui.slider('##rfx2ca', s.contactDeg, 20, 90, 'Contact angle: %.0f deg (rim curl; normal 40-60)')
-    s.wfSceneMip = ui.slider('##rfx2mip', s.wfSceneMip, 0, 6, 'Image blur in the drop (scene mip): %.1f')
-    s.wobbleAmp = ui.slider('##rfx2wb', s.wobbleAmp, 0, 0.3, 'Wobble in airflow: %.2f')
-    self.p.housingM = ui.slider('##rfx2hm', self.p.housingM, 0.00, 0.6, 'Refraction source: remove housing closer than %.2f m')
+    self.p.lensPhys = uiSlider('##rfx2lp', self.p.lensPhys, 0, 1.5, 'Lens strength (1 = physical water cap, one image): %.2f')
+    s.contactDeg = uiSlider('##rfx2ca', s.contactDeg, 20, 90, 'Contact angle: %.0f deg (rim curl; normal 40-60)')
+    s.wfSceneMip = uiSlider('##rfx2wsm', s.wfSceneMip, 0, 6, 'Image blur in the drop (scene mip): %.1f')
+    s.wobbleAmp = uiSlider('##rfx2wb', s.wobbleAmp, 0, 0.3, 'Wobble in airflow: %.2f')
+    self.p.housingM = uiSlider('##rfx2hm', self.p.housingM, 0.00, 0.6, 'Refraction source: remove housing closer than %.2f m')
     if ui.checkbox('Refraction source: remove the housing by its own coverage shot (H-mask; depth rule below stays as a floor)', self.p.housingMask ~= false) then self.p.housingMask = self.p.housingMask == false end
     ui.text('  ' .. tostring(self.housingMaskStatus or '-'))
     if ui.checkbox('Hide water behind the helmet housing (depth test)', self.p.depthTest) then self.p.depthTest = not self.p.depthTest end
     if ui.checkbox('Shape state (off = rev47 seeded ellipse)', self.p.shpOn) then self.p.shpOn = not self.p.shpOn end
-    self.p.shpDefShape = ui.slider('##rfx2ds', self.p.shpDefShape or 1.0, 0, 3, 'Birth contour from surface defects (x defect pinning): %.2f')
-    self.p.shpRelaxStill = ui.slider('##rfx2sr', self.p.shpRelaxStill, 0.1, 60, 'Pinned shape is held for: %.1f s (r >= 0.3 mm)')
-    self.p.shpBoK = ui.slider('##rfx2bo', self.p.shpBoK, 0, 3, 'Gravity sag of pinned drops (aspect 1 + k Bo): %.2f')
-    self.p.shpSlugTau = ui.slider('##rfx2sg', self.p.shpSlugTau, 0.05, 3, 'Elongated drop keeps its length when it starts to slide: %.2f s')
-    self.p.shpAirK = ui.slider('##rfx2sak', self.p.shpAirK, 0, 0.3, 'Air stretches pinned drops (x We_air): %.2f')
-    self.p.baseSpread = ui.slider('##rfx2bs', self.p.baseSpread, 1, 2, 'Resting drop profile (splat rule at f): %.2f  [1 = dome; 1.3-1.5 = mid-recoil look]')
+    self.p.shpDefShape = uiSlider('##rfx2ds', self.p.shpDefShape or 1.0, 0, 3, 'Birth contour from surface defects (x defect pinning): %.2f')
+    self.p.shpRelaxStill = uiSlider('##rfx2sr', self.p.shpRelaxStill, 0.1, 60, 'Pinned shape is held for: %.1f s (r >= 0.3 mm)')
+    self.p.shpBoK = uiSlider('##rfx2bo', self.p.shpBoK, 0, 3, 'Gravity sag of pinned drops (aspect 1 + k Bo): %.2f')
+    self.p.shpSlugTau = uiSlider('##rfx2sg', self.p.shpSlugTau, 0.05, 3, 'Elongated drop keeps its length when it starts to slide: %.2f s')
+    self.p.shpAirK = uiSlider('##rfx2sak', self.p.shpAirK, 0, 0.3, 'Air stretches pinned drops (x We_air): %.2f')
+    self.p.baseSpread = uiSlider('##rfx2bs', self.p.baseSpread, 1, 2, 'Resting drop profile (splat rule at f): %.2f  [1 = dome; 1.3-1.5 = mid-recoil look]')
     if self.p.baseSpread > 1.001 then
       local f = self.p.baseSpread
       uiInfo(string.format('  -> footprint x%.2f, contact angle %.0f deg, flat top %.2f (visual only; physics radius unchanged)',
         f, (self.store.contactDeg or 60) / (f * math.sqrt(f)), 0.85 * math.min(f - 1, 1)))
     end
-    self.p.asymK = ui.slider('##rfx2ak', self.p.asymK, 0, 0.6, 'Off-centre apex (thicker downhill / per-drop): %.2f')
+    self.p.asymK = uiSlider('##rfx2ak', self.p.asymK, 0, 0.6, 'Off-centre apex (thicker downhill / per-drop): %.2f')
     if ui.checkbox('Merge at the drawn footprint (resting spread x shape)', self.p.footPhys) then self.p.footPhys = not self.p.footPhys end
-    self.p.shpMergeK = ui.slider('##rfx2mk', self.p.shpMergeK, 0, 1.5, 'Merged footprint elongation: %.2f')
-    self.p.shpWaist = ui.slider('##rfx2mw', self.p.shpWaist, 0, 0.45, 'Merged pair peanut waist: %.2f')
-    self.p.shpMergeTau = ui.slider('##rfx2mt', self.p.shpMergeTau or 0.015, 0.005, 5, 'Merged footprint recedes to theta_r over %.3f s / mm radius (Cox-Voinov ~0.01)')
-    self.p.vMax = ui.slider('##rfx2vm', self.p.vMax, 0.005, 0.2, 'Motion stretch reference speed (visor only, R6): %.3f m/s')
-    self.p.fadeTime = ui.slider('##rfx2fd', self.p.fadeTime, 0.0, 0.3, 'Swept drops fade out over %.2f s')
-    self.p.growTime = ui.slider('##rfx2gt', self.p.growTime, 0.0, 0.3, 'New drops grow in over %.2f s')
+    self.p.shpMergeK = uiSlider('##rfx2mk', self.p.shpMergeK, 0, 1.5, 'Merged footprint elongation: %.2f')
+    self.p.shpWaist = uiSlider('##rfx2mw', self.p.shpWaist, 0, 0.45, 'Merged pair peanut waist: %.2f')
+    self.p.shpMergeTau = uiSlider('##rfx2mt', self.p.shpMergeTau or 0.015, 0.005, 5, 'Merged footprint recedes to theta_r over %.3f s / mm radius (Cox-Voinov ~0.01)')
+    self.p.vMax = uiSlider('##rfx2vm', self.p.vMax, 0.005, 0.2, 'Motion stretch reference speed (visor only, R6): %.3f m/s')
+    self.p.fadeTime = uiSlider('##rfx2fd', self.p.fadeTime, 0.0, 0.3, 'Swept drops fade out over %.2f s')
+    self.p.growTime = uiSlider('##rfx2gt', self.p.growTime, 0.0, 0.3, 'New drops grow in over %.2f s')
     if ui.checkbox('Big-drop window (R7a: large / merged drops drawn and touching up to 4 cells away)', self.p.bigOn) then self.p.bigOn = not self.p.bigOn end
-    s.filmRefract = ui.slider('##rfx2fr', s.filmRefract, 0, 40, 'Film refraction (wave gain): %.1f')
-    s.filmVeil = ui.slider('##rfx2fv', s.filmVeil, 0, 1, 'Film veil: %.2f')
-    s.scatterK = ui.slider('##rfx2sc', s.scatterK, 0, 3, 'Scatter veil (haze/film/spray): %.2f')
+    s.filmRefract = uiSlider('##rfx2fr', s.filmRefract, 0, 40, 'Film refraction (wave gain): %.1f')
+    s.filmVeil = uiSlider('##rfx2fv', s.filmVeil, 0, 1, 'Film veil: %.2f')
+    s.scatterK = uiSlider('##rfx2sc', s.scatterK, 0, 3, 'Scatter veil (haze/film/spray): %.2f')
     if ui.button('Reset look to defaults (lens, defocus, film, scatter)') then
       self.p.lensPhys = DEFAULTS.lensPhys
       s.apertureMM, s.focusM, s.wfRefraction, s.wfSceneMip = DEFAULTS.apertureMM, DEFAULTS.focusM, DEFAULTS.wfRefraction, DEFAULTS.wfSceneMip
@@ -1827,8 +1861,8 @@ function R2:ui()
     end
   end)
   uiSection('Defocus (final step, off by default)', false, function()
-    s.apertureMM = ui.slider('##rfx2ap', s.apertureMM, 0, 4, 'Aperture %.2f mm (0 = sharp)')
-    s.focusM = ui.slider('##rfx2fz', s.focusM, 0.03, 1.0, 'Focus distance %.3f m')
+    s.apertureMM = uiSlider('##rfx2ap', s.apertureMM, 0, 4, 'Aperture %.2f mm (0 = sharp)')
+    s.focusM = uiSlider('##rfx2fz', s.focusM, 0.03, 1.0, 'Focus distance %.3f m')
     if ui.checkbox('D-A colour gather (4 taps near the lens; off = D-C analytic)', s.defocusDA) then s.defocusDA = not s.defocusDA end
     if self.cocInfo then uiInfo(self.cocInfo) end
   end)
@@ -1855,13 +1889,13 @@ function R2:ui()
     self:metricsUI()
   end)
   uiSection('Diagnostics and performance', false, function()
-    s.debug = ui.slider('##rfx2dbg', s.debug, 0, 11, '(%.0f) Debug: 11 drop rim angle (blue 20 .. red 60 deg) 10 sheet state (R supply/q_c, G connected, B lamella, white >= 0.3 mm) 1 water 2 exposure 3 refr.src 4 physics 5 film 6 defocus 7 lens (R rho, G squeeze, B TIR/mip) 8 coverage 9 lens direction (R looks down, G up)', true)
+    s.debug = uiSlider('##rfx2dbg', s.debug, 0, 12, '(%.0f) Debug: 12 tail raster owner (B4g) 11 drop rim angle (blue 20 .. red 60 deg) 10 sheet state (R supply/q_c, G connected, B lamella, white >= 0.3 mm) 1 water 2 exposure 3 refr.src 4 physics 5 film 6 defocus 7 lens (R rho, G squeeze, B TIR/mip) 8 coverage 9 lens direction (R looks down, G up)', true)
     if ui.checkbox('Highlight impacts (magenta = born by an impact < 0.3 s, yellow = drop hit this frame)', self.p.hiImpact) then self.p.hiImpact = not self.p.hiImpact end
     if ui.checkbox('Highlight split pieces (cyan, 1.5 s)', self.p.hiSplit) then self.p.hiSplit = not self.p.hiSplit end
-    self.p.perfProbe = ui.slider('##rfx2pp', self.p.perfProbe or 0, 0, 2, 'Visor cost probe: %.0f (0 off | 1 setup only | 2 + drop union, no lens) -- diagnostics', true)
+    self.p.perfProbe = uiSlider('##rfx2pp', self.p.perfProbe or 0, 0, 2, 'Visor cost probe: %.0f (0 off | 1 setup only | 2 + drop union, no lens) -- diagnostics', true)
     if ui.checkbox('Drop records (PERF-9: candidates computed once per drop)', self.p.useRec ~= false) then self.p.useRec = self.p.useRec == false end
     if ui.checkbox('Candidate mask (PERF-10: only drops that reach the cell)', self.p.useMask ~= false) then self.p.useMask = self.p.useMask == false end
-    self.p.tightReach = ui.slider('##rfx2tr', self.p.tightReach or 1, 0, 2, 'Tight drop support: %.0f (0 legacy | 1 on | 2 verify: red = skipped drop contributed)', true)
+    self.p.tightReach = uiSlider('##rfx2tr', self.p.tightReach or 1, 0, 2, 'Tight drop support: %.0f (0 legacy | 1 on | 2 verify: red = skipped drop contributed)', true)
     if ui.checkbox('Look lab: static reference-sized drops, all other effects off', self.lookLab == true) then
       self.lookLab = not self.lookLab
       self.labSeeded = false
@@ -1870,12 +1904,12 @@ function R2:ui()
       ui.sameLine()
       if ui.button('New drop set') then self.labRequest = true end
       local p = self.p
-      local v1, c1 = ui.slider('##rfx2lo', p.labOcc, 0.05, 0.8, 'Lab occupancy per cell: %.2f')
-      local v2, c2 = ui.slider('##rfx2lr', p.labRMaxMM, 0.5, 3.0, 'Lab largest radius: %.2f mm')
+      local v1, c1 = uiSlider('##rfx2lo', p.labOcc, 0.05, 0.8, 'Lab occupancy per cell: %.2f')
+      local v2, c2 = uiSlider('##rfx2lr', p.labRMaxMM, 0.5, 3.0, 'Lab largest radius: %.2f mm')
       p.labOcc, p.labRMaxMM = v1, v2
       if c1 or c2 then self.labRequest = true end
     end
-    s.substeps = ui.slider('##rfx2sub', s.substeps, 1, 4, 'Min substeps: %.0f (auto up to 4)', true)
+    s.substeps = uiSlider('##rfx2sub', s.substeps, 1, 4, 'Min substeps: %.0f (auto up to 4)', true)
     if ui.checkbox('Invert exposure side (auto: side facing away from the eye)', s.invertSide) then s.invertSide = not s.invertSide end
     self:offscreenTestUI()
     uiInfo('GPU/CPU cost: Render Stats -> "RainFX2 sim" / "RainFX2 draw".')
@@ -2139,16 +2173,16 @@ function R2:metricsUI()
   end
   -- M-REF: scene tag (CSV column sceneTag) and the replay air temperature
   if ui.button('Clear visor water (start a measured segment empty)') then self.clearRequest = true end
-  self.sceneTag = math.floor(ui.slider('##rfx2tag', self.sceneTag or 0, 0, 9, 'Scene tag (CSV): %.0f  (e.g. 1 stop, 2 solo fast, 3 pack fast, 4 pack slow)') + 0.5)
+  self.sceneTag = math.floor(uiSlider('##rfx2tag', self.sceneTag or 0, 0, 9, 'Scene tag (CSV): %.0f  (e.g. 1 stop, 2 solo fast, 3 pack fast, 4 pack slow)') + 0.5)
   if ui.checkbox('Fix air temperature (replays do not record it)', self.store.airTFix) then self.store.airTFix = not self.store.airTFix end
   if ui.checkbox('Fix rain intensity for RainFX supply (measurement; CSP road water / spray unchanged)', self.store.intensityFix) then self.store.intensityFix = not self.store.intensityFix end
-  if self.store.intensityFix then self.store.intensityFixV = ui.slider('##rfx2ifx', self.store.intensityFixV * 100, 0, 40, 'Rain intensity: %.1f %%') / 100 end
+  if self.store.intensityFix then self.store.intensityFixV = uiSlider('##rfx2ifx', self.store.intensityFixV * 100, 0, 40, 'Rain intensity: %.1f %%') / 100 end
   if ui.checkbox('Fix road water / wetness for the spray estimate (reference: water 30-40 %, wetness 10-15 %)', self.store.roadFix) then self.store.roadFix = not self.store.roadFix end
   if self.store.roadFix then
-    self.store.roadFixWater = ui.slider('##rfx2rfw', self.store.roadFixWater * 100, 0, 100, 'Road water: %.0f %%') / 100
-    self.store.roadFixWet = ui.slider('##rfx2rfe', self.store.roadFixWet * 100, 0, 100, 'Road wetness: %.0f %%') / 100
+    self.store.roadFixWater = uiSlider('##rfx2rfw', self.store.roadFixWater * 100, 0, 100, 'Road water: %.0f %%') / 100
+    self.store.roadFixWet = uiSlider('##rfx2rfe', self.store.roadFixWet * 100, 0, 100, 'Road wetness: %.0f %%') / 100
   end
-  if self.store.airTFix then self.store.airTFixC = ui.slider('##rfx2atc', self.store.airTFixC, -10, 45, 'Air temperature: %.1f C') end
+  if self.store.airTFix then self.store.airTFixC = uiSlider('##rfx2atc', self.store.airTFixC, -10, 45, 'Air temperature: %.1f C') end
   local s0 = ac.getSim()
   uiInfo(string.format('Replay %s  frame %d  rate %.2f  | air %.1f C (CSP %.1f)  RH %.0f %%',
     s0.isReplayActive and 'on' or 'off', s0.replayCurrentFrame or -1, s0.replayPlaybackRate or 0,
@@ -2167,10 +2201,15 @@ function R2:physicsUI()
   ui.separator()
   uiInfo('Physics (rainfx2/physics.lua, docs/RAINFX_V2_CORE.md section 14)')
   if ui.checkbox('Freeze rain (no new drops / haze)', s.freezeRain) then s.freezeRain = not s.freezeRain end
-  self.timeScale = ui.slider('##rfx2ts', self.timeScale or 1, 0.05, 1, 'Physics time scale: %.2f (slow motion, not saved)')
-  s.windK = ui.slider('##rfx2wk', s.windK, 0, 1, 'Ambient wind reaching the visor: %.2f')
+  self.timeScale = uiSlider('##rfx2ts', self.timeScale or 1, 0.05, 1, 'Physics time scale: %.2f (slow motion, not saved)')
+  s.windK = uiSlider('##rfx2wk', s.windK, 0, 1, 'Ambient wind reaching the visor: %.2f')
   if ui.button('Physics test: drop ladder 0.3..2.2 mm (left -> right)') then
     self.ladderRequest = true
+    s.freezeRain = true
+  end
+  if ui.button('Physics test: tail merge (B4g: large runners with resting drops above / below)') then
+    self.ladderRequest = true
+    self.ladderMode = -1
     s.freezeRain = true
   end
   uiInfo('Debug 4: pinned = blue residue/merged, cyan split piece, white satellite | green <0.1 | yellow <0.3 | orange <0.6 | red >=0.6 m/s | magenta step-limited')

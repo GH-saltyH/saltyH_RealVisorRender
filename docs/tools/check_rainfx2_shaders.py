@@ -216,7 +216,10 @@ def main():
         # PERF-5: user textures take t0..t(n-1); none may reach a register the CSP template reserves (shadow array,
         # reflection cubemap, depth, ...): a collision rebinds a CSP global for the draws that follow.
         if name in VALUE_SOURCES:
-            code = re.sub(r'//[^\n]*', '', ''.join(open(os.path.join(SRC, f), encoding='utf-8').read() for f in files))
+            # F1 (2026-11-29: gR2Time read in tgshared.hlsl reached the rec pass unset -> game error) -- check the prepended
+            # tgshared.hlsl too, exactly as assemble() / init.lua build the shader
+            vfiles = [x for f in files for x in (['tgshared.hlsl', f] if f in ('common.hlsl', 'cand.hlsl') else [f])]
+            code = re.sub(r'//[^\n]*', '', ''.join(open(os.path.join(SRC, f), encoding='utf-8').read() for f in vfiles))
             used = set(re.findall(r'\bgR2[A-Za-z0-9]+\b', code))
             have = lua_assigned(*VALUE_SOURCES[name])
             have |= {'gR2DQ%d' % i for i in range(16)}   # set through DQ_NAMES (sceneValues) / drawParams

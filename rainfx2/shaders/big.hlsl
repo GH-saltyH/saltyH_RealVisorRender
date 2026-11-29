@@ -16,11 +16,17 @@ float4 main(PS_IN pin) {
             if (st.z <= 0) continue;
             // B4e (section 66): rank by the TOTAL water (head + tail, B4a) -- the head alone shrinks while its tail grows, so a
             // tailed drop lost the tile to a neighbour for a frame and its tail (drawn through the tile only) vanished
-            float vT = st.z + r2TailVt(r2Tail(s));
+            float4 tl = r2Tail(s);
+            float vT = st.z + r2TailVt(tl);
             if (vT <= best.w) continue;
             float4 L = r2Life(s);
             if (L.y > 0 || L.z > 0) continue;                     // flying / fading drops stay in the fine window
-            if (r2RadiusMM(st.z) < gR2BigRMM) continue;
+            // B4h (docs/RAINFX_V2_TRAIL_REVIEW3.md section 79; debug 12 game capture 2026-11-29: a thin tail's WHOLE raster vanished for a
+            // frame): tails are drawn only through the big tiles, and the size test used the HEAD water -- a drop near bigRMM whose
+            // head shrinks as its tail grows (B4a) dropped out of the tiles and back. Now the TOTAL water decides, and a drop that
+            // already has a tail stays a big drop down to 0.85 bigRMM (hysteresis against the frame-to-frame size noise).
+            float rThr = tl.w > 0.5 ? 0.85 * gR2BigRMM : gR2BigRMM;
+            if (r2RadiusMM(vT) < rThr) continue;
             best = float4((float2)s, 1, vT);
         }
     }

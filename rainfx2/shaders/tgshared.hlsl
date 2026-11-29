@@ -50,17 +50,32 @@ float2 r2TailUnpack2(float f, float range) {
 // B3c-g tail profile at arc a behind the drawn rear edge (shared: tailtex selects, the visor draws -- B3g exact per pixel; no early
 // returns: FXC /O3). PP = (dIn, W, w0, hw_r), PH = (h_neck, h_r, visible length Lv, 1 / varicose spacing); ph = varicose phase at a
 // (visor mm along the line / spacing), vph = per-drop phase. Returns (w, h), w <= 3.9 mm.
-float2 r2TailProf(float a, float ph, float vph, float4 PP, float4 PH) {
+// F1 FLOWING UNDULATIONS (docs/RAINFX_V2_TRAIL_REVIEW3.md section 74; reference 물방울등장및플로우.mp4: a flowing stream carries
+// surface waves / folds that travel WITH the water -- our varicose bumps were fixed on the visor, so the tail read as a glass
+// rod with the head sliding in front of it). Two-tone wave of the travelling phase phT = ph + t vF / spacing (vF = water speed
+// along the tail TOWARD the head, mm/s: film law of the rivulet depth, <= head speed). Returns (m, dm / dphT), |m| <= 1.
+float2 r2TailWave(float phT, float vph) {
+    float a1 = 6.2831853 * phT + vph, a2 = 10.681415 * phT + 2.1 * vph;   // 1 : 1.7 (no visible period)
+    return float2((sin(a1) + 0.5 * sin(a2)) / 1.5, (6.2831853 * cos(a1) + 5.3407075 * cos(a2)) / 1.5);
+}
+float2 r2TailProf(float a, float ph, float vph, float4 PP, float4 PH, float vF) {
     // L2 SWEPT NECK (docs/RAINFX_V2_TRAIL_REVIEW3.md section 57): the tail starts at the HEAD CENTRE (a = -PP.x, PP.x = drawn rear
     // radius) with the head's own cross-section (half-width W, apex h_cap) and narrows to the rivulet over the head + 2.1 W; the
     // section always contains the head's section behind its centre -> the union is the swept tail there (no head rim crossing
     // the neck: the head / tail seam of section 30-32 and the game review 2026-11-25)
-    float nk = smoothstep(0.0, 1.0, saturate((a + PP.x) / max(PP.x + 2.1 * PP.y, 1e-3)));
+    // F3 (section 76): the neck tapers over max(the head + 2.1 W, gR2TailWedge x the visible length) -- a broad stream narrows
+    // from the head like a wedge (reference) instead of within one head length
+    float nk = smoothstep(0.0, 1.0, saturate((a + PP.x) / max(max(PP.x + 2.1 * PP.y, PP.x + gR2TailWedge * PH.z), 1e-3)));
     float w = lerp(PP.y, PP.w, nk);                                // (PP.z was w0 = W; B4c reuses it)
     float h = lerp(PH.x, PH.y, nk);
     float te = saturate((PH.z - a) / max(0.25 * PH.z, 1e-3));                          // end taper (last 25 %)
     w *= pow(te, 0.7); h *= te;
-    w *= 1.0 + 0.15 * nk * sin(6.2831853 * ph + vph);
+    // F1: the varicose bumps now TRAVEL with the water and modulate the depth too (refraction moves); F2 (section 74): the neck
+    // (nk < 1) surges with the same wave, 60 % of the rivulet amplitude -- water pumped into the head
+    float2 wv = r2TailWave(ph + gR2Time * vF * PH.w, vph);
+    float kW = nk + 0.6 * (1.0 - nk) * step(-PP.x * 0.5, a);       // neck share behind the head's middle (not inside the cap)
+    w *= 1.0 + 0.15 * kW * wv.x;
+    h *= 1.0 + gR2TailWaveK * kW * wv.x;
     // B4c LEFT-BEHIND RIVULET BREAK-UP (docs/RAINFX_V2_TRAIL_REVIEW3.md section 64): beyond Lb = the tail the head still feeds
     // (L_eq at its present speed), the rivulet is left behind: it is no longer drawn back into the head at once but recedes
     // over gR2TailBreakT (cells) and breaks into Rayleigh-Plateau pieces fixed on the visor -- per varicose cell (spacing
@@ -78,22 +93,32 @@ float2 r2TailProf(float a, float ph, float vph, float4 PP, float4 PH) {
     }
     return float2(min(w, 3.9), h);
 }
-float r2TailNeck(float a, float4 PP) { return smoothstep(0.0, 1.0, saturate((a + PP.x) / max(PP.x + 2.1 * PP.y, 1e-3))); }
+float r2TailNeck(float a, float4 PP, float4 PH) {
+    return smoothstep(0.0, 1.0, saturate((a + PP.x) / max(max(PP.x + 2.1 * PP.y, PP.x + gR2TailWedge * PH.z), 1e-3)));
+}
 // B3g TP texel (one per big-drop tile): x = (R_rear [L2: head centre], W), y = (8 Lb / Lv [B4c; was w0], hw_r) [+-8 mm], z = (h_neck, h_r) [+-4 mm], w = 1 + (Lv [+-64 mm],
 // vph / 2 pi x 60) -- 12-bit pairs (r2TailPack2)
-float4 r2TailTPPack(float4 PP, float4 PH, float vph) {
-    return float4(r2TailPack2(PP.xy, 8.0), r2TailPack2(PP.zw, 8.0), r2TailPack2(PH.xy, 4.0),
-                  1.0 + r2TailPack2(float2(PH.z, frac(vph * 0.15915494) * 60.0), 64.0));
+// F1: w = 1 + Lv (12 bit, +-64 mm) + 4096 (vph 6 bit + 64 vF 6 bit, vF in 40 mm/s steps up to 2.5 m/s) -- integers < 2^24
+float4 r2TailTPPack(float4 PP, float4 PH, float vph, float vF) {
+    float qL = clamp(round((PH.z / 64.0 * 0.5 + 0.5) * 4095.0), 0.0, 4095.0);
+    float qP = clamp(round(frac(vph * 0.15915494) * 63.0), 0.0, 63.0);
+    float qV = clamp(round(vF / 40.0), 0.0, 63.0);
+    return float4(r2TailPack2(PP.xy, 8.0), r2TailPack2(PP.zw, 8.0), r2TailPack2(PH.xy, 4.0), 1.0 + qL + 4096.0 * (qP + 64.0 * qV));
 }
-void r2TailTPUnpack(float4 g, out float4 PP, out float4 PH, out float vph) {
+void r2TailTPUnpack(float4 g, out float4 PP, out float4 PH, out float vph, out float vF) {
     PP = float4(r2TailUnpack2(g.x, 8.0), r2TailUnpack2(g.y, 8.0));
-    float2 lz = r2TailUnpack2(g.w - 1.0, 64.0);
-    PH = float4(r2TailUnpack2(g.z, 4.0), lz.x, 1.0 / max(9.0 * PP.w, 0.05));
-    vph = lz.y / 60.0 * 6.2831853;
+    float n = g.w - 1.0;
+    float hi = floor(n / 4096.0);
+    float qL = n - 4096.0 * hi;
+    float qV = floor(hi / 64.0);
+    PH = float4(r2TailUnpack2(g.z, 4.0), (qL / 4095.0 - 0.5) * 128.0, 1.0 / max(9.0 * PP.w, 0.05));
+    vph = (hi - 64.0 * qV) / 63.0 * 6.2831853;
+    vF = qV * 40.0;
 }
 // B4a (docs/RAINFX_V2_TRAIL_REVIEW3.md section 63): Vt = the tail's own water (mm^3) -- the head volume (S z) excludes it; the
 // cells / merge gathers add it back (total = head + Vt), the cells update re-splits it (mass conserved). w.y = 10 Vt.
-struct R2Tail { float2 q1; float2 q2; float2 q3; float L; bool on; float Vt; };
+// B4f (section 77): shrink = the tail is a left-behind rivulet (cells' decision with hysteresis), stored as the SIGN of L.
+struct R2Tail { float2 q1; float2 q2; float2 q3; float L; bool on; float Vt; bool shrink; };
 R2Tail r2TailUnpack(float4 tl) {
     R2Tail r;
     r.on = tl.w > 0.5;
@@ -101,13 +126,14 @@ R2Tail r2TailUnpack(float4 tl) {
     r.q2 = r.on ? r2TailUnpack2(tl.y, R2_TAIL_RANGE) : float2(0, 0);
     r.q3 = r.on ? r2TailUnpack2(tl.z, R2_TAIL_RANGE) : float2(0, 0);
     float2 lv = r.on ? r2TailUnpack2(tl.w - 1.0, 64.0) : float2(0, 0);
-    r.L = max(lv.x, 0.0);
+    r.L = abs(lv.x);
+    r.shrink = lv.x < 0.0;
     r.Vt = max(lv.y, 0.0) * 0.1;
     return r;
 }
 float4 r2TailPack(R2Tail r) {
     return r.on ? float4(r2TailPack2(r.q1, R2_TAIL_RANGE), r2TailPack2(r.q2, R2_TAIL_RANGE), r2TailPack2(r.q3, R2_TAIL_RANGE),
-                         1.0 + r2TailPack2(float2(r.L, min(r.Vt * 10.0, 63.9)), 64.0)) : float4(0, 0, 0, 0);
+                         1.0 + r2TailPack2(float2(r.shrink ? -r.L : r.L, min(r.Vt * 10.0, 63.9)), 64.0)) : float4(0, 0, 0, 0);
 }
 float r2TailVt(float4 tl) {                                       // B4a: the tail water of a packed tail (0 = none)
     return tl.w > 0.5 ? max(r2TailUnpack2(tl.w - 1.0, 64.0).y, 0.0) * 0.1 : 0.0;

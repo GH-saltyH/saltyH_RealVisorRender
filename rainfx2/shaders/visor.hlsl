@@ -437,11 +437,11 @@ float r2SupportMM(R2Cand c, R2Air air, float reachMM) {
 // head that laid it, so the rows carry the size spread of the heads), jitter +-30 % spacing, 0.75-1.2 size, +-0.3 hw across.
 // Positions are fixed in visor mm along the line (phase = p . tau / spacing, key = the line's offset across itself), so
 // every texel holding the same line draws the same beads. Water = field R (evaporates, collected by drops, S1 / sheet).
-struct R2Trail { float2 q; float2 tau; float hw; float sth; bool fresh; float h0; float al; float off; float key; };
+struct R2Trail { float2 q; float2 tau; float hw; float sth; bool fresh; float h0; float al; float off; float key; float gA; };
 // B3: the tail line of the 2 x 2 TT texels around the pixel with the highest surface here (tailtex.hlsl, packed geometry);
 // drawn as a connected cylindrical lens (the rivulet path of r2AddTrail) of half-width w, edge slope 2 h / w.
 bool r2TailBest(float2 pc, out R2Trail tr) {
-    tr.q = float2(0, 0); tr.tau = float2(1, 0); tr.hw = 0; tr.sth = 0; tr.fresh = true; tr.h0 = 0; tr.al = 0; tr.off = 0; tr.key = 0;
+    tr.q = float2(0, 0); tr.tau = float2(1, 0); tr.hw = 0; tr.sth = 0; tr.fresh = true; tr.h0 = 0; tr.al = 0; tr.off = 0; tr.key = 0; tr.gA = 0;
     float2 ttSize = floor(gR2FieldSize * 0.5);                      // B3a: TT raster rows are half the field size
     int2 tn = int2((uint2(gR2Cells) + 3u) >> 2);                    // B3g: TP rows below (one texel per big-drop tile)
     float2 ft = pc / gR2Cells * ttSize - 0.5;
@@ -463,8 +463,8 @@ bool r2TailBest(float2 pc, out R2Trail tr) {
         int2 tt = int2((int)((uint)tIdx % tnx), (int)((uint)tIdx / tnx));
         float4 tp = txR2Trail.Load(int3(tt.x, (int)ttSize.y + tt.y, 0));
         if (tp.w < 0.5) continue;
-        float4 PP, PH; float vph;
-        r2TailTPUnpack(tp, PP, PH, vph);
+        float4 PP, PH; float vph, vF;
+        r2TailTPUnpack(tp, PP, PH, vph, vF);
         float2 tau = float2(cos(g.z), sin(g.z));
         float2 dv = pMM - Q;
         float al = dot(dv, tau);
@@ -475,16 +475,23 @@ bool r2TailBest(float2 pc, out R2Trail tr) {
         float2 dp = dv - tau * alc;
         // B3g (docs/RAINFX_V2_TRAIL_REVIEW3.md section 29): the EXACT profile at the pixel's own arc position (B3d linear slope
         // extrapolation over-predicted the neck / start cap by 1-2.5 mm -> spikes, section 28)
-        float2 wh = r2TailProf(a, dot(Q + tau * alc, tau) * PH.w, vph, PP, PH);
+        float phA = dot(Q + tau * alc, tau) * PH.w;
+        float2 wh = r2TailProf(a, phA, vph, PP, PH, vF);
         float w = wh.x, h = wh.y;
         if (w < 0.02 || h <= 0.0) continue;
         float hh = h * (1.0 - dot(dp, dp) / (w * w));
         if (hh <= best) continue;
         best = hh;
         tr.q = dp; tr.tau = tau; tr.hw = w; tr.h0 = h;
-        tr.key = r2TailNeck(a, PP);                                      // B3e: fresh tail -> key = neck fraction (lens flatness)
+        tr.key = r2TailNeck(a, PP, PH);                                      // B3e: fresh tail -> key = neck fraction (lens flatness)
         float tq = h / max(w, 1e-4);                                     // L2: circular-arc section, tan(theta / 2) = h / w
         tr.sth = 2.0 * tq / (1.0 + tq * tq);                             // -> the head's own angle at the neck start
+        // F1 (section 74): the travelling waves give the surface a slope ALONG the tail (the ripples across the flow that move
+        // the refracted image) -- the cylinder kernel only bends light across it. dh/da of h = h_b (1 + K kW m(phT)).
+        float kWa = r2TailNeck(a, PP, PH);
+        kWa = kWa + 0.6 * (1.0 - kWa) * step(-PP.x * 0.5, a);
+        float2 wvA = r2TailWave(phA + gR2Time * vF * PH.w, vph);
+        tr.gA = h * gR2TailWaveK * kWa * wvA.y * PH.w / max(1.0 + gR2TailWaveK * kWa * wvA.x, 0.2);
     }
     return best > 0.0;
 }
@@ -501,7 +508,13 @@ void r2AddTrail(R2Trail tr, float2 dq, inout float P, inout float2 G, inout floa
     float b = saturate(gR2TailFlat * tr.key);
     float c1 = 1.0 - b, ct = 1.0 - gR2Threshold;
     float xt = b > 1e-3 ? (-c1 + sqrt(c1 * c1 + 4.0 * b * ct)) / (2.0 * b) : ct;
+    float hOldA = sHa[sTap];
     r2Kernel(q, tr.hw * rsqrt(max(xt, 1e-3)), float2(tr.hw, tr.sth), b, T, float3(0, 0, 0), float2(1, 0), float3(0, 0, 0), float4(0, 0, 0, 0), P, G, RW, HW);
+    if (sHOn && abs(tr.gA) > 0.0) {                                  // F1: along-tail slope of the travelling waves
+        float crs = saturate(1.0 - dot(q, q) / max(tr.hw * tr.hw, 1e-6));
+        float wDom = saturate(0.5 + (tr.h0 * crs - hOldA) / (2.0 * max(gR2SurfK, 1e-3)));   // ~ the tail's smooth-max share
+        sGHa[sTap] += tr.tau * (tr.gA * crs * wDom);
+    }
 
 }
 
@@ -679,7 +692,7 @@ void r2TailDebugOne(int2 s, float2 pMM, inout float best, inout float bx) {
                     float u = saturate(dot(pMM - P[k], ab) / max(dot(ab, ab), 1e-8));
                     float d = length(pMM - P[k] - ab * u);
                     float arc = acc + u * l;
-                    if (d < best && arc <= aEnd) { best = d; bx = saturate(arc / max(aEnd, 1e-3)); }
+                    if (d < best && arc <= aEnd) { best = d; bx = saturate(arc / max(aEnd, 1e-3)) + (T.shrink ? 2.0 : 0.0); }   // B4i: + 2 = flagged left behind
                     acc += l;
                 }
             }
@@ -1178,6 +1191,15 @@ float4 main(PS_IN pin) {
     col = (col * a * (1.0 - scat) + amb * scat) / max(aOut, 1e-4);
     a = aOut;
     if (false) {
+    } else if (gR2Debug > 11.5) {
+        // Debug 12 (B4g, section 78): tail raster owner -- each TT texel coloured by the tile (drop) whose tail it stores; a thin tail
+        // whose texels change colour / go black from frame to frame lost them to another tail (one line per texel)
+        float2 ttS = floor(gR2FieldSize * 0.5);
+        int2 fT = clamp(int2(floor(pc / gR2Cells * ttS)), int2(0, 0), int2(ttS) - 1);
+        float4 gT = txR2Trail.Load(int3(fT, 0));
+        float tI = gT.w > 0.5 ? gT.y - 4096.0 * floor(gT.y / 4096.0) : -1.0;
+        col = tI < 0.0 ? float3(0.02, 0.02, 0.02) : frac(float3(0.13, 0.57, 0.91) * (tI + 1.0) * 7.31) * 0.8 + 0.2;
+        a = 0.75;
     } else if (gR2Debug > 10.5) {
         // Debug 11 (S-fix3 review, section 42): each drop's own rim angle theta_drop = contactDeg / f^1.5 (sharp volume disc r):
         // blue <= 20 deg, cyan 30, green 40, yellow 50, red >= 60; dark ring = the transient splat share (c.fx > 0)
@@ -1322,7 +1344,11 @@ float4 main(PS_IN pin) {
         col = float3(cov, 0.0, Fd.r) * gR2DebugBright;    // R = drop coverage, B = trail water (B1d: G = wetting memory -> debug 10)
         a = max(a, 0.6);
         float2 tdb = r2TailDebug(pc);                       // B1: tail centre line, yellow (head) -> green (end)
-        if (tdb.x < 0.12) { col = lerp(float3(1.0, 0.9, 0.0), float3(0.1, 1.0, 0.2), tdb.y); a = 1.0; }
+        if (tdb.x < 0.12) {
+            // B4i (section 80): a tail the cells flagged 'left behind' (B4c break-up zone on) is drawn red -> magenta instead
+            col = tdb.y > 1.5 ? lerp(float3(1.0, 0.1, 0.1), float3(1.0, 0.2, 1.0), tdb.y - 2.0) : lerp(float3(1.0, 0.9, 0.0), float3(0.1, 1.0, 0.2), tdb.y);
+            a = 1.0;
+        }
     }
     // rev48-S6c: 'Highlight split pieces' -- E8 tail pieces younger than 1.5 s in cyan (review aid)
     if (gR2HiSplit > 0.5 && splitMark > 0.0) { col = lerp(col, float3(0.0, 1.0, 1.0), 0.8); a = max(a, 0.85); }

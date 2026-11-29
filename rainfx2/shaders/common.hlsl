@@ -369,13 +369,13 @@ float r2TailHeightTT(Texture2D txTT, float2 pMM) {   // txTT = the tail raster (
         uint tnx = (uint)max((int)((uint(gR2Cells.x) + 3u) >> 2), 1);
         float4 tp = txTT.Load(int3((int)(tIdx % tnx), (int)ttSize.y + (int)(tIdx / tnx), 0));
         if (tp.w > 0.5) {
-            float4 PP, PH; float vph;
-            r2TailTPUnpack(tp, PP, PH, vph);
+            float4 PP, PH; float vph, vF;
+            r2TailTPUnpack(tp, PP, PH, vph, vF);
             float2 tau = float2(cos(g.z), sin(g.z));
             float2 dv = pMM - Q;
             float alc = clamp(dot(dv, tau), -PP.x - a0, PH.z - a0);
             float2 dp = dv - tau * alc;
-            float2 wh = r2TailProf(a0 + alc, dot(Q + tau * alc, tau) * PH.w, vph, PP, PH);
+            float2 wh = r2TailProf(a0 + alc, dot(Q + tau * alc, tau) * PH.w, vph, PP, PH, vF);
             hRes = wh.x > 0.02 ? max(wh.y * (1.0 - dot(dp, dp) / (wh.x * wh.x)), 0.0) : 0.0;
         }
     }
@@ -1012,7 +1012,11 @@ float4 r2TailUpdate(float4 tl, float2 shiftMM, float rmm, float vms, float2 tHea
     float Leq = gR2TailOn > 0.5 ? min(min(gR2TailK * rmm * max(sR - 1.0, 0.0), gR2TailMax * rmm), R2_TAIL_RANGE - rmm - 1.0) : 0.0;   // B3a: within the packed range
     // B4c (section 64): a growing tail follows over tailTau; a SHRINKING one is the left-behind rivulet -- it recedes over the
     // break-up time gR2TailBreakT (reference: the rivulet stays 0.3-1 s, then breaks), drawn broken beyond L_eq (tailtex / visor)
-    float tauL = Leq < T.L ? max(gR2TailBreakT, gR2TailTau) : gR2TailTau;
+    // B4f (section 77): the 'left behind' state is decided HERE once, with hysteresis (enter when L_eq < 0.85 L, leave when
+    // L_eq > 0.95 L), and stored with the tail: tailtex recomputed L_eq from the per-frame speed, which jittered (stick-slip,
+    // substep moves) -> the break-up zone switched on / off every few frames and pieces of a thin tail blinked (game 2026-11-29)
+    bool shrink = gR2TailBreakT > 1e-3 && T.on && (T.shrink ? Leq < 0.95 * T.L : Leq < 0.85 * T.L);
+    float tauL = shrink ? max(gR2TailBreakT, gR2TailTau) : gR2TailTau;
     float L = T.L + (Leq - T.L) * (1.0 - exp(-dt / max(tauL, 1e-3)));
     float4 res = float4(0, 0, 0, 0);
     if (L > 0.05) {
@@ -1028,7 +1032,7 @@ float4 r2TailUpdate(float4 tl, float2 shiftMM, float rmm, float vms, float2 tHea
         float2 nn[3] = { a1, a2, a3 };
         // (cleanup 2026-11-25: B1a/B1c cross drift of the tail points removed -- folded the tail; tailDrift was 0)
         R2Tail o2;
-        o2.on = true; o2.L = L;
+        o2.on = true; o2.L = L; o2.shrink = shrink;
         // B4a (section 63): the tail water = the drawn rivulet section (tailtex rule: half-width hw_r = trail hw x tailWidthK /
         // trailWidthK, >= 0.2 r; depth >= 0.25 hw_r slope_max) x its length, parabolic area (4/3) h w; at most 35 % of the
         // drop's water (the rest is the head). Recomputed every substep from the TOTAL (head + old Vt): a growing tail draws
@@ -1037,7 +1041,11 @@ float4 r2TailUpdate(float4 tl, float2 shiftMM, float rmm, float vms, float2 tHea
         float hT = r2TrailRule(rmm, vms, wet, hwT);
         hwT = max(hwT * (gR2TailWidthK / max(gR2TrailWidthK, 1e-3)), 0.2 * rmm);
         hT = max(hT, 0.25 * hwT * gR2TrailSlopeMax);
-        o2.Vt = gR2TailMass > 0.5 ? min(1.3333 * hT * hwT * L, 0.35 * vTot) : 0.0;
+        // F3 (section 76): a stretched drop puts a share of its water into the stream behind it (gR2TailShare x (1 - 1 / s),
+        // s = Ca / Ca*): the faster / wetter, the more of it runs as the tail -- the tail then draws broad (tailtex). The
+        // Landau-Levich deposit (above) stays the floor.
+        float vShare = gR2TailShare * vTot * saturate(1.0 - 1.0 / max(sR, 1.0));
+        o2.Vt = gR2TailMass > 0.5 ? min(max(1.3333 * hT * hwT * L, vShare), 0.35 * vTot) : 0.0;
         o2.q1 = clamp(nn[0], -R2_TAIL_RANGE, R2_TAIL_RANGE);
         o2.q2 = clamp(nn[1], -R2_TAIL_RANGE, R2_TAIL_RANGE);
         o2.q3 = clamp(nn[2], -R2_TAIL_RANGE, R2_TAIL_RANGE);

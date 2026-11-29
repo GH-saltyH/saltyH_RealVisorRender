@@ -33,6 +33,15 @@ float4 main(PS_IN pin) {
             res = float4(q, gR2ShapeK * rr * rr * rr, r2PackMove(float2(0, 0), sd));
             if (shapeThird) res = r2ShapeBirth(u, k * 5u + 77u, rr, t, 0.0);
         }
+    } else if (gR2SeedMode < -0.5) {
+        // B4g (section 78) TAIL MERGE TEST: lanes every 12 cells; in each a large drop (ladder max radius, it runs) with medium drops
+        // (0.6 x) 5 and 10 cells above and below it on the same lane -- whichever way the visor's gravity / air drives it, the
+        // runner meets a resting drop with its tail grown (debug 1: tail centre line; debug 12: tail raster owner)
+        uint ly = u.y % 40u;
+        bool lane = u.x % 12u == 6u && valid;
+        if (lane && ly == 20u) res = float4(0.5, 0.5, gR2ShapeK * gR2LadderMaxMM * gR2LadderMaxMM * gR2LadderMaxMM, r2PackMove(float2(0, 0), (float)(u.x % 64u)));
+        float rm = 0.6 * gR2LadderMaxMM;
+        if (lane && (ly == 10u || ly == 15u || ly == 25u || ly == 30u)) res = float4(0.5, 0.5, gR2ShapeK * rm * rm * rm, r2PackMove(float2(0, 0), (float)((u.y + 7u) % 64u)));
     } else if (u.x % 6u == 3u && u.y % 6u == 3u && valid) {
         float band = floor(saturate(t.x) * 8.0) / 7.0;
         float r = lerp(gR2LadderMinMM, gR2LadderMaxMM, saturate(band));
