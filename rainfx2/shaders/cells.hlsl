@@ -25,6 +25,7 @@ float4 main(PS_IN pin) {
     float2 accD = float2(0, 0);
     float bigV = 0, seed = 0;          // shape seed follows the largest contributor
     float4 tailW = float4(0, 0, 0, 0);            // B1: the winner's tail, its old centre (cells) and this step's speed
+    float tailBestL = 0.0;                                            // B4e: length of the tail chosen so far
     float2 tailOld = float2(0, 0);
     float tailV = 0.0;
     // rev48-S6c: [loop] -- with the E8 split in r2Predict the unrolled 5x5 body exceeded FXC's unroll limit (X3511)
@@ -56,13 +57,24 @@ float4 main(PS_IN pin) {
                     float thP = atan2(-sin(m.cPhi), -cos(m.cPhi));   // direction to the parent (visor neck)
                     life = float4(0, 0, 0, -5.0 + 0.1 * thP / 3.14159265);
                     shape = shC; bigMoved = false; bigSplit = false;
-                    tailW = float4(0, 0, 0, 0); tailOld = m.cDest; tailV = 0.0;   // B1: a split piece starts without a tail
+                    if (tailBestL <= 0.0) { tailW = float4(0, 0, 0, 0); tailOld = m.cDest; tailV = 0.0; }   // B1: a split piece has no
+                                                                  // tail (B4e: it no longer erases a tailed drop's tail)
                 }
             }
             if (m.alive < 0.5) continue;
             if (any(int2(floor(m.dest)) != c)) continue;
             float wa = r2FootW(m.vol, shs);
-            accV += m.vol;
+            float4 tlS = r2Tail(s);                                       // B4a: the source's tail water travels with it
+            accV += m.vol + r2TailVt(tlS);
+            // B4e (section 66): the tail goes with the drop that HAS the longest one (was: the widest footprint -- a flat splat or
+            // a merged pinned drop took the cell and the running drop's tail vanished, regrown next frame on a new path)
+            float tLen = r2TailUnpack(tlS).L;
+            if (tLen > tailBestL || (tailBestL <= 0.0 && wa > bigV)) {
+                tailBestL = tLen;
+                tailW = tlS;
+                tailOld = float2(s) + st.xy;
+                tailV = length((m.dest - tailOld) * gR2CellSizeMM) * 1e-3 / max(gR2Dt, 1e-5);   // m/s, this substep
+            }
             accW += wa;
             accP += (m.dest - float2(c)) * wa;
             r2ShapeAccAdd(sacc, shs, m.vol, (m.dest - float2(c)) * gR2CellSizeMM);
@@ -70,11 +82,7 @@ float4 main(PS_IN pin) {
             if (gR2Sub > 1.5) accD += r2UnpackMove(st.w) * m.vol;   // accumulate within the frame
             if (wa > bigV) {
                 bigV = wa; seed = r2UnpackSeed(st.w); life = m.life; shape = shs; bigMoved = m.moved > 1e-3; bigSplit = m.cVol > 0;
-                if (third == 3) {
-                    tailW = r2Tail(s);
-                    tailOld = float2(s) + st.xy;
-                    tailV = length((m.dest - tailOld) * gR2CellSizeMM) * 1e-3 / max(gR2Dt, 1e-5);   // m/s, this substep
-                }
+
             }
         }
     }
@@ -256,27 +264,7 @@ float4 main(PS_IN pin) {
                 vBead += hC * gR2CellSizeMM.x * gR2CellSizeMM.y;
             }
         }
-        // pearl event (per line: rate grows as the rivulet narrows); cheap reject at the highest rate first
-        // B2: mobile beads (r2BeadMobile) are born every frame where the bead radius allows; the random pearl event otherwise
-        if (gR2BeadMoveRMM < 50.0 || r2Rand(uint3((uint)c.y, (uint)c.x, (uint)gR2Frame * 8u + 9002u)) < gR2PearlRate * 6.0 * gR2SimDt) {
-            int2 k = r2FieldPerCell();
-            float best = 0, vT = 0;
-            [loop] for (int fy = -1; fy <= k.y; ++fy) {
-                [loop] for (int fx = -1; fx <= k.x; ++fx) {
-                    int2 f = c * k + int2(fx, fy);
-                    if (any(f < int2(0, 0)) || any(f >= int2(gR2FieldSize))) continue;
-                    float h0 = txR2Field.Load(int3(f, 0)).r * gR2TrailMaxMM;
-                    if (h0 < gR2PearlMM || h0 <= best) continue;
-                    float4 g = txR2Trail.Load(int3(f, 0));
-                    if (any(r2TrailCell(f, g) != c) || !(r2PearlEvent(c, r2TgHw(g)) || r2BeadMobile(h0, r2TgHw(g)))) continue;
-                    best = h0;
-                    vT = 1.3333 * h0 * r2TgHw(g) * gR2CellMM;
-                    pBead = saturate((float2(f) + 0.5) / gR2FieldSize * gR2Cells + g.xy / gR2CellSizeMM - float2(c));
-                }
-            }
-            vBead += vT;
-            if (vT > 0) pearlB = true;
-        }
+        // (B5, docs/RAINFX_V2_TRAIL_REVIEW3.md section 71: the trail-line pearl / mobile-bead births are retired with the trail pass)
         bool patchBead = false;                                  // FILM S2-0: patch beads (bead.hlsl) removed
         if (vBead > 0) {
             if (accV > 0) {
@@ -403,15 +391,27 @@ float4 main(PS_IN pin) {
     // 0.1 % of its in-cell position toward the cell origin (-u, -v) -> the slow drift of resting drops
     // toward one offset that the user saw since the first v2 build (~1 mm over a few seconds).
     if (accV <= 0) life = float4(0, 0, 0, 0);
+    // B4a (docs/RAINFX_V2_TRAIL_REVIEW3.md section 63): the winner's tail update runs in EVERY quarter (same inputs -> same result):
+    // quarter 3 stores it, the others split the gathered TOTAL water into head (S z) + tail water (Vt in the tail state).
+    float4 tailN = float4(0, 0, 0, 0);
+    if (accV > 0 && bigV > 0) {
+        float2 hNew = float2(c) + min(saturate(p), 0.9995);
+        float wetT = r2Wet(txR2Field.SampleLevel(samLinearClamp, t, 0));
+        r2CoatSet(hNew / gR2Cells, txR2Field.SampleLevel(samLinearClamp, hNew / gR2Cells, 0));   // B1d: coat state at the head
+        tailN = r2TailUpdate(tailW, (tailOld - hNew) * gR2CellSizeMM, r2RadiusMM(accV), tailV,
+                             hNew / gR2Cells, gR2Dt, wetT, r2HazePhiAround(hNew / gR2Cells, r2RadiusMM(accV)), accV);
+        if (third == 2) r2CoatSet(t, txR2Field.SampleLevel(samLinearClamp, t, 0));            // back to the cell's coat (shape)
+    }
+    float accH = max(accV - r2TailVt(tailN), 0.0);                   // head water
     // single exit (FXC X4000 with the rev48 third-section early return)
-    float4 res = lifeHalf ? life : float4(min(saturate(p), 0.9995), accV, r2PackMove(disp, seed));
+    float4 res = lifeHalf ? life : float4(min(saturate(p), 0.9995), accH, r2PackMove(disp, seed));
     if (third == 2) {
         // rev48-S4: motion morph from this step's displacement; pinned shapes are held (arrested splats keep
         // their state -- the S2 recoil flag is gone, the visor recoil f0 -> f is purely visual)
         float2 dMM = disp * gR2CellSizeMM;
         float vms = length(dMM) * 1e-3 / max(gR2Dt * max(gR2Sub, 1.0), 1e-5);
         bool mov = vms > 2e-3 && !(life.w < -9.5 && life.x < 0.3);   // a fresh splat's skid does not erase its arrest
-        float rNow = r2RadiusMM(accV);
+        float rNow = r2RadiusMM(accH);                                // B4a: the head's own radius
         float3 aI = accV > 0 ? r2AirTopInfo((float2(c) + p) / gR2Cells, rNow) : float3(1, 0, 0);   // rev48-S5 E6
         res = accV > 0 ? r2ShapeRelax(shape, rNow, mov, gR2Dt, dMM, vms, r2PinAt(t), wetB, gI, aI)
                        : float4(0, 0, r2PackHarm(0, 0), 0);
@@ -420,12 +420,7 @@ float4 main(PS_IN pin) {
         // B1 (docs/RAINFX_V2_TRAIL_REVIEW3.md section 11.2): the winner's tail stays where it lies on the visor and is re-laid on
         // the path behind the new centre. The quarter skips the impact / bead / spray / haze births (a cell they create anew
         // has no winner here -> no tail; one they merge into keeps the winner's tail, centre = the gathered one).
-        float2 hNew = float2(c) + min(saturate(p), 0.9995);
-        r2CoatSet(hNew / gR2Cells, txR2Field.SampleLevel(samLinearClamp, hNew / gR2Cells, 0));   // B1d: coat state at the head
-        res = accV > 0 ? r2TailUpdate(tailW, (tailOld - hNew) * gR2CellSizeMM, r2RadiusMM(accV), tailV,
-                                                       hNew / gR2Cells, gR2Dt, wetB, r2HazePhiAround(hNew / gR2Cells, r2RadiusMM(accV)))
-                         : float4(0, 0, 0, 0);
-        if (bigV <= 0) res = float4(0, 0, 0, 0);
+        res = tailN;                                                  // B4a: computed above for every quarter
     }
     return res;
 }

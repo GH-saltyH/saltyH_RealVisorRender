@@ -30,8 +30,8 @@ float4 main(PS_IN pin) {
         accM = r2UnpackMove(me.w) * me.z;
         shape = r2Shape(c);
         float wa = r2FootW(me.z, shape);
-        accV = me.z; accW = wa; accP = me.xy * wa; bigW = wa; w = me.w; life = r2Life(c);
-        if (third == 3) { tailW = r2Tail(c); tailOld = me.xy; }
+        tailW = r2Tail(c); tailOld = me.xy;                          // B4a: every quarter (head = total - winner's tail water)
+        accV = me.z + r2TailVt(tailW); accW = wa; accP = me.xy * wa; bigW = wa; w = me.w; life = r2Life(c);
         r2ShapeAccAdd(sacc, shape, me.z, me.xy * gR2CellSizeMM);
     }
     // rev48-R7a: a big-drop winner gathers claims from up to 5 cells (claim.hlsl tests it from the 3 x 3 tiles)
@@ -49,14 +49,16 @@ float4 main(PS_IN pin) {
             if (st.z <= 0) continue;
             float4 shs = r2Shape(s);
             float wa = r2FootW(st.z, shs);
-            accV += st.z;
+            float4 tlS = r2Tail(s);
+            accV += st.z + r2TailVt(tlS);                              // B4a: a merged drop's tail water joins the total
+            float tLen = r2TailUnpack(tlS).L;                          // B4e: the longest tail survives the merge (not the widest)
+            if (tLen > r2TailUnpack(tailW).L) { tailW = tlS; tailOld = float2(x, y) + st.xy; }
             accW += wa;
             accM += r2UnpackMove(st.w) * st.z;
             accP += (float2(x, y) + st.xy) * wa;
             r2ShapeAccAdd(sacc, shs, st.z, (float2(x, y) + st.xy) * gR2CellSizeMM);
             if (wa > bigW) {
                 bigW = wa; w = st.w; life = r2Life(s); shape = shs;
-                if (third == 3) { tailW = r2Tail(s); tailOld = float2(x, y) + st.xy; }
             }
         }
     }
@@ -70,5 +72,6 @@ float4 main(PS_IN pin) {
     // the winner (widest footprint) gives seed / life / shape; the motion is the momentum of all of them, so a
     // head that runs into a wider pinned drop carries on from THAT position (the new head) instead of stopping
     float vOut = (gR2FilmOn > 0.5 && gR2Spill > 0.5) ? accV : min(accV, vMax);   // R1: the excess spills as film (field)
+    vOut = max(vOut - r2TailVt(tailW), 0.0);                         // B4a: the winner keeps its tail water in its tail
     return lifeHalf ? life : float4(p, vOut, r2PackMove(accM / accV, r2UnpackSeed(w)));
 }

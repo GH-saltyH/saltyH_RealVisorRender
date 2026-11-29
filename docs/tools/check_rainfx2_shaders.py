@@ -69,7 +69,6 @@ PASSES = [  # name, template, files, textures, defines
     ('seed', 'ui.fx', ['common.hlsl', 'seed.hlsl'], SCENE_TEXTURES, ''),
     ('metrics', 'ui.fx', ['common.hlsl', 'metrics.hlsl'], SCENE_TEXTURES, ''),
     ('field', 'ui.fx', ['common.hlsl', 'field.hlsl'], SCENE_TEXTURES, ''),
-    ('trail', 'ui.fx', ['common.hlsl', 'trail.hlsl'], SCENE_TEXTURES, ''),
     ('filmcoef', 'ui.fx', ['common.hlsl', 'filmcoef.hlsl'], SCENE_TEXTURES, ''),
     ('film', 'ui.fx', ['common.hlsl', 'film.hlsl'], FILM_TEXTURES, ''),
     ('filmany', 'ui.fx', ['common.hlsl', 'filmany.hlsl'], SCENE_TEXTURES, ''),

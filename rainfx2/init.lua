@@ -87,7 +87,7 @@ local DEFAULTS = {
   focusM = 0.12,           -- focus distance zf (left visor ~ in focus, near-lens right blurred)
   defocusDA = true,        -- rev19: D-A stochastic colour gather (4 taps where CoC > 1 px); off = D-C
   housingMask = true,      -- H-mask (TRAIL_REVIEW3 section 59): remove the housing by its own coverage shot (any depth)
-  housingM = 0.05,         -- frame pixels closer than this (linear m) are helmet housing (rev27: UI slider; S-fix2 tried 0.15: removed car parts touching the visor -> back to 0.05, section 41)
+  housingM = 0.02,         -- frame pixels closer than this (linear m) are removed (safety floor; the housing itself goes by the H-mask, section 59 -- user 2026-11-25: 0.02 keeps the car parts touching the visor)
   sourceScale = 0.5,       -- refraction source resolution (fraction of the frame)
   -- rev22: symmetric rim loss 0.75 -> 0.35; the one-sided rim shading now comes from the far lens
   glint = 0.45,
@@ -111,7 +111,7 @@ local DEFAULTS = {
   growTime = 0.06, fadeTime = 0.10,          -- s: newborn drops grow in, swept drops fade out
   trailWidthK = 0.5,
   coatOn = true, coatWear = 0.3, coatWearRate = 0.0, testDirt = 0.0, dirtMM = 3.0, coatKD = 0.5, coatKC = 0.5, coatKM = 0.4, coatTauA = 1.0, coatTauR = 20.0,   -- B1d coat state
-  tailOn = true, tailNeckRho = 0.75, tailK = 4.0, tailMax = 20.0, tailWidthK = 0.6, tailTau = 0.1, tailFlat = 0.85, headRound = 1.0, surfH = true, surfK = 0.04, rimPhys = true, steep = true, cubeK = 0.7, cubeMip = 2.0, imgPupilMM = 0.0, lensStable = true, sceneCompress = true, compressK = 0.01, bondFlatK = 0.5,   -- B1 drop tails (docs/RAINFX_V2_TRAIL_REVIEW3.md section 11)
+  tailOn = true, tailWet = true, tailWetT = 1.0, tailMass = true, tailBreakT = 0.6, tailNeckRho = 0.75, tailK = 4.0, tailMax = 20.0, tailWidthK = 0.6, tailTau = 0.1, tailFlat = 0.85, headRound = 1.0, surfH = true, surfK = 0.04, rimPhys = true, steep = true, cubeK = 0.7, cubeMip = 2.0, imgPupilMM = 0.0, lensStable = true, sceneCompress = true, compressK = 0.01, bondFlatK = 0.5,   -- B1 drop tails (docs/RAINFX_V2_TRAIL_REVIEW3.md section 11)
   -- trail water (rule_trail; rev47j width 0.35 -> 0.5 r: reference ~1/4 of the head)
   surfThetaRDeg = 40.0,   -- FILM-UNIFY A (docs/RAINFX_V2_FILM_UNIFY_PLAN.md): ONE receding angle of the coat (user 2026-11-13); trailThetaRDeg,
                           -- filmRecedeDeg and hysteresisDeg are derived from it every frame (R2:syncSurface)
@@ -464,6 +464,10 @@ local function sceneValuesImpl(self, v)
   v.gR2TrailThetaRDeg = p.trailThetaRDeg
   v.gR2TrailWetK = p.trailWetK
   v.gR2TailOn = p.tailOn == false and 0 or 1                     -- B1 drop tails (S quarter 3)
+  v.gR2TailBreakT = p.tailBreakT or 0.6                           -- B4c (section 64): left-behind rivulet recedes / breaks over this time (s)
+  v.gR2TailWetT = p.tailWetT or 1.0                               -- B5a2 (section 72): the passed tail's film keeps the path haze-free / wet (s)
+  v.gR2TailWetK = p.tailWet == false and 0 or 1                  -- TA2: the visible tail wets the coat (wetting memory M)
+  v.gR2TailMass = p.tailMass == false and 0 or 1                 -- B4a (TRAIL_REVIEW3 section 63): the tail holds its own water (head = total - Vt)
   v.gR2TailNeckRho = p.tailNeckRho or 0.75                        -- L2b: the tail rises out of the head cap at rho_n x its radius
   v.gR2TailNeckDeg = (p.contactDeg or 58) - 0.5 * (p.hysteresisDeg or 20)   -- L2b: the head's rear rim angle
   v.gR2TailWidthK = p.tailWidthK or 0.6                           -- B3c: rivulet half-width 0.5 K W sqrt(1 - 1/s), W = drawn head half-width
@@ -598,8 +602,7 @@ function R2:ensureResources()
   self.TT = canvas(math.floor(p.fieldU / 2), math.floor(p.fieldV / 2) + math.ceil(p.cellsV / 4), 1, f32, 'RainFX2 tail raster')   -- B3g: + one TP row per big-drop tile row (tail constants)   -- B3a: half the field   -- B2 (tailtex.hlsl): the visor draws the drop tails from it
   -- rev47j trail geometry (line point / direction / half-width per field texel)
   local h16 = render.TextureFormat.R16G16B16A16.Float
-  self.TG = { canvas(p.fieldU, p.fieldV, 1, f32, 'RainFX2 trail A'), canvas(p.fieldU, p.fieldV, 1, f32, 'RainFX2 trail B') }   -- TR0: packed tag / depth (RGBA32F)
-  self.ti = 1
+  -- B5 (TRAIL_REVIEW3 section 71): the TR0 trail-geometry canvases TG and the trail pass are retired (tails: TT)
   -- H1c haze layer (2x the field: 0.29 mm texels), G in units of fineMaxMM, ping-pong
   local hr = math.max(1, math.floor(p.hazeRes or 2))
   self.hazeSize = vec2(p.fieldU * hr, p.fieldV * hr)
@@ -633,7 +636,6 @@ function R2:ensureResources()
   self.passFilmK = newPass(self, self.src.filmcoef, 'filmcoef')
   self.passFilm = newPass(self, self.src.film, 'film', 'film')    -- FILM S2-1 (F4c: block summary bound)
   self.passLam = newPass(self, self.src.lam, 'lam')               -- rev48-W1q
-  self.passTrail = newPass(self, self.src.trail, 'trail')
   self.passClaim = newPass(self, self.src.claim, 'claim')
   self.passMetrics = newPass(self, self.src.metrics, 'metrics')
   self.passFilmAny = newPass(self, self.src.filmany, 'filmany')   -- F4b
@@ -942,7 +944,7 @@ function R2:simulate(sim)
   if self.clearRequest then   -- M-REF: empty visor for repeatable replay segments (clear, no resource churn)
     self.clearRequest = false
     local z = rgbm(0, 0, 0, 0)
-    for _, k in ipairs({ 'S', 'F', 'TG', 'LM', 'HZ' }) do
+    for _, k in ipairs({ 'S', 'F', 'LM', 'HZ' }) do
       for _, c in ipairs(self[k] or {}) do c:clear(z) end
     end
     for _, k in ipairs({ 'C', 'PR', 'REC', 'MSK', 'HZM', 'SK', 'BG', 'TT' }) do
@@ -1042,7 +1044,7 @@ function R2:simulate(sim)
       local pp = self.passPredict
       pp.textures.txR2State = self.S[self.si]
       pp.textures.txR2Field = self.F[self.fi]
-      pp.textures.txR2Trail = self.TG[self.ti]
+      pp.textures.txR2Trail = self.TT or false   -- TA1 (TRAIL_REVIEW3 section 69): drops steer along the VISIBLE tails (last frame's raster)
       pp.textures.txR2Lam = self.LM[self.li]
       sceneValues(self, pp.values)
       if not run(self.PR, pp) then self.status = 'compiling predict'; return end
@@ -1051,7 +1053,6 @@ function R2:simulate(sim)
     pc.textures.txR2Pred = self.PR
     pc.textures.txR2State = self.S[self.si]
     pc.textures.txR2Field = self.F[self.fi]   -- rev21: haze/film births, trail following
-    pc.textures.txR2Trail = self.TG[self.ti]  -- rev47j: pearling reads the rivulet lines
     pc.textures.txR2Lam = self.LM[self.li]      -- rev48-W1u residual drops
     pc.textures.txR2Haze = self.HZ[self.hi]     -- H1c haze layer (HZ_prev)
     sceneValues(self, pc.values)
@@ -1070,17 +1071,6 @@ function R2:simulate(sim)
       elseif i == 1 then
         self.wmValid = false
       end
-    end
-    do   -- TR0 (docs/RAINFX_V2_TRAIL_REVIEW2.md section 6): trail geometry + this frame's depth after EVERY substep (each
-      -- substep end lies within +-2 cells of every point of its path: no unrecorded stretches); the swept segment is the
-      -- move of the frame so far, its duration i x h (the speed of the trail rule)
-      local pt = self.passTrail
-      pt.textures.txR2State = self.S[self.si]
-      pt.textures.txR2Field = self.F[self.fi]
-      pt.textures.txR2Trail = self.TG[self.ti]
-      sceneValues(self, pt.values)
-      pt.values.gR2Dt = self.h * i
-      if run(self.TG[3 - self.ti], pt) then self.ti = 3 - self.ti end
     end
   end
   do   -- rev48-R7a: big-drop tiles of the final state (visor now, claim / merge next frame)
@@ -1126,12 +1116,11 @@ function R2:simulate(sim)
     end
   end
   do
-    -- TR0: the trail geometry was written after every cells substep (TG[ti] = this frame's lines, tagged); the field
-    -- lays the depth of the lines tagged this frame (no second gather)
+    -- B5 (section 71): R = the visible tail water of this frame (TT, bound in txR2Big below); no trail geometry
     local pf = self.passField
     pf.textures.txR2State = self.S[self.si]
     pf.textures.txR2Field = self.F[self.fi]
-    pf.textures.txR2Trail = self.TG[self.ti]
+    pf.textures.txR2Big = self.ttValid and self.TT or false   -- TA2 (TRAIL_REVIEW3 section 70): this frame's tail raster (field reads no big tiles)
     pf.textures.txR2Lam = self.LM[self.li]
     sceneValues(self, pf.values)
     pf.values.gR2Dt = self.frameDt                 -- field integrates the whole frame
@@ -1480,6 +1469,7 @@ function R2:draw(src, viewKey, depth)
   t.values.gR2MicroTileMM = mic and mic.tile or 25.6
   t.values.gR2MicroBias = self.p.microBias or 0                  -- octaves (debug only: H3-3 sizes come from G_c)
   t.values.gR2MicroRefract = self.p.microRefract or 1.0
+  t.values.gR2MicroH = self.p.microH == false and 0 or 1           -- M-H (section 60): pieces in the one water height field
   t.values.gR2MicroResPx = self.p.microResPx or 2.0              -- smallest piece radius drawn as a drop (px)
   t.values.gR2MicroHaloK = self.p.microHaloK or 0.5              -- veil-free band outside a piece (x a_eff)
   t.values.gR2MicroHaloPx = self.p.microHaloPx or 1.5            -- ... at least this many pixels (H3-2d)
@@ -1613,6 +1603,7 @@ function R2:ui()
     if not mic then uiInfo('H3 atlas missing: texture/RAINFX_MicroDrops.dds + .json (docs/tools/rainfx2_bake_microdrops.py)') end
     self.p.microBias = ui.slider('##rfx2mib', self.p.microBias or 0, -3, 4, 'Micro size bias (DEBUG, 0 = physical): %.1f octaves')
     self.p.microRefract = ui.slider('##rfx2mir', self.p.microRefract or 1.0, 0, 2, 'Micro lens slope gain: %.2f')
+    if ui.checkbox('Micro drops in the one water surface (M-H: same lens / height field as the cell drops; off = own lens layer)', self.p.microH ~= false) then self.p.microH = self.p.microH == false end
     self.p.microResPx = ui.slider('##rfx2mip', self.p.microResPx or 2.0, 0.1, 4, 'Smallest micro drop drawn (radius): %.2f px (smaller ones = haze veil)')
     self.p.microHaloK = ui.slider('##rfx2mih', self.p.microHaloK or 0.5, 0, 2, 'Micro drop wipe halo: %.2f x size')
     self.p.microHaloPx = ui.slider('##rfx2mhp', self.p.microHaloPx or 1.5, 0, 6, 'Micro drop wipe halo, at least: %.1f px')
@@ -1722,6 +1713,10 @@ function R2:ui()
     self.p.trailWidthK = ui.slider('##rfx2tw', self.p.trailWidthK, 0.1, 1.0, 'Trail width at high speed (x head radius): %.2f')
     if ui.checkbox('Drop tails (B1: head + attached tail on its path; debug 1 = yellow -> green centre line)', self.p.tailOn ~= false) then self.p.tailOn = self.p.tailOn == false end
     self.p.tailWidthK = ui.slider('##rfx2tlw', self.p.tailWidthK or 0.6, 0.2, 2, 'Tail rivulet width (x DRAWN head half-width x sqrt(1 - 1/s) / 2, >= 0.2): %.2f')
+    self.p.tailBreakT = ui.slider('##rfx2tbt', self.p.tailBreakT or 0.6, 0, 2, '  Left-behind rivulet breaks up over %.2f s (B4c; 0 = old: shrinks with the tail)')
+    self.p.tailWetT = ui.slider('##rfx2twt', self.p.tailWetT or 1.0, 0, 3, '  Film left by a tail keeps the path clear / wet for %.2f s (B5a2; 0 = only under the tail)')
+    if ui.checkbox('  Tail wets its path (TA2: wetting memory M where a visible tail lies)', self.p.tailWet ~= false) then self.p.tailWet = self.p.tailWet == false end
+    if ui.checkbox('  Tail holds its own water (B4a: head = total - tail water; off = tail water not counted)', self.p.tailMass ~= false) then self.p.tailMass = self.p.tailMass == false end
     self.p.tailNeckRho = ui.slider('##rfx2tnr', self.p.tailNeckRho or 0.75, 0.3, 1.0, 'Tail neck rises out of the head at %.2f x its radius (L2b; 1 = tail stays under the head)')
     self.p.tailFlat = ui.slider('##rfx2tlf', self.p.tailFlat or 0.85, 0, 0.95, 'Tail rivulet flat top (B3e: 0 = dome lens, 0.85 = transparent interior, refracting edges): %.2f')
     if ui.checkbox('Steep drops (R-steep: arrested / merged drops recede to the cap)', self.p.steep ~= false) then self.p.steep = self.p.steep == false end
@@ -2216,14 +2211,14 @@ function R2:dispose()
   -- PERF-1 / LIFE-1: release EVERY GPU resource; each release is guarded and every field is cleared even if one
   -- fails, so a later ensureResources / ensureMesh always rebuilds from a clean state.
   local function free(c) if c then pcall(c.dispose, c) end end
-  for _, list in ipairs({ self.S or {}, self.F or {}, self.TG or {}, self.LM or {}, self.HZ or {} }) do
+  for _, list in ipairs({ self.S or {}, self.F or {}, self.LM or {}, self.HZ or {} }) do
     for _, c in ipairs(list) do free(c) end
   end
   for _, k in ipairs({ 'C', 'PR', 'REC', 'MSK', 'HZM', 'HZV', 'SK', 'BG', 'TT', 'Mc', 'Hc', 'source', 'testCanvas', 'mesh' }) do
     free(self[k]); self[k] = nil
   end
   self.sceneTex = nil
-  self.S, self.F, self.TG, self.LM, self.HZ, self.ready, self.opticsReady = nil, nil, nil, nil, nil, false, false
+  self.S, self.F, self.LM, self.HZ, self.ready, self.opticsReady = nil, nil, nil, nil, nil, false, false
   self.paramsColour, self.paramsDepth, self.passSource, self.passSeed = nil, nil, nil, nil
   self.simFrame, self.colourViewKey, self.depthViewKey = nil, nil, nil
   self.recValid, self.recS, self.recLM, self.passRec = false, nil, nil, nil   -- PERF-9
@@ -2266,7 +2261,7 @@ return function(ctx)
   local common = tgs and readFile(dir .. 'common.hlsl') and (tgs .. '\n' .. readFile(dir .. 'common.hlsl')) or nil
   local cand = tgs and readFile(dir .. 'cand.hlsl') and (tgs .. '\n' .. readFile(dir .. 'cand.hlsl')) or nil   -- PERF-9: candidate code shared by visor and rec
   local src = {}
-  for _, name in ipairs({ 'hazenuc', 'wmalias', 'haze', 'cells', 'predict', 'field', 'trail', 'visor', 'source', 'claim', 'merge', 'seed', 'metrics', 'sizes', 'filmcoef', 'film', 'filmany', 'audit', 'lam', 'big', 'tailtex', 'rec', 'msk', 'hzm', 'hzv', 'wm' }) do
+  for _, name in ipairs({ 'hazenuc', 'wmalias', 'haze', 'cells', 'predict', 'field', 'visor', 'source', 'claim', 'merge', 'seed', 'metrics', 'sizes', 'filmcoef', 'film', 'filmany', 'audit', 'lam', 'big', 'tailtex', 'rec', 'msk', 'hzm', 'hzv', 'wm' }) do
     src[name] = readFile(dir .. name .. '.hlsl')
     if not src[name] or not common or not cand then
       self.err = 'Missing shader: rainfx2/shaders/' .. name .. '.hlsl'
@@ -2281,7 +2276,6 @@ return function(ctx)
       wm = common .. '\n' .. src.hazenuc .. '\n' .. src.wm,     -- T1
       predict = common .. '\n' .. src.predict,
       field = common .. '\n' .. src.field,
-      trail = common .. '\n' .. src.trail,
       claim = common .. '\n' .. src.claim,
       merge = common .. '\n' .. src.merge,
       seed = common .. '\n' .. src.seed,

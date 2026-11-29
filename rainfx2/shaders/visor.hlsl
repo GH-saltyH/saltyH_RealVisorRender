@@ -672,11 +672,15 @@ void r2TailDebugOne(int2 s, float2 pMM, inout float best, inout float bx) {
             if (T.on) {
                 float2 h = (float2(s) + st.xy) * gR2CellSizeMM;
                 float2 P[4] = { h, h + T.q1, h + T.q2, h + T.q3 };
+                float aEnd = r2VisorRadiusMM(st.z) + T.L, acc = 0.0;   // B4d: the crumb path runs on past the tail end
                 [unroll] for (int k = 0; k < 3; ++k) {
                     float2 ab = P[k + 1] - P[k];
+                    float l = length(ab);
                     float u = saturate(dot(pMM - P[k], ab) / max(dot(ab, ab), 1e-8));
                     float d = length(pMM - P[k] - ab * u);
-                    if (d < best) { best = d; bx = ((float)k + u) / 3.0; }
+                    float arc = acc + u * l;
+                    if (d < best && arc <= aEnd) { best = d; bx = saturate(arc / max(aEnd, 1e-3)); }
+                    acc += l;
                 }
             }
         }
@@ -895,6 +899,129 @@ float4 main(PS_IN pin) {
             r2AddTrail(trl, float2(0, 0), P, G, RW, HW);
         }
     }
+    // M-H (docs/RAINFX_V2_TRAIL_REVIEW3.md section 60): the haze / micro-piece GEOMETRY is evaluated before the lens, so the
+    // pieces join the ONE water height field (B3h) of the cell drops / tails: one surface, one lens call (no second micro lens,
+    // no layer seam where a piece touches a drop). The veil / blur composition stays after the lens (it needs cov).
+    float microD = 0.0;
+    float3 cMicro = float3(0, 0, 0);
+    float blurU = 0.0;                                               // V2: unresolved coarse water as blurred scene
+    float3 cBlur = float3(0, 0, 0);
+    bool hazeMiss = false, microRan = false;
+    float phiF = 0.0, phiC = 0.0, phiU = 0.0, haloAcc = 0.0, rUnres = 0.0, aEff = 0.0, rMin = 0.0, relC = 0.0, Dacc = 0.0, resSum = 0.0;
+    float2 slope = float2(0, 0);
+    float hMic = -1000.0, rMic = 0.0;
+    float2 gMic = float2(0, 0);
+    if (gR2LookLab < 0.5 && gR2HazeK > 0.0) {
+        float2 gH = txR2Haze.SampleLevel(samLinearClamp, t, 0).rg;   // H1c / H3-3: 2x-resolution haze layer (fine, coarse)
+        hazeMiss = gR2HazeMaskMode > 1.5 && gH.x < -0.5;              // returned after the lens (uniform flow for ddx)
+        float2 hMM = max(gH, 0.0) * gR2FineMaxMM;
+        float kPhi = 3.14159265 / max(gR2ShapeK * gR2HazeAMM, 1e-6);
+        phiF = min(1.0 - exp(-kPhi * hMM.x), gR2HazePhiMax);
+        float aC = max(gR2CoarseInRMM, hMM.y * gR2HazeAMM / max(gR2HazeSatMM, 1e-9));   // H3-3b: arrival / saturation size
+        phiC = min(1.0 - exp(-3.14159265 * hMM.y / max(gR2ShapeK * aC, 1e-6)), gR2HazePhiMax);
+        phiU = phiC; haloAcc = 0.0;                            // without pieces all coarse water is unresolved
+        rUnres = aC;                                           // radius of that unresolved water
+        // H3-3b (2026-11-13 review: draw 0.89 -> 1.64 ms; pieces of rank ~0 drawn with no water; no wipe / halo seen):
+        // only where coarse water exists (divergent branch: explicit-gradient / level samples only, no ddx inside),
+        // existence strictly rank < threshold, and a cheap CSP lens (one scene tap + one cube tap on steep rims).
+        if (gR2MicroOn > 0.5 && phiC > 0.002) {
+            microRan = true;
+            aEff = aC * exp2(gR2MicroBias);
+            rMin = gR2MicroResPx * pixMM;   // U-micro: PIXEL resolution only (CoC removed: aperture erased every piece)
+            float L = clamp(log2(aEff / max(gR2MicroA50MM, 1e-6)), -8.0, 0.0);
+            float L0 = floor(L), fL = L - L0;
+            float2 pMMv = t * gR2TexMM;
+            float2 gxMM = dtx * gR2TexMM, gyMM = dty * gR2TexMM;
+            relC = saturate(phiC / max(gR2HazePhiMax, 1e-3));
+            Dacc = 0.0; resSum = 0.0;
+            slope = float2(0, 0);
+            [unroll] for (int k = 1; k >= 0; --k) {
+                float Lk = L0 + (float)k;
+                float wk = k == 1 ? fL : 1.0 - fL;
+                float sK = exp2(Lk);
+                float aRes = 1.0 - pow(saturate(rMin / max(gR2MicroRMaxMM * sK, 1e-6)), 1.0 / max(gR2MicroRankQ, 0.05));
+                float thr = min(relC * wk, aRes);
+                resSum += max(thr, 0.0);
+                if (thr < 0.002) continue;                                   // nothing of this octave exists / resolves
+                float sc = sK * gR2MicroTileMM;
+                float ang = Lk * 2.39996;                                    // golden angle per octave
+                float2 cs = float2(cos(ang), sin(ang));
+                float2x2 R = float2x2(cs.x, -cs.y, cs.y, cs.x);
+                float2 off = frac(Lk * float2(0.3719, 0.6180));
+                float2 uvA = mul(R, pMMv) / sc + off;
+                float2 ga = mul(R, gxMM) / sc * 0.5, gb = mul(R, gyMM) / sc * 0.5;   // one mip sharper
+                // U-micro2 (section 55): a defocused piece is blurred like the cell drops -- the atlas is read over the CoC footprint
+                // (the centre vector averages toward a flatter, lower-contrast lens; the outline widens) and the edge spans the CoC
+                float kB = gR2MicroCentre > 0.5 ? max(1.0, 0.5 * cocPx) : 1.0;
+                ga *= kB; gb *= kB;
+                float4 m = txR2Micro.SampleGrad(samLinear, uvA, ga, gb);    // H3-2d: one sample (rank blends only on edges)
+                float rk = m.a;
+                float sdMM = (m.b - 0.5) * 2.0 * gR2MicroSdfMM * sK;         // + inside the piece (range 0.6 mm: never clipped
+                                                                             //   below a pixel -- 0.1 mm made every piece 25-75 %)
+                float ex = saturate((thr - rk) / 0.003);                     // strictly below the threshold (no rank-0 ghosts)
+                float edgeM = gR2MicroCentre > 0.5 ? max(pixMM, cocMM) : pixMM;   // U-micro2: edge blurred over the CoC
+                float add = ex * saturate(sdMM / edgeM + 0.5) * (1.0 - Dacc);
+                float2 g;
+                if (gR2MicroCentre > 0.5) {
+                    // U-micro (section 54): u = position in the piece's own drop disc (linear field, exact under bilinear) ->
+                    // analytic spherical cap of the drop contact angle: slope = rho sin th / sqrt(1 - rho^2 sin^2 th), uphill = -u
+                    float2 u = m.xy * 2.0 - 1.0;
+                    float rho = min(length(u), 0.999);
+                    float sT = sin(radians(clamp(gR2ContactDeg, 5.0, 89.0)));
+                    float sl = rho * sT * rsqrt(max(1.0 - rho * rho * sT * sT, 1e-3));
+                    g = rho > 1e-4 ? -u / rho * sl : float2(0, 0);
+                    // M-H (docs/RAINFX_V2_TRAIL_REVIEW3.md section 60): the piece's own HEIGHT for the one water surface -- radius
+                    // from its rank (bake law r = r_max s (1 - rank)^q), spherical cap of the contact angle, clipped by its outline
+                    // (signed distance x tan theta: the atlas pieces are cut drops, not full discs); the highest existing piece wins
+                    float rP = max(gR2MicroRMaxMM * sK * pow(saturate(1.0 - rk), max(gR2MicroRankQ, 0.05)), 0.5 * rMin);
+                    float cT = sqrt(max(1.0 - sT * sT, 1e-4));
+                    float hP = min(rP * (sqrt(max(1.0 - rho * rho * sT * sT, 0.0)) - cT) / sT, sdMM * sT / cT);
+                    if (ex > 0.5 && hP > hMic) { hMic = hP; gMic = mul(g, R) * gR2MicroRefract; rMic = rP; }
+                    // defocus: a blurred piece is a low-contrast disc (D-C peak min(1, (a / rb)^2)), not removed
+                    float rbM = 0.5 * cocMM;
+                    add *= rbM > 1e-4 ? saturate(gR2MicroA50MM * sK * gR2MicroA50MM * sK / (rbM * rbM)) : 1.0;
+                } else {
+                    float3 n = float3(m.xy * 2.0 - 1.0, 0.0);
+                    n.z = sqrt(saturate(1.0 - dot(n.xy, n.xy)));
+                    g = -n.xy / max(n.z, 0.15);                              // height gradient (atlas axes)
+                }
+                slope += add * mul(g, R);                                    // back to visor u / v axes (R^T g)
+                Dacc += add;
+                // H3-2d halo: distance to the nearest EXISTING piece -- the halo atlas holds the smallest rank within 4 radii
+                // (the per-texel rank only knows the nearest piece, existing or not: the halo reached only the 0.025 mm gaps)
+                float hW = max(gR2MicroHaloK * aEff, gR2MicroHaloPx * pixMM);
+                haloAcc = max(haloAcc, ex * saturate(1.0 + sdMM / hW));
+                // halo-disc (2026-11-25 review: rotated SQUARES wiped around the micro drops): the bake window is now a disc, the
+                // read is bilinear with a soft rank test (point reads drew the half-res texel steps) at the SHARP footprint (the
+                // U-micro2 CoC widening x kB picked the min-of-2x2 coarse mips = large squares)
+                float4 hl = txR2MicroHalo.SampleGrad(samLinear, uvA, ga * (2.0 / kB), gb * (2.0 / kB));
+                float4 hIn = saturate((thr - hl) * 40.0 + 0.5);
+                haloAcc = max(haloAcc, hIn.x * saturate(1.0 - 0.03 * sK / hW));
+                haloAcc = max(haloAcc, hIn.y * saturate(1.0 - 0.06 * sK / hW));
+                haloAcc = max(haloAcc, hIn.z * saturate(1.0 - 0.12 * sK / hW));
+                haloAcc = max(haloAcc, hIn.w * saturate(1.0 - 0.24 * sK / hW));   // radii = bake HALO_R
+            }
+        }
+    }
+    bool microH = sHOn && gR2MicroH > 0.5 && gR2MicroCentre > 0.5 && hMic > -999.0;
+    if (microH) {                                                    // smooth-max the piece into every tap's surface
+        float sTm = sin(radians(clamp(gR2ContactDeg, 5.0, 89.0)));
+        [unroll] for (int kM = 0; kM < 4; ++kM) {
+            float hOld = sHa[kM];
+            // M-H2 (section 61: pieces showed ON TOP of the cell drops near their rims, where the cap is lower than a piece): a drop
+            // has taken up the haze under its footprint (a piece crossing its contact line coalesces into it) -> the piece is
+            // capped by the mirror of the drop surface, min(h_piece, -H_drop): 0 on the contact line, absent inside (H_drop > 0),
+            // free away from drops (H = -1000). Continuous at the line, so the outside join stays seamless.
+            // Plain max here (no smooth-max bump: inside a drop the mirror -H < H never wins, so the drop rim is untouched).
+            float hM = min(hMic, -hOld);
+            float2 gM = hMic < -hOld ? gMic : -sGHa[kM];
+            float wM = hM > hOld ? 1.0 : 0.0;
+            sGHa[kM] = wM > 0.5 ? gM : sGHa[kM];
+            sHa[kM] = max(hM, hOld);
+            RWm[kM] += float2(rMic, sTm) * wM; HWm[kM] += wM;           // the lens radius / angle where the piece dominates
+            if (kM == 0) { RW += float2(rMic, sTm) * wM; HW += wM; }
+        }
+    }
 #ifndef R2_DEPTH_ONLY
     if (tightMiss > 0.5) return float4(8.0, 0.0, 0.0, 1.0);                  // PERF-7 verify: a skipped drop contributed
 #endif
@@ -957,95 +1084,10 @@ float4 main(PS_IN pin) {
     //   halo:   an existing piece keeps the veil off a band just outside its rim (signed distance > -halo);
     //   veil:   fresh fine water + the unresolved share of the coarse water, only off the pieces and their halos.
     // Pieces are clear water (plano-convex lens, R1). N3 verify: the haze pass writes R = -1 -> red.
-    float microD = 0.0;
-    float3 cMicro = float3(0, 0, 0);
-    float blurU = 0.0;                                               // V2: unresolved coarse water as blurred scene
-    float3 cBlur = float3(0, 0, 0);
-    bool hazeMiss = false;
     if (gR2LookLab < 0.5 && gR2HazeK > 0.0) {
-        float2 gH = txR2Haze.SampleLevel(samLinearClamp, t, 0).rg;   // H1c / H3-3: 2x-resolution haze layer (fine, coarse)
-        hazeMiss = gR2HazeMaskMode > 1.5 && gH.x < -0.5;              // returned after the lens (uniform flow for ddx)
-        float2 hMM = max(gH, 0.0) * gR2FineMaxMM;
-        float kPhi = 3.14159265 / max(gR2ShapeK * gR2HazeAMM, 1e-6);
-        float phiF = min(1.0 - exp(-kPhi * hMM.x), gR2HazePhiMax);
-        float aC = max(gR2CoarseInRMM, hMM.y * gR2HazeAMM / max(gR2HazeSatMM, 1e-9));   // H3-3b: arrival / saturation size
-        float phiC = min(1.0 - exp(-3.14159265 * hMM.y / max(gR2ShapeK * aC, 1e-6)), gR2HazePhiMax);
-        float phiU = phiC, haloAcc = 0.0;                            // without pieces all coarse water is unresolved
-        float rUnres = aC;                                           // radius of that unresolved water
-        // H3-3b (2026-11-13 review: draw 0.89 -> 1.64 ms; pieces of rank ~0 drawn with no water; no wipe / halo seen):
-        // only where coarse water exists (divergent branch: explicit-gradient / level samples only, no ddx inside),
-        // existence strictly rank < threshold, and a cheap CSP lens (one scene tap + one cube tap on steep rims).
-        if (gR2MicroOn > 0.5 && phiC > 0.002) {
-            float aEff = aC * exp2(gR2MicroBias);
-            float rMin = gR2MicroResPx * pixMM;   // U-micro: PIXEL resolution only (CoC removed: aperture erased every piece)
-            float L = clamp(log2(aEff / max(gR2MicroA50MM, 1e-6)), -8.0, 0.0);
-            float L0 = floor(L), fL = L - L0;
-            float2 pMMv = t * gR2TexMM;
-            float2 gxMM = dtx * gR2TexMM, gyMM = dty * gR2TexMM;
-            float relC = saturate(phiC / max(gR2HazePhiMax, 1e-3));
-            float Dacc = 0.0, resSum = 0.0;
-            float2 slope = float2(0, 0);
-            [unroll] for (int k = 1; k >= 0; --k) {
-                float Lk = L0 + (float)k;
-                float wk = k == 1 ? fL : 1.0 - fL;
-                float sK = exp2(Lk);
-                float aRes = 1.0 - pow(saturate(rMin / max(gR2MicroRMaxMM * sK, 1e-6)), 1.0 / max(gR2MicroRankQ, 0.05));
-                float thr = min(relC * wk, aRes);
-                resSum += max(thr, 0.0);
-                if (thr < 0.002) continue;                                   // nothing of this octave exists / resolves
-                float sc = sK * gR2MicroTileMM;
-                float ang = Lk * 2.39996;                                    // golden angle per octave
-                float2 cs = float2(cos(ang), sin(ang));
-                float2x2 R = float2x2(cs.x, -cs.y, cs.y, cs.x);
-                float2 off = frac(Lk * float2(0.3719, 0.6180));
-                float2 uvA = mul(R, pMMv) / sc + off;
-                float2 ga = mul(R, gxMM) / sc * 0.5, gb = mul(R, gyMM) / sc * 0.5;   // one mip sharper
-                // U-micro2 (section 55): a defocused piece is blurred like the cell drops -- the atlas is read over the CoC footprint
-                // (the centre vector averages toward a flatter, lower-contrast lens; the outline widens) and the edge spans the CoC
-                float kB = gR2MicroCentre > 0.5 ? max(1.0, 0.5 * cocPx) : 1.0;
-                ga *= kB; gb *= kB;
-                float4 m = txR2Micro.SampleGrad(samLinear, uvA, ga, gb);    // H3-2d: one sample (rank blends only on edges)
-                float rk = m.a;
-                float sdMM = (m.b - 0.5) * 2.0 * gR2MicroSdfMM * sK;         // + inside the piece (range 0.6 mm: never clipped
-                                                                             //   below a pixel -- 0.1 mm made every piece 25-75 %)
-                float ex = saturate((thr - rk) / 0.003);                     // strictly below the threshold (no rank-0 ghosts)
-                float edgeM = gR2MicroCentre > 0.5 ? max(pixMM, cocMM) : pixMM;   // U-micro2: edge blurred over the CoC
-                float add = ex * saturate(sdMM / edgeM + 0.5) * (1.0 - Dacc);
-                float2 g;
-                if (gR2MicroCentre > 0.5) {
-                    // U-micro (section 54): u = position in the piece's own drop disc (linear field, exact under bilinear) ->
-                    // analytic spherical cap of the drop contact angle: slope = rho sin th / sqrt(1 - rho^2 sin^2 th), uphill = -u
-                    float2 u = m.xy * 2.0 - 1.0;
-                    float rho = min(length(u), 0.999);
-                    float sT = sin(radians(clamp(gR2ContactDeg, 5.0, 89.0)));
-                    float sl = rho * sT * rsqrt(max(1.0 - rho * rho * sT * sT, 1e-3));
-                    g = rho > 1e-4 ? -u / rho * sl : float2(0, 0);
-                    // defocus: a blurred piece is a low-contrast disc (D-C peak min(1, (a / rb)^2)), not removed
-                    float rbM = 0.5 * cocMM;
-                    add *= rbM > 1e-4 ? saturate(gR2MicroA50MM * sK * gR2MicroA50MM * sK / (rbM * rbM)) : 1.0;
-                } else {
-                    float3 n = float3(m.xy * 2.0 - 1.0, 0.0);
-                    n.z = sqrt(saturate(1.0 - dot(n.xy, n.xy)));
-                    g = -n.xy / max(n.z, 0.15);                              // height gradient (atlas axes)
-                }
-                slope += add * mul(g, R);                                    // back to visor u / v axes (R^T g)
-                Dacc += add;
-                // H3-2d halo: distance to the nearest EXISTING piece -- the halo atlas holds the smallest rank within 4 radii
-                // (the per-texel rank only knows the nearest piece, existing or not: the halo reached only the 0.025 mm gaps)
-                float hW = max(gR2MicroHaloK * aEff, gR2MicroHaloPx * pixMM);
-                haloAcc = max(haloAcc, ex * saturate(1.0 + sdMM / hW));
-                // halo-disc (2026-11-25 review: rotated SQUARES wiped around the micro drops): the bake window is now a disc, the
-                // read is bilinear with a soft rank test (point reads drew the half-res texel steps) at the SHARP footprint (the
-                // U-micro2 CoC widening x kB picked the min-of-2x2 coarse mips = large squares)
-                float4 hl = txR2MicroHalo.SampleGrad(samLinear, uvA, ga * (2.0 / kB), gb * (2.0 / kB));
-                float4 hIn = saturate((thr - hl) * 40.0 + 0.5);
-                haloAcc = max(haloAcc, hIn.x * saturate(1.0 - 0.03 * sK / hW));
-                haloAcc = max(haloAcc, hIn.y * saturate(1.0 - 0.06 * sK / hW));
-                haloAcc = max(haloAcc, hIn.z * saturate(1.0 - 0.12 * sK / hW));
-                haloAcc = max(haloAcc, hIn.w * saturate(1.0 - 0.24 * sK / hW));   // radii = bake HALO_R
-            }
-            microD = saturate(Dacc) * (1.0 - cov);
-            if (microD > 0.0) {
+        if (microRan) {
+            microD = microH ? saturate(Dacc) : saturate(Dacc) * (1.0 - cov);   // M-H: pieces already in cov (one lens)
+            if (microD > 0.0 && !microH) {
                 // R1 (2026-11-13: the CSP prism / cube-rim lens looked foreign next to the cell drops): the SAME plano-convex
                 // lens as r2DropLens -- enter the flat contact face, leave through the cap (normal = visor normal tilted by
                 // the piece slope), project the exit direction with the real camera, compress continuously into the frame,
@@ -1119,7 +1161,7 @@ float4 main(PS_IN pin) {
     float upF = saturate(-dot(dirF, float2(0.0, 1.0)));
     cFilm = cFilm * (1.0 - 0.35 * rimF) + gR2VeilColor * (0.25 * rimF * upF * upF * upF * upF);
     float3 col = (cDrop * cov + cFilm * aFilm) / max(a, 1e-4);
-    if (microD > 0.0) {                                              // H3 pieces lie under the cell drops / film
+    if (microD > 0.0 && !microH) {                                   // H3 pieces lie under the cell drops / film (M-H: in cDrop)
         float aM = microD * (1.0 - saturate(a));
         col = (col * saturate(a) + cMicro * aM) / max(saturate(a) + aM, 1e-4);
         a = saturate(a) + aM;

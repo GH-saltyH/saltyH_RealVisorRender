@@ -13,11 +13,15 @@ float4 main(PS_IN pin) {
             int2 s = tl * 4 + int2(x, y);
             if (any(s >= size)) continue;
             float4 st = txR2State.Load(int3(s, 0));
-            if (st.z <= best.w || st.z <= 0) continue;
+            if (st.z <= 0) continue;
+            // B4e (section 66): rank by the TOTAL water (head + tail, B4a) -- the head alone shrinks while its tail grows, so a
+            // tailed drop lost the tile to a neighbour for a frame and its tail (drawn through the tile only) vanished
+            float vT = st.z + r2TailVt(r2Tail(s));
+            if (vT <= best.w) continue;
             float4 L = r2Life(s);
             if (L.y > 0 || L.z > 0) continue;                     // flying / fading drops stay in the fine window
             if (r2RadiusMM(st.z) < gR2BigRMM) continue;
-            best = float4((float2)s, 1, st.z);
+            best = float4((float2)s, 1, vT);
         }
     }
     return best;

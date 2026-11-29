@@ -50,7 +50,7 @@ float4 main(PS_IN pin) {
             [loop] for (int x = 0; x < fs.x; ++x) {
                 int2 f = b * fs + int2(x, y);
                 float4 F = txR2Field.Load(int3(f, 0));
-                float hT = F.r * gR2TrailMaxMM;
+                float hT = 0.0;                                  // B5: R = tail water, counted in the drops' Vt
                 if (seg == 0) {
                     r.g += F.b * gR2FilmMaxMM * aF;
                     r.b += hT * aF;
@@ -67,7 +67,7 @@ float4 main(PS_IN pin) {
             [loop] for (int cx = 0; cx < cs.x; ++cx) {
                 float4 st = txR2State.Load(int3(b * cs + int2(cx, cy), 0));
                 if (st.z <= 0) continue;
-                if (seg == 0) r.r += st.z;
+                if (seg == 0) r.r += st.z + r2TailVt(r2Tail(b * cs + int2(cx, cy)));   // B4a: + the tail water
                 else { r.g += 1.0; r.b += st.z >= 0.999 * vMax ? 1.0 : 0.0; }
             }
         }

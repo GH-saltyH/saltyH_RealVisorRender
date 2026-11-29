@@ -351,7 +351,37 @@ float2 r2FilmVelocity(float2 t, float hMM) {
 // the pinning force over the drive (x drive below), a wide contact line averaging more defects.
 // rev48-S6 used defK 2 r (grad D . side): |lat| 5-18 -> the +-0.5 clamp was hit ~80 % of the time and the
 // heading jumped +-27 deg at every defect (rev48_S6 review: exaggerated weaving).
-float2 r2Steer(float2 t, float2 vt, float drive, float2 defSteer) {
+// TA1 (docs/RAINFX_V2_TRAIL_REVIEW3.md section 69): height (mm) of the VISIBLE tail surface at visor point pMM, from the tail
+// raster of the last frame (tailtex TT: nearest tail line per texel + its tile constants; the predict pass binds TT in the
+// txR2Trail slot). Same profile as the visor (r2TailProf: neck, rivulet, B4c broken left-behind pieces), one texel.
+float r2TailHeightTT(Texture2D txTT, float2 pMM) {   // txTT = the tail raster (predict: txR2Trail; field: txR2Big slot)
+    float2 ttSize = floor(gR2FieldSize * 0.5);
+    float2 texMM = gR2CellSizeMM * gR2Cells / ttSize;
+    int2 f = clamp(int2(floor(pMM / texMM)), int2(0, 0), int2(ttSize) - 1);
+    float4 g = txTT.Load(int3(f, 0));
+    float hRes = 0.0;
+    if (g.w > 0.5) {
+        float nkD;
+        float2 Q = (float2(f) + 0.5) * texMM + r2TailUnpackQ(g.x, nkD);
+        float aq = floor(g.y / 4096.0);
+        uint tIdx = (uint)(g.y - 4096.0 * aq);
+        float a0 = aq / 4095.0 * 64.0 - 8.0;
+        uint tnx = (uint)max((int)((uint(gR2Cells.x) + 3u) >> 2), 1);
+        float4 tp = txTT.Load(int3((int)(tIdx % tnx), (int)ttSize.y + (int)(tIdx / tnx), 0));
+        if (tp.w > 0.5) {
+            float4 PP, PH; float vph;
+            r2TailTPUnpack(tp, PP, PH, vph);
+            float2 tau = float2(cos(g.z), sin(g.z));
+            float2 dv = pMM - Q;
+            float alc = clamp(dot(dv, tau), -PP.x - a0, PH.z - a0);
+            float2 dp = dv - tau * alc;
+            float2 wh = r2TailProf(a0 + alc, dot(Q + tau * alc, tau) * PH.w, vph, PP, PH);
+            hRes = wh.x > 0.02 ? max(wh.y * (1.0 - dot(dp, dp) / (wh.x * wh.x)), 0.0) : 0.0;
+        }
+    }
+    return hRes;
+}
+float2 r2Steer(float2 t, float2 vt, float drive, float2 defSteer, float rmm) {
     float2 texMM = gR2CellSizeMM * gR2Cells;
     float2 vm = vt * texMM;                                   // mm/s on the visor
     float sp = length(vm);
@@ -360,8 +390,12 @@ float2 r2Steer(float2 t, float2 vt, float drive, float2 defSteer) {
         float2 dir = vm / sp;
         float2 side = float2(-dir.y, dir.x);
         float2 ahead = t + dir * (1.5 / texMM);
-        float tl = txR2Field.SampleLevel(samLinearClamp, ahead + side * (1.0 / texMM), 0).r;
-        float tr = txR2Field.SampleLevel(samLinearClamp, ahead - side * (1.0 / texMM), 0).r;
+        // TA1 (section 69): the trail a running head follows is the VISIBLE tail water of the drops ahead (tail raster TT),
+        // not the old trail-line water of field R (C8: no longer drawn). Read just past the head's own front (r + 1 mm: its own
+        // neck starts at its centre, L2), 1 mm to each side, heights relative to 0.05 mm (a rivulet's depth).
+        float2 aheadT = t + dir * ((rmm + 1.0) / texMM);
+        float tl = saturate(r2TailHeightTT(txR2Trail, (aheadT + side * (1.0 / texMM)) * texMM) / 0.05);
+        float tr = saturate(r2TailHeightTT(txR2Trail, (aheadT - side * (1.0 / texMM)) * texMM) / 0.05);
         // rev48-W1t WATER PATHS (CSP pfxWindscreen_cs_simulate steers drops along the blurred water-map gradient): a running
         // drop turns toward the thicker sheet / film beside its path -- drainage gathers into the existing flows
         float bl = txR2Field.SampleLevel(samLinearClamp, ahead + side * (2.0 / texMM), 0).b;
@@ -972,24 +1006,38 @@ float2 r2TailAt(float2 a, float2 b, float2 c, float2 d, float2 e, float s) {   /
     }
     return res;
 }
-float4 r2TailUpdate(float4 tl, float2 shiftMM, float rmm, float vms, float2 tHead, float dt, float wet, float phi) {
+float4 r2TailUpdate(float4 tl, float2 shiftMM, float rmm, float vms, float2 tHead, float dt, float wet, float phi, float vTot) {
     R2Tail T = r2TailUnpack(tl);
     float sR = r2TailExcess(rmm, vms, wet, phi);
     float Leq = gR2TailOn > 0.5 ? min(min(gR2TailK * rmm * max(sR - 1.0, 0.0), gR2TailMax * rmm), R2_TAIL_RANGE - rmm - 1.0) : 0.0;   // B3a: within the packed range
-    float L = T.L + (Leq - T.L) * (1.0 - exp(-dt / max(gR2TailTau, 1e-3)));
+    // B4c (section 64): a growing tail follows over tailTau; a SHRINKING one is the left-behind rivulet -- it recedes over the
+    // break-up time gR2TailBreakT (reference: the rivulet stays 0.3-1 s, then breaks), drawn broken beyond L_eq (tailtex / visor)
+    float tauL = Leq < T.L ? max(gR2TailBreakT, gR2TailTau) : gR2TailTau;
+    float L = T.L + (Leq - T.L) * (1.0 - exp(-dt / max(tauL, 1e-3)));
     float4 res = float4(0, 0, 0, 0);
     if (L > 0.05) {
         float2 o = shiftMM;
         float2 a1 = T.on ? T.q1 + shiftMM : o, a2 = T.on ? T.q2 + shiftMM : o, a3 = T.on ? T.q3 + shiftMM : o;
-        float2 z = float2(0, 0);
-        float2 nn[3];
-        nn[0] = r2TailAt(z, o, a1, a2, a3, rmm + L / 3.0);
-        nn[1] = r2TailAt(z, o, a1, a2, a3, rmm + 2.0 * L / 3.0);
-        nn[2] = r2TailAt(z, o, a1, a2, a3, rmm + L);
-        float2 rear = r2TailAt(z, o, a1, a2, a3, rmm);
+        // B4d PATH BREADCRUMBS (docs/RAINFX_V2_TRAIL_REVIEW3.md section 65; game video 2026-11-26: the tail jumped -- B1 re-sampled
+        // its 3 points every substep at r + L/3, 2L/3, L of the polyline head -> old centre -> q1 -> q2 -> q3, so every corner
+        // was cut again and every point slid along the path whenever L or the heading changed). Now q1..q3 are PAST HEAD
+        // CENTRES that stay where they were laid on the visor: when the newest crumb is (r + L) / 2 behind the head, the old
+        // centre becomes the new q1 and the oldest crumb is dropped. The arc to q3 then stays >= r + L (the visible end never
+        // lies beyond q3), only the first segment (head -> q1) follows the head; a shrinking tail recedes along the fixed path.
+        if (!T.on || length(a1) >= 0.5 * (rmm + L)) { a3 = T.on ? a2 : o; a2 = T.on ? a1 : o; a1 = o; }
+        float2 nn[3] = { a1, a2, a3 };
         // (cleanup 2026-11-25: B1a/B1c cross drift of the tail points removed -- folded the tail; tailDrift was 0)
         R2Tail o2;
         o2.on = true; o2.L = L;
+        // B4a (section 63): the tail water = the drawn rivulet section (tailtex rule: half-width hw_r = trail hw x tailWidthK /
+        // trailWidthK, >= 0.2 r; depth >= 0.25 hw_r slope_max) x its length, parabolic area (4/3) h w; at most 35 % of the
+        // drop's water (the rest is the head). Recomputed every substep from the TOTAL (head + old Vt): a growing tail draws
+        // its water from the head, a shrinking one gives it back.
+        float hwT = 0.0;
+        float hT = r2TrailRule(rmm, vms, wet, hwT);
+        hwT = max(hwT * (gR2TailWidthK / max(gR2TrailWidthK, 1e-3)), 0.2 * rmm);
+        hT = max(hT, 0.25 * hwT * gR2TrailSlopeMax);
+        o2.Vt = gR2TailMass > 0.5 ? min(1.3333 * hT * hwT * L, 0.35 * vTot) : 0.0;
         o2.q1 = clamp(nn[0], -R2_TAIL_RANGE, R2_TAIL_RANGE);
         o2.q2 = clamp(nn[1], -R2_TAIL_RANGE, R2_TAIL_RANGE);
         o2.q3 = clamp(nn[2], -R2_TAIL_RANGE, R2_TAIL_RANGE);
@@ -1442,7 +1490,7 @@ R2Move r2Predict(int2 cell, float4 s, float4 L, float4 sh) {
             }
         }
         {   // R6: no launch -- every unpinned drop slides (runback over the edge)
-            vt = r2Steer(t, vt, drive, defSteer);
+            vt = r2Steer(t, vt, drive, defSteer, rmm);
             // rev47 drop inertia (rev46 review: car jolts gave 'lightning' zig-zags): the speed relaxes
             // to the force-driven target over gR2DropTau; the previous speed is the packed move of the
             // last frame (substep 1) or of the substeps so far in this frame. A reversed force first

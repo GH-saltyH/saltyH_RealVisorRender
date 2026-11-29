@@ -23,15 +23,41 @@
 // drawn half-width W: 0.5 tailWidthK W sqrt(1 - 1/s) >= 0.2 W (B3d default tailWidthK 0.6: <= 0.3 W, flow study 0.2-0.3 D).
 // B3g: the constants of one tail (head s), in two parts so the raster can reject by arc before the trail rule (field samples):
 // r2TailHead = drawn head (rear R_rear, side W), visible length Lv, dIn; r2TailRiv = neck / rivulet (trail rule, coat state).
+// B4e (docs/RAINFX_V2_TRAIL_REVIEW3.md section 66: the 3-crumb path drew a bent line -- two straight pieces with a corner --
+// wherever the head had turned): two passes of Chaikin corner cutting with the end points kept, 4 -> 6 -> 10 points. Pure
+// averaging of FIXED crumbs (no overshoot, no loops: uniform Catmull-Rom curled where the newest segment is short) -> the
+// smoothed path is as stable on the visor as the crumbs; only the part next to the head follows it.
+void r2TailChaikin6(float2 a, float2 b, float2 c, float2 d, out float2 o[6]) {
+    o[0] = a;
+    o[1] = 0.25 * a + 0.75 * b;
+    o[2] = 0.75 * b + 0.25 * c;
+    o[3] = 0.25 * b + 0.75 * c;
+    o[4] = 0.75 * c + 0.25 * d;
+    o[5] = d;
+}
+void r2TailSmooth(float2 a, float2 b, float2 c, float2 d, out float2 P[10]) {
+    float2 o[6];
+    r2TailChaikin6(a, b, c, d, o);
+    P[0] = o[0];
+    P[1] = 0.25 * o[0] + 0.75 * o[1];
+    [unroll] for (int i = 1; i < 4; ++i) {
+        P[2 * i] = 0.75 * o[i] + 0.25 * o[i + 1];
+        P[2 * i + 1] = 0.25 * o[i] + 0.75 * o[i + 1];
+    }
+    P[8] = 0.75 * o[4] + 0.25 * o[5];
+    P[9] = o[5];
+}
 float4 r2TailHead(int2 s, float4 st, R2Tail T, out float vms, out float dRr) {      // -> (dIn, W, R_rear, Lv)
     float rmm = r2RadiusMM(st.z);
     vms = length(r2UnpackMove(st.w) * gR2CellSizeMM) * 1e-3 / max(gR2SimDt, 1e-5);
     float2 dR0 = length(T.q1) > 1e-4 ? normalize(T.q1) : float2(0, -1);
     float2 RW2 = r2DrawnRadiiMM(s, st, dR0, vms, true);          // s = the tile's big drop (big-tile window)
     dRr = max(RW2.x - rmm, 0.0);                                 // drawn rear beyond r = tail water under the head
-    return float4(0.5 * min(RW2.y, RW2.x), RW2.y, RW2.x, T.L - dRr);
+    // B4d (section 65): the crumb path may still be shorter than r + L (a tail just born) -> the visible end is its last crumb
+    float arcTot = length(T.q1) + length(T.q2 - T.q1) + length(T.q3 - T.q2);
+    return float4(0.5 * min(RW2.y, RW2.x), RW2.y, RW2.x, min(T.L, arcTot - rmm) - dRr);
 }
-void r2TailRiv(int2 s, float4 st, float4 HD, float vms, float2 totMM, out float4 PP, out float4 PH, out float vph) {
+void r2TailRiv(int2 s, float4 st, float4 HD, float vms, float2 totMM, float vt, out float4 PP, out float4 PH, out float vph) {
     float rmm = r2RadiusMM(st.z);
     float2 h0 = (float2(s) + st.xy) * gR2CellSizeMM;
     // L2b: the head's REAR rim angle (theta_drop - hysteresis / 2: the sliding head recedes at its rear)
@@ -53,9 +79,15 @@ void r2TailRiv(int2 s, float4 st, float4 HD, float vms, float2 totMM, out float4
     // rho < rho_n and the tail rises out of it only on the rear rim (the neck), laterally the steeper head rim stays higher.
     float rn = saturate(gR2TailNeckRho);
     float hc = Ws * (sqrt(max(1.0 - rn * rn * s30 * s30, 0.0)) - c30) / s30;
-    float w0 = Ws;
     vph = 1.7 * (float)(s.x + 3 * s.y);
-    PP = float4(Rr, Ws, w0, hwR);                                // L2: x = distance rear edge -> head centre
+    // B4c (section 64): Lb = the part the head still feeds at its present speed (L_eq of r2TailUpdate, from the drawn rear edge);
+    // the rest of the visible length is the left-behind rivulet, drawn breaking up (r2TailProf)
+    float rT = r2RadiusMM(st.z + vt);                             // the cells update uses the TOTAL water (head + tail, B4a)
+    float sRb = r2TailExcess(rT, vms, r2Wet(Fh), 0.0);
+    float Leq = 1.05 * min(min(gR2TailK * rT * max(sRb - 1.0, 0.0), gR2TailMax * rT), R2_TAIL_RANGE - rT - 1.0);   // 5 %: no
+                                                                  // break zone on a steady tail (field read at the head vs cell)
+    float LbF = gR2TailBreakT > 1e-3 ? saturate(max(Leq - (HD.z - rmm), 0.0) / max(HD.w, 1e-3)) : 1.0;
+    PP = float4(Rr, Ws, 8.0 * LbF, hwR);                         // L2: x = distance rear edge -> head centre; B4c: z = 8 Lb / Lv
     PH = float4(hc, hR, HD.w, 1.0 / max(9.0 * hwR, 0.05));
 }
 float4 main(PS_IN pin) {
@@ -77,7 +109,7 @@ float4 main(PS_IN pin) {
                 float vms, dRr;
                 float4 HD = r2TailHead(s, st, T, vms, dRr);
                 float4 PP = float4(0, 0, 0, 0), PH = float4(0, 0, 0, 0); float vph = 0.0;
-                r2TailRiv(s, st, HD, vms, totMM, PP, PH, vph);
+                r2TailRiv(s, st, HD, vms, totMM, T.Vt, PP, PH, vph);
                 if (HD.w >= 0.05) res = r2TailTPPack(PP, PH, vph);
             }
         }
@@ -103,13 +135,13 @@ float4 main(PS_IN pin) {
             float2 h0 = (float2(s) + st.xy) * gR2CellSizeMM;
             float reach = rmm + T.L + 4.0 + texMM;                  // B3c: + the widest drawn neck (w <= 3.9)
             if (dot(pMM - h0, pMM - h0) > reach * reach) continue;
-            float2 P[4] = { h0, h0 + T.q1, h0 + T.q2, h0 + T.q3 };
-            float arcTot = length(T.q1) + length(T.q2 - T.q1) + length(T.q3 - T.q2);
-            float rear = max(arcTot - T.L, 0.0);
+            float2 P[10];
+            r2TailSmooth(h0, h0 + T.q1, h0 + T.q2, h0 + T.q3, P);
+            float rear = rmm;                                        // B4d: the tail starts r behind the centre (crumbs run on)
             float bd = 1e9, bArc = 0.0;
             float2 bQ = h0, bT = float2(1, 0);
             float acc = 0.0;
-            [unroll] for (int k = 0; k < 3; ++k) {
+            [unroll] for (int k = 0; k < 9; ++k) {
                 float2 ab = P[k + 1] - P[k];
                 float l2 = dot(ab, ab);
                 float u = l2 > 1e-10 ? saturate(dot(pMM - P[k], ab) / l2) : 0.0;
@@ -125,7 +157,7 @@ float4 main(PS_IN pin) {
             float a = bArc - rear - dRr;                             // B3c: mm behind the DRAWN rear edge
             if (a < -HD.z || a > HD.w) continue;                     // L2: from the head centre / past the end
             float4 PP = float4(0, 0, 0, 0), PH = float4(0, 0, 0, 0); float vph = 0.0;
-            r2TailRiv(s, st, HD, vms, totMM, PP, PH, vph);
+            r2TailRiv(s, st, HD, vms, totMM, T.Vt, PP, PH, vph);
             float2 wh = r2TailProf(a, dot(bQ, bT) * PH.w, vph, PP, PH);
             float w = wh.x, h = wh.y;
             if (w < 0.02 || bd > w + texMM) continue;
