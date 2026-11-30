@@ -118,11 +118,6 @@ float r2Exposure(float2 t) {
     return saturate(0.5 * (x + sqrt(x * x + gR2RainSpreadS * gR2RainSpreadS)));
 }
 
-// Tangential surface airflow speed (m/s) at t.
-float r2AirTangent(float3 n) {
-    float3 a = gR2AirW - n * dot(gR2AirW, n);
-    return length(a) * gR2AirSurface;
-}
 
 // r2Hash21 / r2VNoise: tgshared.hlsl (B1d: the visor's coat debug view uses the same noise)
 // rev48-S6 F1 SURFACE DEFECTS (docs/RAINFX_V2_SHAPE_STATE_PLAN.md sections 18-20; stick-slip on heterogeneous
@@ -367,7 +362,7 @@ float r2TailHeightTT(Texture2D txTT, float2 pMM) {   // txTT = the tail raster (
         uint tIdx = (uint)(g.y - 4096.0 * aq);
         float a0 = aq / 4095.0 * 64.0 - 8.0;
         uint tnx = (uint)max((int)((uint(gR2Cells.x) + 3u) >> 2), 1);
-        float4 tp = txTT.Load(int3((int)(tIdx % tnx), (int)ttSize.y + (int)(tIdx / tnx), 0));
+        float4 tp = txTT.Load(int3((int)(tIdx % tnx) + (g.w > 1.5 ? (int)tnx : 0), (int)ttSize.y + (int)(tIdx / tnx), 0));   // M1 orphan slot
         if (tp.w > 0.5) {
             float4 PP, PH; float vph, vF;
             r2TailTPUnpack(tp, PP, PH, vph, vF);
@@ -485,18 +480,6 @@ float4 r2ShapeMake3(float A, float phi, float a2, float a3, float ph3, float ben
 float4 r2ShapeMake(float A, float phi, float a2, float a3, float bend, float f) {
     return r2ShapeMake3(A, phi, a2, a3, 0.0, bend, f);
 }
-// Tangential gravity direction at t in visor mm (for sagging births).
-float2 r2GravDirMM(float2 t) {
-    float3 du = r2ToWorld(r2Tap(txR2Du, t).xyz);
-    float3 dv = r2ToWorld(r2Tap(txR2Dv, t).xyz);
-    float3 n = r2Normal(t);
-    float3 g = gR2AccelW - n * dot(gR2AccelW, n);
-    float a = dot(du, du), b = dot(du, dv), c = dot(dv, dv);
-    float det = max(a * c - b * b, 1e-20);
-    float2 uv = float2(c * dot(du, g) - b * dot(dv, g), a * dot(dv, g) - b * dot(du, g)) / det;
-    float2 mm = uv * gR2CellSizeMM * gR2Cells;
-    return dot(mm, mm) > 1e-12 ? normalize(mm) : float2(0, 1);
-}
 // rev48-S5 E7: tangential gravity at t -- (direction in visor mm, |g_t| / 9.81)
 float3 r2GravInfo(float2 t) {
     float3 du = r2ToWorld(r2Tap(txR2Du, t).xyz);
@@ -508,20 +491,6 @@ float3 r2GravInfo(float2 t) {
     float2 uv = float2(c * dot(du, g) - b * dot(dv, g), a * dot(dv, g) - b * dot(du, g)) / det;
     float2 mm = uv * gR2CellSizeMM * gR2Cells;
     return float3(dot(mm, mm) > 1e-12 ? normalize(mm) : float2(0, 1), length(g) / 9.81);
-}
-// rev48-F5: the helmet OUTER air at t (the U_c(V) law's speed, r2DropVelocity) -- (direction in visor mm, u_e m/s)
-float3 r2AirOuterInfo(float2 t) {
-    float3 du = r2ToWorld(r2Tap(txR2Du, t).xyz);
-    float3 dv = r2ToWorld(r2Tap(txR2Dv, t).xyz);
-    float3 n = r2Normal(t);
-    float3 ah = gR2AeroDirW;
-    float cn = -dot(n, ah);
-    float3 ue = (ah - n * dot(ah, n)) * (gR2AeroU * smoothstep(-0.1, 0.2, cn));
-    float a = dot(du, du), b = dot(du, dv), c = dot(dv, dv);
-    float det = max(a * c - b * b, 1e-20);
-    float2 uv = float2(c * dot(du, ue) - b * dot(dv, ue), a * dot(dv, ue) - b * dot(du, ue)) / det;
-    float2 mm = uv * gR2CellSizeMM * gR2Cells;
-    return float3(dot(mm, mm) > 1e-12 ? normalize(mm) : float2(1, 0), length(ue));
 }
 // rev48-S5 E6: the helmet air at a drop's top (same law as r2DropVelocity) -- (direction in visor mm, u_top m/s)
 float3 r2AirTopInfo(float2 t, float rmm) {
@@ -879,8 +848,8 @@ float4 r2ShapeRelax(float4 sh, float rmm, bool moving, float dt, float2 dirMM, f
         float fMove = 1.0 + 0.5 * (fEq - 1.0);
         // rev48-M1b (M1 review: a sliding drop that ate another shrank first, then grew): a flat footprint (merged
         // union) recedes to the receding-angle limit over shpMergeTau x r while sliding too, not in shpRelaxMove
-        float fLimM = pow(abs(gR2ContactDeg) / clamp(gR2FilmRecedeDeg * r2CoatFS, 10.0, 100.0), 2.0 / 3.0);
-        if (gR2Steep > 0.5) fLimM = fEq;                     // R-steep: no persistent flat state; recede to the equilibrium cap
+        // R-steep (B5b 2026-11-30: the steep-off limit (contactDeg / theta_r)^(2/3) removed): no persistent flat state, recede to the cap
+        float fLimM = fEq;
         bool flatM = bf.y > max(fLimM, fMove);
         float fTM = flatM ? max(fLimM, fMove) : fMove;
         float kfM = flatM ? 1.0 - exp(-dt / max(gR2ShpMergeTau * rmm, 1e-3)) : k;
@@ -902,8 +871,7 @@ float4 r2ShapeRelax(float4 sh, float rmm, bool moving, float dt, float2 dirMM, f
         // rev48-M1: a flat footprint (merged union, arrested splat) recedes only while its angle is below the receding
         // angle, i.e. down to fLim = (contactDeg / theta_r)^(2/3), over shpMergeTau x r (contact-line friction: Andrieu
         // 2002 t_c ~ R / u); a drop already above that limit relaxes to its equilibrium as before
-        float fLim = pow(abs(gR2ContactDeg) / clamp(gR2FilmRecedeDeg * r2CoatFS, 10.0, 100.0), 2.0 / 3.0);
-        if (gR2Steep > 0.5) fLim = fEq;                      // R-steep (section 44): arrested / merged drops recede to the cap
+        float fLim = fEq;                                    // R-steep (section 44; B5b: off path removed): arrested / merged drops recede to the cap
         float fT = bf.y > fLim ? max(fLim, fEq) : fEq;
         float kf = bf.y > fLim ? exp(-dt / max(gR2ShpMergeTau * rmm, 1e-3)) : k;
         res = float4(mg + (sh.xy - mg) * k, r2PackHarm3(hm.x * k * k, hm.y * k * k * k, r2UnpackHarmPh(sh.z)), r2PackBFM(bf.x * k, fT + (bf.y - fT) * kf, r2UnpackBMode(sh.w)));   // S6b: a stopped hook stays a hook
@@ -991,21 +959,6 @@ float r2TailExcess(float rmm, float vms, float wet, float phi) {
     float caS = th * th * th / (9.0 * log(max(rmm * 1e6, 10.0)));
     return (vms / 72.0) / max(caS, 1e-9);
 }
-float2 r2TailAt(float2 a, float2 b, float2 c, float2 d, float2 e, float s) {   // point at arc length s on a-b-c-d-e
-    float2 P[5] = { a, b, c, d, e };
-    float2 res = e;
-    float acc = 0.0;
-    bool done = false;
-    [unroll] for (int k = 0; k < 4; ++k) {
-        float l = length(P[k + 1] - P[k]);
-        if (!done && acc + l >= s) {
-            res = l > 1e-6 ? lerp(P[k], P[k + 1], (s - acc) / l) : P[k];
-            done = true;
-        }
-        acc += l;
-    }
-    return res;
-}
 float4 r2TailUpdate(float4 tl, float2 shiftMM, float rmm, float vms, float2 tHead, float dt, float wet, float phi, float vTot) {
     R2Tail T = r2TailUnpack(tl);
     float sR = r2TailExcess(rmm, vms, wet, phi);
@@ -1062,41 +1015,8 @@ float4 r2TailShift(float4 tl, float2 shiftMM) {                    // merge: the
 }
 float4 r2Tail(int2 s) { return txR2State.Load(int3(s + int2(3 * (int)gR2Cells.x, 0), 0)); }
 
-// ---------- rev47j trail rivulets + mass-conserving dewetting (docs/RAINFX_V2_REV47J_REVIEW.md) ----------
-// Trail geometry texture (field resolution, RGBA16F): xy = nearest centre-line point of the rivulet
-// through this texel (mm from the texel centre), z = direction (rad), w = half-width (mm). The depth of
-// the centre line is field R. The visor draws the rivulet as a lens kernel of that line (sub-texel sharp).
-struct R2TrailHit { float depth; float2 pt; float2 dir; float hwMM; };
-R2TrailHit r2TrailNone() {
-    R2TrailHit h;
-    h.depth = 0; h.pt = float2(0, 0); h.dir = float2(1, 0); h.hwMM = 0;
-    return h;
-}
-// Candidate: the rivulet left by the REAR contact line of the moving drop of cell s this frame (the
-// swept segment shifted back by the head radius, rev47h). Texels within hw + 0.9 field texel of the
-// centre line store it, so the visor finds it from the texel under any pixel of the rivulet.
-void r2TrailCand(float2 pc, int2 s, float4 st, float wet, inout R2TrailHit h) {
-    float2 b = float2(s) + st.xy;
-    float2 a = b - r2UnpackMove(st.w);
-    if (dot(b - a, b - a) <= 4e-4) return;
-    float rmm = r2RadiusMM(st.z);
-    float2 dirm = (b - a) * rsqrt(dot(b - a, b - a));
-    float rC = rmm / gR2CellMM;
-    float2 a2 = a - dirm * rC, b2 = b - dirm * rC;
-    float2 ab = b2 - a2;
-    float2 q = a2 + ab * saturate(dot(pc - a2, ab) / max(dot(ab, ab), 1e-10));
-    float vms = length(b - a) * gR2CellMM * 1e-3 / max(gR2Dt, 1e-5);
-    float hw = 0.0;
-    float dep = r2TrailRule(rmm, vms, wet, hw);
-    if (dep <= h.depth) return;
-    float texMM = 0.5 * (gR2CellSizeMM.x * gR2Cells.x / gR2FieldSize.x + gR2CellSizeMM.y * gR2Cells.y / gR2FieldSize.y);
-    if (length((pc - q) * gR2CellSizeMM) > hw + 0.9 * texMM) return;
-    h.depth = dep;
-    h.pt = q;
-    float2 dmm = dirm * gR2CellSizeMM;
-    h.dir = dmm * rsqrt(max(dot(dmm, dmm), 1e-12));
-    h.hwMM = hw;
-}
+// ---------- film helpers (rev47j mass-conserving dewetting, docs/RAINFX_V2_REV47J_REVIEW.md; the trail geometry TG and its
+// R2TrailHit were retired with the trail pass, B5a / B5b) ----------
 int2 r2FieldPerCell() { return max(int2(round(gR2FieldSize / gR2Cells)), int2(1, 1)); }
 // Mean film depth (mm) over the field texels of cell c (cells and field passes read the same F_prev).
 float r2CellFilmMM(int2 c) {
@@ -1181,9 +1101,6 @@ bool r2ImpactAt(int2 s, float enc, out R2Impact im) {
     return true;
 }
 
-int2 r2CellOfTexel(int2 f) {
-    return int2(floor((float2(f) + 0.5) / gR2FieldSize * gR2Cells));
-}
 int2 r2FieldTexelAt(float2 cellPos) {
     return clamp(int2(floor(cellPos / gR2Cells * gR2FieldSize)), int2(0, 0), int2(gR2FieldSize) - 1);
 }
@@ -1370,24 +1287,6 @@ bool r2FilmMobileWin(Texture2D tx, int2 g, float4 K, float h) {
 // (turns the water into a bead) and the field pass (removes the same water) always agree.
 bool r2DewetEvent(int2 c) {
     return r2Rand(uint3((uint)c.x, (uint)c.y, (uint)gR2Frame * 8u + 9001u)) < gR2DewetRate * gR2SimDt;
-}
-// rev47l: a narrow rivulet beads up faster (Plateau-Rayleigh growth ~ 1 / width): rate x 0.25 mm / hw.
-bool r2PearlEvent(int2 c, float hwMM) {
-    float k = clamp(0.25 / max(hwMM, 1e-3), 0.5, 6.0);
-    return r2Rand(uint3((uint)c.y, (uint)c.x, (uint)gR2Frame * 8u + 9002u)) < gR2PearlRate * k * gR2SimDt;
-}
-// B2 (FILM-UNIFY plan section 6, 2026-11-14): a broken line's Rayleigh-Plateau beads (r2BeadRow, the cap the visor draws)
-// that are large enough to move under this frame's forces (P.criticalRadius in Lua: gravity + air at the visor's air speed,
-// coat pinning) are drop-law water: the cells pass births the line section of the cell as a drop on the line (as a pearl
-// event, deterministic), the field pass removes the same water (same F_prev depth h0, same TG half-width). Smaller beads stay
-// the drawn static caps. At rest r_crit ~ 1.2 mm (no bead moves: the scene does not change); at speed beads of ~0.15 mm move.
-bool r2BeadMobile(float h0, float hwMM) {
-    return h0 >= gR2PearlMM && r2BeadRow(hwMM, h0).y >= gR2BeadMoveRMM;
-}
-// Cell of the centre-line point stored at field texel f (geometry g).
-int2 r2TrailCell(int2 f, float4 g) {   // g.xy = centre-line point (TG)
-    float2 pc = (float2(f) + 0.5) / gR2FieldSize * gR2Cells + g.xy / gR2CellSizeMM;
-    return int2(floor(pc));
 }
 
 // One drop step. Every gathering cell evaluates this identically for a source.

@@ -44,10 +44,10 @@ return function(d)
     function st:dispose()
         self:disposeBake()
         self.statsGeneration=(self.statsGeneration or 0)+1;self.statsPending=false;self.statsRequested=false
-        for _,name in ipairs({'mask','bright','sunA','sunB','probeShot','probeExpected','statsCanvas','sourceShot','sourceDepth'}) do
+        for _,name in ipairs({'bright','sunA','sunB','probeShot','probeExpected','statsCanvas','sourceShot','sourceDepth'}) do
             if self[name] then self[name]:dispose();self[name]=nil end
         end
-        self.maskKey=nil;self.sunReady=false;self.probeReady=false;self.probeOwner=nil;self.sourceReady=false
+        self.sunReady=false;self.probeReady=false;self.probeOwner=nil;self.sourceReady=false
     end
     local function property(ref,key,fallback)
         local ok,v=pcall(function() return ref:getMaterialPropertyValue(key) end)
@@ -270,23 +270,6 @@ return function(d)
         if self.completedKey~=self.key then self.completedBakes=self.completedBakes+1;self.completedKey=self.key end
         self.ready=true;self.status='Optics bake cached; lighting only each frame'
     end
-    function st:updateMask()
-        local useTexture=r.RAIN_VISOR_OPTICS_PATTERN_TEXTURE
-        local key=tostring(useTexture)..'|'..q(r.RAIN_VISOR_OPTICS_DUST_DENSITY)..'|'..q(r.RAIN_VISOR_OPTICS_SCRATCH_DENSITY)..'|'..q(r.RAIN_VISOR_OPTICS_SEED)
-        if key==self.maskKey and self.mask then return end
-        if key~=self.pendingMaskKey then self.pendingMaskKey=key;self.maskChanged=os.clock() end
-        if self.mask and os.clock()-self.maskChanged<.2 then return end
-        if self.mask and self.maskTexture~=useTexture then self.mask:dispose();self.mask=nil end
-        self.maskTexture=useTexture
-        self.mask=self.mask or canvas(useTexture and 2048 or 512,useTexture and 512 or 128,useTexture and 12 or 10,
-            useTexture and render.TextureFormat.R8G8B8A8.UNorm or nil)
-        if not ready(self.mask:updateSceneWithShader({async=true,blendMode=render.BlendMode.Opaque,
-            shader='#define OPT_MASK_TEXTURE '..(useTexture and '1' or '0')..'\n'..shader('visorOpticsMask'),
-            textures=useTexture and {txOptPattern=d.folder..'/texture/GLASS/visor_contamination_rgba.dds'} or {},values={
-            gOptSeed=r.RAIN_VISOR_OPTICS_SEED,gOptDensity=r.RAIN_VISOR_OPTICS_DUST_DENSITY,
-            gOptScratchDensity=r.RAIN_VISOR_OPTICS_SCRATCH_DENSITY}})) then return false end
-        if not ready(self.mask:mipsUpdate()) then return false end;self.maskKey=key
-    end
     function st:updateExternalProbe()
         if not d.probeEnsure then return end
         local probe=d.probeEnsure()
@@ -424,15 +407,13 @@ return function(d)
         if r.RAIN_VISOR_OPTICS_DEBUG>0 then return true end
         local interior=r.RAIN_VISOR_OPTICS_TIER>=1 and
             (r.RAIN_VISOR_OPTICS_REFLECTION_GAIN>0 or r.RAIN_VISOR_OPTICS_DOUBLE_GAIN>0)
-        local glare=r.RAIN_VISOR_OPTICS_EFFECT_GAIN>0 and
-            (r.RAIN_VISOR_OPTICS_DUST_GAIN>0 or r.RAIN_VISOR_OPTICS_SMUDGE_GAIN>0
-                or r.RAIN_VISOR_OPTICS_SUN_DUST_GAIN>0 or r.RAIN_VISOR_OPTICS_TIER>=2 and
-                (r.RAIN_VISOR_OPTICS_GHOST_GAIN>0 or r.RAIN_VISOR_OPTICS_SCRATCH_GAIN>0))
+        -- legacy dust / smudge / scratch glare removed (TRAIL_REVIEW3 section 107): only ghosts remain here
+        local glare=r.RAIN_VISOR_OPTICS_EFFECT_GAIN>0 and r.RAIN_VISOR_OPTICS_TIER>=2 and r.RAIN_VISOR_OPTICS_GHOST_GAIN>0
         return interior or glare
     end
     function st:draw(scene,maxMip)
         if not self:needsComposite() then return end
-        if self:updateMask()==false then return false end;local sim=ac.getSim();local pose=d.pose();if not pose then return end
+        local sim=ac.getSim();local pose=d.pose();if not pose then return end
         local e=d.editor('GLASS_INT_FX');if not e or not e.targetMesh or #e.targetMesh~=1 or e.visible==false then return end
         if self:updateBright(scene,maxMip)==false then return false end
         local light,side=self:updateSun(sim);if light==false then return false end;local inverse=pose:inverse()
@@ -465,7 +446,7 @@ return function(d)
         end
         self.composite=self.composite or {async=true,transform='original',shader='#define OPT_LIGHTING 0\n'..shader('rainVisorOptics'),textures={},values={}}
         local p=self.composite;p.mesh=e.targetMesh
-        p.textures={txOptScene=scene,txOptMask=self.mask,txOptSunVisibility=self.sunA,
+        p.textures={txOptScene=scene,txOptSunVisibility=self.sunA,
             txOptBright=self.bright,
             txOptHit=self.ready and self.hit or false,txOptSurface=self.ready and self.surface or false,
             txOptGlass=self.ready and self.glass or false,txOptSH=self.ready and self.shA or false,
@@ -481,16 +462,13 @@ return function(d)
             gOptCameraSide=side,gOptCameraUp=sim.cameraUp,gOptLightWorld=light,gOptLocalLight=localLight,
             gOptSun=sun,gOptTier=r.RAIN_VISOR_OPTICS_TIER,gOptInteriorReady=self.ready and 1 or 0,
             gOptNormalStrength=0,gOptSceneMaxMip=maxMip,gOptRadianceMaxMip=(self.mips or 1)-1,
-            gOptMaskAngularScale=(self.maskTexture and 256 or 64)/tan,gOptReflectionAngularScale=(self.h or 256)*.5/tan,
+            gOptReflectionAngularScale=(self.h or 256)*.5/tan,
             gOptBakeScale=target.x/(self.w or 512),gOptPupil=r.RAIN_VISOR_OPTICS_PUPIL,
-            gOptDefocus=r.RAIN_VISOR_OPTICS_DEFOCUS_MIP,gOptReflectionBlur=r.RAIN_VISOR_OPTICS_REFLECTION_BLUR,
+            gOptReflectionBlur=r.RAIN_VISOR_OPTICS_REFLECTION_BLUR,
             gOptThickness=r.RAIN_VISOR_OPTICS_THICKNESS,gOptReflectionGain=r.RAIN_VISOR_OPTICS_REFLECTION_GAIN,
-            gOptDoubleGain=r.RAIN_VISOR_OPTICS_DOUBLE_GAIN,gOptDustGain=r.RAIN_VISOR_OPTICS_DUST_GAIN,
-            gOptSmudgeGain=r.RAIN_VISOR_OPTICS_SMUDGE_GAIN,gOptSunDustGain=r.RAIN_VISOR_OPTICS_SUN_DUST_GAIN,
-            gOptAnisotropy=r.RAIN_VISOR_OPTICS_ANISOTROPY,gOptGhostShift=r.RAIN_VISOR_OPTICS_GHOST_SHIFT,
+            gOptDoubleGain=r.RAIN_VISOR_OPTICS_DOUBLE_GAIN,gOptGhostShift=r.RAIN_VISOR_OPTICS_GHOST_SHIFT,
             gOptGhostMip=r.RAIN_VISOR_OPTICS_GHOST_MIP,gOptGhostThreshold=r.RAIN_VISOR_OPTICS_GHOST_THRESHOLD,
-            gOptGhostGain=r.RAIN_VISOR_OPTICS_GHOST_GAIN,gOptScratchGain=r.RAIN_VISOR_OPTICS_SCRATCH_GAIN,
-            gOptScratchStep=r.RAIN_VISOR_OPTICS_SCRATCH_STEP,gOptDebug=r.RAIN_VISOR_OPTICS_DEBUG,
+            gOptGhostGain=r.RAIN_VISOR_OPTICS_GHOST_GAIN,gOptDebug=r.RAIN_VISOR_OPTICS_DEBUG,
             gOptEffectGain=r.RAIN_VISOR_OPTICS_EFFECT_GAIN,gOptDebugGain=r.RAIN_VISOR_OPTICS_DEBUG_GAIN,
             gOptBrightMaxMip=self.brightMaxMip,
             gOptDebugOverlay=r.RAIN_VISOR_OPTICS_DEBUG_OVERLAY and 1 or 0}
@@ -533,14 +511,14 @@ return function(d)
             r.RAIN_VISOR_OPTICS_NATIVE_SOURCE=not r.RAIN_VISOR_OPTICS_NATIVE_SOURCE;changed=true
         end
         for _,item in ipairs({{'Fit native source to face','SOURCE_AUTO_FIT'},
-            {'Prebaked dust / scratch pattern','PATTERN_TEXTURE'},{'Effect debug over scene (16-18)','DEBUG_OVERLAY'}}) do
+            {'Effect debug over scene (17)','DEBUG_OVERLAY'}}) do
             local key='RAIN_VISOR_OPTICS_'..item[2]
             if ui.checkbox(item[1],r[key]) then r[key]=not r[key];changed=true end
         end
         for _,s in ipairs({
-            {'Tier: 0 dust / 1 interior / 2 ghosts + scratches','TIER',0,2,'%.0f'},
+            {'Tier: 0 off / 1 interior / 2 + ghosts','TIER',0,2,'%.0f'},
             {'Debug mode','DEBUG',0,19,'%.0f'},
-            {'Effect debug display gain (16-18)','DEBUG_GAIN',1,20,'%.1f'},
+            {'Effect debug display gain (17)','DEBUG_GAIN',1,20,'%.1f'},
             {'Final + debug effect gain','EFFECT_GAIN',0,20,'%.2f'},
             {'Bright source / scene mean threshold','BRIGHT_RELATIVE',1,10,'%.2f'},
             {'Bake width','WIDTH',128,4096,'%.0f px'}, {'Trace range','TRACE_RANGE',.1,3,'%.2f m'},
@@ -558,22 +536,17 @@ return function(d)
             {'Fallback indirect sun base','RAIN_VISOR_LAYER_BOUNCE_BASE',0,1,'%.2f'},
             {'Reflection blur (additional MIP)','REFLECTION_BLUR',0,5,'%.2f'}, {'Internal double-image gain','DOUBLE_GAIN',0,5,'%.2f'},
             {'Visor thickness','THICKNESS',0,.010,'%.4f m'}, {'Pupil diameter','PUPIL',0,.008,'%.4f m'},
-            {'Mask defocus (additional MIP)','DEFOCUS_MIP',0,6,'%.2f'},
-            {'Dust density','DUST_DENSITY',0,2,'%.2f'}, {'Dust glare gain','DUST_GAIN',0,.2,'%.3f'},
-            {'Smudge glare gain','SMUDGE_GAIN',0,.2,'%.3f'}, {'Analytic sun scatter gain','SUN_DUST_GAIN',0,.2,'%.4f'},
-            {'Scatter anisotropy','ANISOTROPY',0,.95,'%.2f'}, {'External ghost gain','GHOST_GAIN',0,5,'%.2f'},
+            {'External ghost gain','GHOST_GAIN',0,5,'%.2f'},
             {'Ghost shift','GHOST_SHIFT',0,100,'%.1f px'}, {'Ghost blur MIP','GHOST_MIP',0,8,'%.2f'},
-            {'Bright source HDR threshold','GHOST_THRESHOLD',0,100,'%.2f'}, {'Scratch density','SCRATCH_DENSITY',0,2,'%.2f'},
-            {'Scratch gain','SCRATCH_GAIN',0,.2,'%.3f'}, {'Scratch fan step','SCRATCH_STEP',0,20,'%.2f px'},
-            {'Mask seed','SEED',0,100,'%.0f'},
+            {'Bright source HDR threshold','GHOST_THRESHOLD',0,100,'%.2f'},
             {'Shadow probe calibration','SHADOW_PROBE_GAIN',.1,4,'%.2f'},
         }) do
             local key=s[2]:match('^RAIN_') and s[2] or 'RAIN_VISOR_OPTICS_'..s[2]
             local value,edit=ui.slider(s[1],r[key],s[3],s[4],s[5])
-            if edit then r[key]=(s[2]=='TIER' or s[2]=='DEBUG' or s[2]=='WIDTH' or s[2]=='SEED') and math.floor(value+.5) or value;changed=true end
+            if edit then r[key]=(s[2]=='TIER' or s[2]=='DEBUG' or s[2]=='WIDTH') and math.floor(value+.5) or value;changed=true end
         end
-        ui.textWrapped('Debug: 0 final / 1 IDs / 2 AO / 3 SH / 4-7 mask / 8 PSF sum / 9 CoC / 10 HDR radiance / 11 sun visibility / 12 HDR reflection / 13 HDR glare + ghosts + scratches / 14 native source coverage / 15 ambient fill / 16 dust / 17 ghosts / 18 scratches / 19 extracted bright sources')
-        ui.textWrapped('Cached E1 uses geometric INT normals; E2/E3 stays independent. Dust and smudge scatter apply in every tier; ghosts and scratches require tier 2. Zero reflection, double-image and Final effect gains bypass the additional draw. Effect debug gain 1 + over-scene preview compares Final energy. Prebaked pattern seed is fixed at 17.')
+        ui.textWrapped('Debug: 0 final / 1 IDs / 2 AO / 3 SH / 9 reflection CoC / 10 HDR radiance / 11 sun visibility / 12 HDR reflection / 13 HDR ghosts / 14 native source coverage / 15 ambient fill / 17 ghosts / 19 extracted bright sources (scratch / dust: COAT layer S1)')
+        ui.textWrapped('Cached E1 uses geometric INT normals. Ghosts require tier 2. Zero reflection, double-image and Final effect gains bypass the additional draw. Scratch / dust moved to the COAT layer (S1).')
         if self.w then
             ui.text(string.format('Actual bake: %dx%d | %d MIPs | buffers ~%.0f MiB',self.w,self.h,self.mips,
                 self.w*self.h*(36+32+8*4/3)/1048576))
@@ -601,7 +574,6 @@ return function(d)
             ui.text(string.format('Hit radiance MIP 1 / 2 / 4: %.3f / %.3f / %.3f',s[7],s[8],s[9]))
             ui.text(string.format('Native source coverage on sampled hits: %.1f%%',s[10]*100))
         end
-        if self.mask then ui.image(self.mask,vec2(256,256)) end
         if changed then d.dirty() end
     end
     return st

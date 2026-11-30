@@ -39,13 +39,13 @@ P.DEFAULTS = {
   -- shielding), helmet radius, stagnation point elevation above the visor centre (deg, + = above ->
   -- flow over the visor runs down and out), buffeting wander of the stagnation point (deg at 250 km/h)
   aeroKU = 0.8, helmetR = 0.13,   -- rev47c 0.35 compensated the 18x drag (Cd 1); F1 0.5; F1b 0.8 (F1 review: at 0.5 the air-only critical radius was 0.6-1.2 mm at 200-250 km/h (sin theta, BL, pin spread), few drops ran) -> 1.15 mm @100, 0.44 @200, 0.34 @250 km/h (theta 45) = reference S1 / S2
-  stagElevDeg = 24.0, buffetDeg = 4.0, buffetHz = 1.5,   -- 2026-11-07 user fix 24 deg (reference diagonal flow, SPRAY_RAIN_REF s23); rev48-M1 35; rev47b buffet 4/1.5
+  stagElevDeg = 28.0, buffetDeg = 4.0, buffetHz = 1.5,   -- 2026-11-30 user retune 28 deg (several weathers vs reference scenes, TRAIL_REVIEW3 section 85); 2026-11-07 user fix 24 deg (reference diagonal flow, SPRAY_RAIN_REF s23); rev48-M1 35; rev47b buffet 4/1.5
   turbI = 0.15, turbHz = 4.0, turbMM = 15.0,   -- T1 (2026-11-06): cockpit turbulence u' = turbI kU U, frozen eddies turbMM drifting at turbHz (SPRAY_RAIN_REF s15)
   -- rev47b runback: drops blown loose slide with the air (speed runbackK x air at the drop top, between
   -- vMax and runbackMax), lift off only above liftMM; sliding inertia slideTau; impact splash share
   -- rev47c (REV47B_REVIEW: 0.5 m/s = ~250 px per frame at the visor scale; references show visible flow of a
   -- few cm/s): runbackK 0.03 -> 0.003, runbackMax 0.5 -> 0.06, slideTau 0.1 -> 0.15, impactLoss 0.3 -> 0.15
-  runbackMax = 0.06, impactLoss = 0.15,   -- R6: runbackMax = rivulet flow top speed only (runbackK / liftMM / slideTau removed)
+  impactLoss = 0.15,   -- R6 (B5b 2026-11-30: runbackMax -- the retired trail water's flow top speed -- removed)
   -- rev47 drop inertia (s): a drop's speed relaxes to the force-driven target over dropTau (contact-line
   -- relaxation); acceleration low-pass of the helmet (neck), cut-off Hz and damping
   dropTau = 0.04, neckHz = 3.0, neckZeta = 0.7, headAccK = 1.0, headAccMaxG = 2.0,

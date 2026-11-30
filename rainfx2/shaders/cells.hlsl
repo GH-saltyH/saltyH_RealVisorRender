@@ -403,8 +403,22 @@ float4 main(PS_IN pin) {
         if (third == 2) r2CoatSet(t, txR2Field.SampleLevel(samLinearClamp, t, 0));            // back to the cell's coat (shape)
     }
     float accH = max(accV - r2TailVt(tailN), 0.0);                   // head water
+    // M1 ORPHAN TAIL (docs/RAINFX_V2_TRAIL_REVIEW3.md section 84; made by merge.hlsl): an empty cell holding a headless tail lets it
+    // recede toward its old head over tailTau (its water already went into the merged drop) and keeps the old centre (the path's
+    // origin). A drop arriving here replaces it (that cell then has a winner of its own).
+    float2 pOut = min(saturate(p), 0.9995);
+    if (accV <= 0 && (third == 0 || third == 3)) {
+        float4 tlC = r2Tail(c);
+        float ohw, orr;
+        float4 stC = txR2State.Load(int3(c, 0));
+        if (stC.z <= 0 && r2TailOrphan(tlC, ohw, orr)) {
+            R2Tail T = r2TailUnpack(tlC);
+            T.L *= exp(-gR2Dt / max(gR2TailTau, 1e-3));
+            if (T.L >= 0.05) { tailN = r2TailPackOrphan(T, ohw, orr); pOut = stC.xy; }
+        }
+    }
     // single exit (FXC X4000 with the rev48 third-section early return)
-    float4 res = lifeHalf ? life : float4(min(saturate(p), 0.9995), accH, r2PackMove(disp, seed));
+    float4 res = lifeHalf ? life : float4(pOut, accH, r2PackMove(disp, seed));
     if (third == 2) {
         // rev48-S4: motion morph from this step's displacement; pinned shapes are held (arrested splats keep
         // their state -- the S2 recoil flag is gone, the visor recoil f0 -> f is purely visual)

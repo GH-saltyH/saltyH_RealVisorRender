@@ -96,6 +96,76 @@ void r2TailRiv(int2 s, float4 st, float4 HD, float vms, float2 totMM, float vt, 
     PP = float4(Rr, Ws, 8.0 * LbF, hwR);                         // L2: x = distance rear edge -> head centre; B4c: z = 8 Lb / Lv
     PH = float4(hc, hR, HD.w, 1.0 / max(9.0 * hwR, 0.05));
 }
+// M1 ORPHAN TAIL (docs/RAINFX_V2_TRAIL_REVIEW3.md section 84): constants of a headless tail (cell s, S z = 0, tgshared
+// r2TailPackOrphan) -- a plain rivulet of its stored half-width hw (no neck: PP.x = 0, PP.y = PP.w = hw), depth = the circular
+// arc of the receding angle here, from the old head's rear edge (rr behind the old centre) to the receding end L.
+float4 r2TailOrphanTP(int2 s, float4 st, R2Tail T, float hw, float rr, float2 totMM, out float4 PP, out float4 PH, out float vph) {
+    float2 h0 = (float2(s) + st.xy) * gR2CellSizeMM;
+    float2 tH = h0 / totMM;
+    float4 Fh = txR2Field.SampleLevel(samLinearClamp, tH, 0);
+    r2CoatSet(tH, Fh);
+    float tR = tan(0.5 * r2RecedeRad(r2Wet(Fh)));
+    float hR = max(hw * tR, 0.002);
+    float arcTot = length(T.q1) + length(T.q2 - T.q1) + length(T.q3 - T.q2);
+    float Lv = min(T.L, arcTot - rr);
+    PP = float4(0.0, hw, 8.0, hw);
+    PH = float4(hR, hR, Lv, 1.0 / max(9.0 * hw, 0.05));
+    vph = 1.7 * (float)(s.x + 3 * s.y);
+    return float4(0.0, hw, 0.0, Lv);                            // HD: no head (dIn, W, R_rear = 0, Lv)
+}
+// One tail candidate (big drop or orphan) of the raster texel: B4g score, keeps the best line in res (orph: w = 2 -> TP slot
+// tile + tiles.x). Called twice per tile (no nested loop: FXC /O3 stack overflow).
+void r2TTCand(int2 s, bool orph, int tIdx, float2 pMM, float texMM, float2 totMM, inout float bestS, inout float4 res) {
+    float4 st = txR2State.Load(int3(s, 0));
+    if (orph ? st.z > 0 : st.z <= 0) return;
+    float4 tl = r2Tail(s);
+    R2Tail T = r2TailUnpack(tl);
+    if (!T.on || T.L < 0.05) return;
+    float ohw, orr;
+    if (r2TailOrphan(tl, ohw, orr) != orph) return;
+    float rmm = orph ? 0.0 : r2RadiusMM(st.z);
+    float2 h0 = (float2(s) + st.xy) * gR2CellSizeMM;
+    float reach = (orph ? orr : rmm) + T.L + 4.0 + texMM;          // B3c: + the widest drawn neck (w <= 3.9)
+    if (dot(pMM - h0, pMM - h0) > reach * reach) return;
+    float2 P[10];
+    r2TailSmooth(h0, h0 + T.q1, h0 + T.q2, h0 + T.q3, P);
+    float rear = orph ? orr : rmm;                                 // B4d: the tail starts r behind the centre (crumbs run on)
+    float bd = 1e9, bArc = 0.0;
+    float2 bQ = h0, bT = float2(1, 0);
+    float acc = 0.0;
+    [unroll] for (int k = 0; k < 9; ++k) {
+        float2 ab = P[k + 1] - P[k];
+        float l2 = dot(ab, ab);
+        float u = l2 > 1e-10 ? saturate(dot(pMM - P[k], ab) / l2) : 0.0;
+        float2 q = P[k] + ab * u;
+        float d = length(pMM - q);
+        if (d < bd && l2 > 1e-10) { bd = d; bArc = acc + u * sqrt(l2); bQ = q; bT = ab * rsqrt(l2); }
+        acc += sqrt(l2);
+    }
+    if (bd > 4.0 + texMM) return;                                  // beyond any neck / rivulet (w <= 3.9)
+    float vms = 0.0, dRr = 0.0;
+    float4 PP = float4(0, 0, 0, 0), PH = float4(0, 0, 0, 0); float vph = 0.0;
+    float4 HD = float4(0, 0, 0, 0);
+    if (orph) HD = r2TailOrphanTP(s, st, T, ohw, orr, totMM, PP, PH, vph);
+    else HD = r2TailHead(s, st, T, vms, dRr);
+    if (HD.w < 0.05) return;
+    float a = bArc - rear - dRr;                                   // B3c: mm behind the DRAWN rear edge
+    if (a < -HD.z || a > HD.w) return;                             // L2: from the head centre / past the end
+    if (!orph) r2TailRiv(s, st, HD, vms, totMM, T.Vt, T.shrink, PP, PH, vph);
+    float2 wh = r2TailProf(a, dot(bQ, bT) * PH.w, vph, PP, PH, 0.0);   // (selection only: the static profile)
+    float w = wh.x, h = wh.y;
+    if (w < 0.02 || bd > w + texMM) return;
+    // B4g (docs/RAINFX_V2_TRAIL_REVIEW3.md section 78): ONE tail line per texel. A texel outside every tail used to go to the
+    // tail with the nearest EDGE (-(d - w)): a broad stream / neck 1-2 mm away beat a thin rivulet 0.5 mm away, and as the
+    // heads moved the owner of the texels around a thin tail flipped frame to frame -> its pieces blinked. Outside every
+    // tail the nearest CENTRE LINE owns the texel now (a broad tail still owns the texels inside it: positive score).
+    float sc = bd < w ? h * (1.0 - (bd / w) * (bd / w)) : -bd;
+    if (sc > bestS) {
+        bestS = sc;
+        float aq = clamp(round((a + 8.0) / 64.0 * 4095.0), 0.0, 4095.0);
+        res = float4(r2TailPackQ(bQ - pMM, 0.0), (float)tIdx + 4096.0 * aq, atan2(bT.y, bT.x), orph ? 2.0 : 1.0);
+    }
+}
 float4 main(PS_IN pin) {
     int2 f = int2(pin.PosH.xy);
     float2 ttSize = floor(gR2FieldSize * 0.5);
@@ -103,9 +173,29 @@ float4 main(PS_IN pin) {
     float2 totMM = gR2CellSizeMM * gR2Cells;
     float4 res = float4(0, 0, 0, 0);
     bool on = gR2TailOn > 0.5 && gR2BigOn > 0.5 && tn.x * tn.y <= 4096;
+    bool oOn = on && 2 * tn.x <= (int)ttSize.x;                     // M1: orphan TP slots beside the tile slots
     if (f.y >= (int)ttSize.y) {
         // B3g TP rows: the constants of the tail of big-drop tile (f.x, f.y - raster rows)
         int2 tt = int2(f.x, f.y - (int)ttSize.y);
+        if (oOn && tt.x >= tn.x && tt.x < 2 * tn.x && tt.y < tn.y) {
+            // M1 (section 84): TP slot tile + tiles.x = the constants of the tile's headless tail
+            float4 b = txR2Big.Load(int3(tt.x - tn.x, tt.y, 0));
+            uint oi = (uint)(b.w - 1.0 + 0.5);
+            int2 s = int2((int)(oi % (uint)max(gR2Cells.x, 1.0)), (int)(oi / (uint)max(gR2Cells.x, 1.0)));
+            float4 st = txR2State.Load(int3(s, 0));
+            float4 tl = r2Tail(s);
+            R2Tail T = r2TailUnpack(tl);
+            float ohw, orr;
+            if (b.w > 0.5 && st.z <= 0 && r2TailOrphan(tl, ohw, orr) && T.L >= 0.05) {
+                float4 PP, PH; float vph;
+                float4 HD = r2TailOrphanTP(s, st, T, ohw, orr, totMM, PP, PH, vph);
+                // the left water drains toward the old head at the film-law speed of its depth (F1 waves keep moving)
+                float2 dT = length(T.q1) > 1e-4 ? -normalize(T.q1) : float2(0, 1);
+                float2 tH = ((float2(s) + st.xy) * gR2CellSizeMM) / totMM;
+                float vF = clamp(dot(r2FilmVelocity(tH, max(PH.y, 0.005)) * totMM, dT), 0.0, 150.0);
+                if (HD.w >= 0.05) res = r2TailTPPack(PP, PH, vph, vF);
+            }
+        }
         if (on && all(tt < tn)) {
             float4 b = txR2Big.Load(int3(tt, 0));
             int2 s = int2(b.xy);
@@ -131,6 +221,7 @@ float4 main(PS_IN pin) {
         float texMM = max(totMM.x / ttSize.x, totMM.y / ttSize.y);
         int2 tc = int2((uint2)int2(t * gR2Cells) >> 2);
         float bestS = -1e9;
+        uint cX = (uint)max(gR2Cells.x, 1.0);
         // B4j (docs/RAINFX_V2_TRAIL_REVIEW3.md section 82): the search window is +-R tiles around the texel (1 tile = 4 cells, about
         // 4.6 mm). R = 4 covered only 18.4-23 mm (Chebyshev, tile aligned): a texel farther from the head than that never found the
         // tail -> the far end of a long tail (r + L + neck up to about 29 mm) was cut along a tile edge (a straight line) and the cut
@@ -142,52 +233,11 @@ float4 main(PS_IN pin) {
             int2 tt = tc + int2(tx, ty);
             if (any(tt < int2(0, 0)) || any(tt >= tn)) continue;
             float4 b = txR2Big.Load(int3(tt, 0));
-            if (b.z < 0.5) continue;
-            int2 s = int2(b.xy);
-            float4 st = txR2State.Load(int3(s, 0));
-            if (st.z <= 0) continue;
-            R2Tail T = r2TailUnpack(r2Tail(s));
-            if (!T.on || T.L < 0.05) continue;
-            float rmm = r2RadiusMM(st.z);
-            float2 h0 = (float2(s) + st.xy) * gR2CellSizeMM;
-            float reach = rmm + T.L + 4.0 + texMM;                  // B3c: + the widest drawn neck (w <= 3.9)
-            if (dot(pMM - h0, pMM - h0) > reach * reach) continue;
-            float2 P[10];
-            r2TailSmooth(h0, h0 + T.q1, h0 + T.q2, h0 + T.q3, P);
-            float rear = rmm;                                        // B4d: the tail starts r behind the centre (crumbs run on)
-            float bd = 1e9, bArc = 0.0;
-            float2 bQ = h0, bT = float2(1, 0);
-            float acc = 0.0;
-            [unroll] for (int k = 0; k < 9; ++k) {
-                float2 ab = P[k + 1] - P[k];
-                float l2 = dot(ab, ab);
-                float u = l2 > 1e-10 ? saturate(dot(pMM - P[k], ab) / l2) : 0.0;
-                float2 q = P[k] + ab * u;
-                float d = length(pMM - q);
-                if (d < bd && l2 > 1e-10) { bd = d; bArc = acc + u * sqrt(l2); bQ = q; bT = ab * rsqrt(l2); }
-                acc += sqrt(l2);
-            }
-            if (bd > 4.0 + texMM) continue;                           // beyond any neck / rivulet (w <= 3.9)
-            float vms = 0.0, dRr = 0.0;
-            float4 HD = r2TailHead(s, st, T, vms, dRr);
-            if (HD.w < 0.05) continue;
-            float a = bArc - rear - dRr;                             // B3c: mm behind the DRAWN rear edge
-            if (a < -HD.z || a > HD.w) continue;                     // L2: from the head centre / past the end
-            float4 PP = float4(0, 0, 0, 0), PH = float4(0, 0, 0, 0); float vph = 0.0;
-            r2TailRiv(s, st, HD, vms, totMM, T.Vt, T.shrink, PP, PH, vph);
-            float2 wh = r2TailProf(a, dot(bQ, bT) * PH.w, vph, PP, PH, 0.0);   // (selection only: the static profile)
-            float w = wh.x, h = wh.y;
-            if (w < 0.02 || bd > w + texMM) continue;
-            // B4g (docs/RAINFX_V2_TRAIL_REVIEW3.md section 78): ONE tail line per texel. A texel outside every tail used to go to the
-            // tail with the nearest EDGE (-(d - w)): a broad stream / neck 1-2 mm away beat a thin rivulet 0.5 mm away, and as the
-            // heads moved the owner of the texels around a thin tail flipped frame to frame -> its pieces blinked. Outside every
-            // tail the nearest CENTRE LINE owns the texel now (a broad tail still owns the texels inside it: positive score).
-            float sc = bd < w ? h * (1.0 - (bd / w) * (bd / w)) : -bd;
-            if (sc > bestS) {
-                bestS = sc;
-                int tIdx = tt.x + tn.x * tt.y;
-                float aq = clamp(round((a + 8.0) / 64.0 * 4095.0), 0.0, 4095.0);
-                res = float4(r2TailPackQ(bQ - pMM, 0.0), (float)tIdx + 4096.0 * aq, atan2(bT.y, bT.x), 1.0);
+            int tIdx = tt.x + tn.x * tt.y;
+            if (b.z > 0.5) r2TTCand(int2(b.xy), false, tIdx, pMM, texMM, totMM, bestS, res);
+            if (b.w > 0.5 && oOn) {                                     // M1 (section 84): the tile's headless tail
+                uint oi = (uint)(b.w - 1.0 + 0.5);
+                r2TTCand(int2((int)(oi % cX), (int)(oi / cX)), true, tIdx, pMM, texMM, totMM, bestS, res);
             }
         }
     }

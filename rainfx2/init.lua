@@ -70,8 +70,8 @@ local DEFAULTS = {
   -- rev25: 75 -> 55. The TIR band starts at r/R = sin(48.6 deg)/sin(theta): 75 deg -> outer 22 % of the
   -- radius dark (thick rim on close drops), 55 deg -> 8 % (thin rim like the reference)
   capVolume = true,
-  shedU10 = 25.0,   -- rev48-F4b: outer air speed (m/s) that depins a 10 uL drop on the coat (R6b 20; F4b fit to the dryFlow reference frames)
-  shedBeta = 0.11,  -- 2026-11-07 (SPRAY_RAIN_REF s23, user fix with stagnation 24 deg + F2 / F3); rev48-F4b 0.08: U_c(V) = shedU10 (V / 10 uL)^-shedBeta (reference: r 0.6 / 0.25 / 0.15 mm move from ~150 / 177 / 205 km/h)
+  shedU10 = 20.0,   -- 2026-11-30 user retune 20 (section 85); 25 before; rev48-F4b: outer air speed (m/s) that depins a 10 uL drop on the coat (R6b 20; F4b fit to the dryFlow reference frames)
+  shedBeta = 0.13,  -- 2026-11-30 user retune 0.13 (section 85; 0.11 before); 2026-11-07 (SPRAY_RAIN_REF s23, user fix with stagnation 24 deg + F2 / F3); rev48-F4b 0.08: U_c(V) = shedU10 (V / 10 uL)^-shedBeta (reference: r 0.6 / 0.25 / 0.15 mm move from ~150 / 177 / 205 km/h)
   bigOn = true, bigRMM = 0.8,   -- rev48-R7a: drops >= bigRMM drawn / touching in a +-4 cell window (largest per 4 x 4 tile)   -- rev48-R3: drop volume = spherical cap of contactDeg (false: rev7 hemisphere 2.094)
   contactDeg = 58,   -- R-steep2 (TRAIL_REVIEW3 section 45-46): 58 = steep rim without the 'button' outer layer of 70 (user test)
   -- S-fix history (TRAIL_REVIEW3 sections 36-38): 45 = between the coat theta_r 40 / theta_a 54 (rev35 was 60: a full TIR ring)
@@ -86,6 +86,7 @@ local DEFAULTS = {
   apertureMM = 0.0,        -- entrance pupil A (rev23: 0 until the final whole-visor defocus step)
   focusM = 0.12,           -- focus distance zf (left visor ~ in focus, near-lens right blurred)
   defocusDA = true,        -- rev19: D-A stochastic colour gather (4 taps where CoC > 1 px); off = D-C
+  glassProbe = false, glassProbeMode = 0,   -- D2 (TRAIL_REVIEW3 section 88): preview of our own car glass shot (realvisor.lua r2GlassProbe), diagnostic
   housingMask = true,      -- H-mask (TRAIL_REVIEW3 section 59): remove the housing by its own coverage shot (any depth)
   housingM = 0.02,         -- frame pixels closer than this (linear m) are removed (safety floor; the housing itself goes by the H-mask, section 59 -- user 2026-11-25: 0.02 keeps the car parts touching the visor)
   sourceScale = 0.5,       -- refraction source resolution (fraction of the frame)
@@ -111,7 +112,7 @@ local DEFAULTS = {
   growTime = 0.06, fadeTime = 0.10,          -- s: newborn drops grow in, swept drops fade out
   trailWidthK = 0.5,
   coatOn = true, coatWear = 0.3, coatWearRate = 0.0, testDirt = 0.0, dirtMM = 3.0, coatKD = 0.5, coatKC = 0.5, coatKM = 0.4, coatTauA = 1.0, coatTauR = 20.0,   -- B1d coat state
-  tailOn = true, tailShare = 0.25, tailWedge = 0.3, tailWaveK = 0.35, tailWet = true, tailWetT = 1.0, tailMass = true, tailBreakT = 0.0, tailSearch = 5, tailNeckRho = 0.75, tailK = 4.0, tailMax = 20.0, tailWidthK = 0.6, tailTau = 0.1, tailFlat = 0.85, headRound = 1.0, surfH = true, surfK = 0.04, rimPhys = true, steep = true, cubeK = 0.7, cubeMip = 2.0, imgPupilMM = 0.0, lensStable = true, sceneCompress = true, compressK = 0.01, bondFlatK = 0.5,   -- B1 drop tails (docs/RAINFX_V2_TRAIL_REVIEW3.md section 11)
+  tailOn = true, tailShare = 0.25, tailWedge = 0.3, tailWaveK = 0.35, tailWet = true, tailWetT = 1.0, tailMass = true, tailBreakT = 0.0, tailSearch = 5, tailNeckRho = 0.75, tailK = 4.0, tailMax = 20.0, tailWidthK = 0.6, tailTau = 0.1, tailFlat = 0.85, headRound = 1.0, surfH = true, surfK = 0.04, cubeK = 0.7, cubeMip = 2.0, imgPupilMM = 0.0, sceneCompress = true, compressK = 0.01, bondFlatK = 0.5,   -- B1 drop tails (docs/RAINFX_V2_TRAIL_REVIEW3.md section 11)
   -- trail water (rule_trail; rev47j width 0.35 -> 0.5 r: reference ~1/4 of the head)
   surfThetaRDeg = 40.0,   -- FILM-UNIFY A (docs/RAINFX_V2_FILM_UNIFY_PLAN.md): ONE receding angle of the coat (user 2026-11-13); trailThetaRDeg,
                           -- filmRecedeDeg and hysteresisDeg are derived from it every frame (R2:syncSurface)
@@ -145,23 +146,19 @@ local DEFAULTS = {
   shpOn = true, shpDefShape = 1.0, shpRelaxMove = 0.12, shpRelaxStill = 10.0,   -- rev48-S5 E7 replaces the random sag class (shpSagP 0)
   shpMotionK = 0.6, shpMotionV = 0.04,   -- rev48-S4 motion morph (aspect 1 + k v/V); R1: arrest from theta_r (shpArrest removed)
   trailSlopeMax = 0.45,                      -- rev47k: rivulet edge slope 2 h0 / hw <= 0.45 (~24 deg; rev47j 0.8 drew glass rods)
-  trailPinMM = 0.02, trailFlowK = 1.0,       -- rev47k: rivulets deeper than this run along themselves (film law x flowK)
-  wetHaze = 0.0,        -- H1 (2026-11-07): 0 -- the haze G is separate micro caps (dropwise), not a wetting film (was 1.5 while G was ~0)
   hazeK = 1.0, hazeAMM = 0.015, hazePhiMax = 0.55, hazeExpo = 0.9, hazeRMaxMM = 0.08, hazeRes = 2, hazeNuc = true, hazeNucTau = 0.3, hazeNucSite = true, hazeMask = 1, haloK = 0.5, haloInMM = 0.1, haloOutMM = 0.4, microOn = true, microBias = 0, microRefract = 1.0, microResPx = 2.0, microHaloK = 0.5, microHaloPx = 1.5, microAMaxMM = 0.3, hazeCoarsenTau = 0.5, hazeNucPMax = 0.02, hazeOverrunK = 1.0, hazeWetMM = 0.02, microBlurK = 0.7,   -- 8l I1 lamella sweep, 8m S1 water layer, V2 unresolved-lens blur share
     -- H1 haze: scatter gain, micro cap radius mm, breath-figure coverage, impact exposure, finest fragments held as haze; N1 defect sites, N3 reach mask (0 off | 1 on | 2 verify), N2 wipe halo (section 27)
   sprayVRelK = 0.8, sprayAeroDn = true, sprayAeroC = 0.39,            -- SP1 spray impact speed / SpeedRel; SP0 torn-spray median
-  pearlMM = 0.006, pearlRate = 0.0,   -- PL1 (2026-11-07): delayed trail pearling off (green / blue streams born seconds later from invisible trail water); was 0.6;          -- rev47k: every rivulet section beads up, 0.6 /s per cell (rev47j 0.03 / 0.1: thin trails never broke)
   filmBeadMM = 0.04, dewetRate = 4.0,        -- rev47j: film >= 0.04 mm in a cell gathers into a bead, 4 /s per cell
-  -- rev47 T-layer: trail water lives in field R (depth / trailMaxMM), pinned (no diffusion / advection),
-  -- evaporates at trailEvapMMs (thin trails vanish first), collected by later drops
-  trailMaxMM = 0.5, trailEvapMMs = 0.003,   -- rev47j: 0.025 -> 0.003 (reference trails stay for seconds)
+  -- rev47 T-layer / B5: field R = the visible tail water (depth / trailMaxMM, TA2 / B5a2), pinned (no diffusion / advection)
+  trailMaxMM = 0.5,   -- (B5b 2026-11-30: trailEvapMMs removed -- no pass evaporates trail water since the trail pass retired, B5a)
   sizeBin0MM = 0.04,  -- size histogram: first bin edge (= minRadiusMM), 10 bins x1.5 (rev41)
   -- rev23 look lab: occupancy per cell, radius range (pdf ~ r^-1.88 = reference size histogram)
   labOcc = 0.3, labRMinMM = 0.12, labRMaxMM = 2.0,
   -- water film optics (rev11)
   -- rev46: film / trail water visible from 0.03 mm (trails), sharp (base mip 0.75; rev11-45 4.5 = milky)
   filmMinMM = 0.08, filmFullMM = 0.20,   -- rev47j: only a real sheet shows (thin film dewets into beads); trails are lens kernels
-  trailMinMM = 0.012, trailFullMM = 0.05, filmRefract = 12.0, filmAbsorb = 0.8, filmMip = 0.75, filmVeil = 0.25,
+  filmRefract = 12.0, filmAbsorb = 0.8, filmMip = 0.75, filmVeil = 0.25,
   -- forward scattering veil of the VISOR SURFACE only (rev17, docs/RAINFX_V2_EVAL.md section 11):
   -- airborne spray/mist is CSP's own particle domain and is not reproduced here (scatterSpray 0).
   scatterK = 1.0, scatterFilm = 0.3, scatterSpray = 0.0,   -- F3: scatterM / M0 removed (fine droplets are drawn as drops)
@@ -249,7 +246,6 @@ local function coatValues(self, v)
   v.gR2CoatKD, v.gR2CoatKC, v.gR2CoatKM = p.coatKD or 0.5, p.coatKC or 0.5, p.coatKM or 0.4
   v.gR2CoatTauA, v.gR2CoatTauR = p.coatTauA or 1.0, p.coatTauR or 20.0
   v.gR2CoatReset = (self.coatResetFrames or 0) > 0 and 1 or 0
-  v.gR2TrailMinMM = p.trailMinMM   -- field: the memory counts trail water from the drawn depth
   v.gR2StrongThr = p.strongThr or 0.74
   v.gR2StrongInvMM = 1.0 / math.max(p.strongMM or 0.4, 0.05)
 end
@@ -355,7 +351,6 @@ local function sceneValuesImpl(self, v)
   v.gR2CrownMM = p.crownMM
   v.gR2CrownBandMM = p.crownBandMM
   v.gR2RainMMs = self.store.freezeRain and 0 or (self.stats.rateMMh or 0) / 3600
-  v.gR2RunbackMax = p.runbackMax
   v.gR2ImpactLoss = p.impactLoss
   v.gR2NormalSign = p.normalSign
   updateShapeK(p)
@@ -424,7 +419,6 @@ local function sceneValuesImpl(self, v)
     self.e1 = { q = q, qFed = qf, qVis = fedMMs(v.gR2FilmJoinMM or 0.1) }
     v.gR2FilmTile = 0                                                             -- F4c: set by the film call (block summary)
   end
-  v.gR2BeadMoveRMM = (p.beadDrops ~= false and self.beadMoveR) or 1e3   -- B2: bead radius that moves (P.criticalRadius)
   -- rev40 size mix, stagnation turbulence, size histogram
   local fl = fragLaw(p, self.frag or {})
   self.frag = fl
@@ -432,23 +426,17 @@ local function sceneValuesImpl(self, v)
   v.gR2FragHiP = fl.hiP
   v.gR2FragInvA = fl.invA
   v.gR2FragM3 = fl.m3
-  v.gR2HazeNucM3Inv = 1 / math.max(fl.m3, 1e-3)      -- N1: nucleus radius fineNucRMM x X -> mean volume V_nuc <X^3>
   v.gR2Time = self.wobbleT or 0
   v.gR2SizeBin0MM = p.sizeBin0MM
   v.gR2FilmFullMM = p.filmFullMM
-  v.gR2WetHaze = p.wetHaze
   v.gR2TrailMaxMM = p.trailMaxMM
-  v.gR2TrailEvapMMs = p.trailEvapMMs
   v.gR2TrailWidthK = p.trailWidthK
-  v.gR2PearlMM = p.pearlMM
-  v.gR2PearlRate = p.pearlRate
   v.gR2TrailSlopeMax = p.trailSlopeMax
   v.gR2ShpOn = p.shpOn and 1 or 0
   v.gR2ShpDefShape = p.shpDefShape or 1.0   -- rev48-R5: birth contour from the defect field (bend / lobe / sag classes removed)
   v.gR2ShpRelaxMove, v.gR2ShpRelaxStill = p.shpRelaxMove, p.shpRelaxStill
   v.gR2ShpMergeK, v.gR2ShpWaist = p.shpMergeK, p.shpWaist
   v.gR2ShpMergeTau = p.shpMergeTau or 0.015
-  v.gR2Steep = p.steep ~= false and 1 or 0   -- R-steep: arrested / merged drops recede to the cap
   v.gR2ShpMotionK, v.gR2ShpMotionV = p.shpMotionK, p.shpMotionV
   v.gR2ShpBoK, v.gR2ShpTearK = p.shpBoK, p.shpTearK
   v.gR2ShpSlugTau, v.gR2ShpAirK, v.gR2ShpAirMax = p.shpSlugTau, p.shpAirK, p.shpAirMax
@@ -477,8 +465,6 @@ local function sceneValuesImpl(self, v)
   v.gR2TailWidthK = p.tailWidthK or 0.6                           -- B3c: rivulet half-width 0.5 K W sqrt(1 - 1/s), W = drawn head half-width
   v.gR2TailK, v.gR2TailMax, v.gR2TailTau = p.tailK or 4, p.tailMax or 20, p.tailTau or 0.1
   v.gR2TrailLL = p.trailLL
-  v.gR2TrailPinMM = p.trailPinMM
-  v.gR2TrailFlowK = p.trailFlowK
   v.gR2FilmBeadMM = p.filmBeadMM
   v.gR2DewetRate = p.dewetRate
   v.gR2FrameDt = self.frameDt or 1 / 60
@@ -989,8 +975,6 @@ function R2:simulate(sim)
   local P = self.physics
   self:syncSurface()
   local vExp = P.speedLegacySubsteps(p, 2.0, self.inp.accelG * 9.81, self.inp.airSpeed, p.pinCoat)   -- PHYS-UI: substeps unchanged
-  -- B2: smallest drop that moves this frame (full tangential g + the air speed at the visor; once per frame, bisection)
-  self.beadMoveR = math.min(P.criticalRadius(p, self.inp.accelG * 9.81, self.inp.airSpeed, p.pinCoat), 1e3)
   p.substeps = P.substeps(p, dt, self.cellMM, userSub, vExp)
   self.frameSeed = sim.frame % 1048576
   self.h = dt / p.substeps
@@ -1191,13 +1175,10 @@ local function candValues(self, v)
   v.gR2Time = self.wobbleT or 0            -- F1: the wave clock (tgshared r2TailProf) -- the record pass (rec) compiles it too
   v.gR2TailFlat = p.tailFlat or 0.85     -- B3e: rivulet section flatness (beta along the neck; 0 = dome like the head)
   v.gR2HeadRound = p.headRound or 1.0   -- B3f: sliding head round at its front (0 = symmetric ellipse)
-  v.gR2Steep = p.steep ~= false and 1 or 0       -- R-steep: lens reflected ray exits the opposite side of the cap
   v.gR2CubeK, v.gR2CubeMip = p.cubeK or 0.7, p.cubeMip or 2.0   -- R-img: CSP steep rim = cube x 0.7
   v.gR2ImgPupilMM = p.imgPupilMM or 0.0   -- R-img: camera entrance pupil seen through a drop (in-drop image defocus)
   v.gR2SceneCompress = p.sceneCompress ~= false and 1 or 0   -- R-img5 (visor inverse; cleanup: on, k 0.01)
   v.gR2CompressK = p.compressK or 0.01
-  v.gR2LensStable = p.lensStable ~= false and 1 or 0   -- R-img3: per-drop lens mip (no ddx), fixed D-A taps
-  v.gR2RimPhys = p.rimPhys ~= false and 1 or 0   -- S-fix: own rim angle (f), front / rear hysteresis, Bond top flattening, Fresnel / TIR
   v.gR2BondFlatK = p.bondFlatK or 0.5   -- S-fix2: top flattening = k (r / 2.7 mm)^2 (1.5 flattened big drops into puddles)
   v.gR2SurfH = p.surfH ~= false and 1 or 0   -- B3h: one water height field (refraction from grad H); off = per-primitive lens union
   v.gR2SurfK = p.surfK or 0.04          -- B3h: smooth-max width of the union (mm)
@@ -1312,7 +1293,6 @@ function R2:drawParams(depth)
     coc(0.03), coc(0.06), coc(0.12))
   v.gR2AsymK, v.gR2AsymGravR = p.asymK, p.asymGravR   -- rev48-S2d
   v.gR2ShpFrontK = p.shpFrontK                         -- rev48-S6 F2 outer-front apex
-  v.gR2WetHaze = p.wetHaze
   v.gR2Threshold = p.threshold
   v.gR2Hysteresis = p.hysteresisDeg
   v.gR2WobbleHz = p.wobbleHz
@@ -1350,8 +1330,6 @@ function R2:drawParams(depth)
   v.gR2FilmFollowK = p.filmFollowK or 0.5
   v.gR2FilmRate = self.store.freezeRain and 0 or ((self.stats and self.stats.filmRate) or 0)
   v.gR2FilmFullMM = p.filmFullMM
-  v.gR2TrailMinMM = p.trailMinMM
-  v.gR2TrailFullMM = p.trailFullMM
   v.gR2FilmRefract = p.filmRefract
   v.gR2FilmAbsorb = p.filmAbsorb
   v.gR2FilmMip = p.filmMip
@@ -1752,14 +1730,11 @@ function R2:ui()
     if ui.checkbox('  Tail holds its own water (B4a: head = total - tail water; off = tail water not counted)', self.p.tailMass ~= false) then self.p.tailMass = self.p.tailMass == false end
     self.p.tailNeckRho = uiSlider('##rfx2tnr', self.p.tailNeckRho or 0.75, 0.3, 1.0, 'Tail neck rises out of the head at %.2f x its radius (L2b; 1 = tail stays under the head)')
     self.p.tailFlat = uiSlider('##rfx2tlf', self.p.tailFlat or 0.85, 0, 0.95, 'Tail rivulet flat top (B3e: 0 = dome lens, 0.85 = transparent interior, refracting edges): %.2f')
-    if ui.checkbox('Steep drops (R-steep: arrested / merged drops recede to the cap)', self.p.steep ~= false) then self.p.steep = self.p.steep == false end
     self.p.imgPupilMM = uiSlider('##rfx2ipp', self.p.imgPupilMM or 0.0, 0, 3, 'In-drop image defocus: camera pupil %.2f mm (R-img; 0 = sharp, defocus is a separate pass)')
     if ui.checkbox('Tone-compressed drop image (R-img5: lights do not flood small / blurred drops; off = linear HDR mips)', self.p.sceneCompress ~= false) then self.p.sceneCompress = self.p.sceneCompress == false end
     self.p.compressK = uiSlider('##rfx2cpk', self.p.compressK or 0.01, 0, 1, '  compression strength %.2f (0 = linear light spread, 1 = full)')
-    if ui.checkbox('Stable lens (R-img3: one image mip per drop, no ddx / per-pixel tap noise; off = old)', self.p.lensStable ~= false) then self.p.lensStable = self.p.lensStable == false end
     self.p.cubeK = uiSlider('##rfx2cbk', self.p.cubeK or 0.7, 0, 3, 'Off-frame lens exits: reflection cubemap brightness %.2f (R-steep2)')
     self.p.cubeMip = uiSlider('##rfx2cbm', self.p.cubeMip or 2.0, 0, 6, 'Off-frame lens exits: cubemap blur (mip) %.1f')
-    if ui.checkbox('Physical rim angle (S-fix: own angle, hysteresis front / rear, Bond flattening; off = old)', self.p.rimPhys ~= false) then self.p.rimPhys = self.p.rimPhys == false end
     self.p.bondFlatK = uiSlider('##rfx2bfk', self.p.bondFlatK or 0.5, 0, 4, 'Gravity top flattening k (r / 2.7 mm)^2: %.2f')
     if ui.checkbox('One water height field (B3h: head + tail + drops refract at one surface; off = B3g lens union)', self.p.surfH ~= false) then self.p.surfH = self.p.surfH == false end
     self.p.surfK = uiSlider('##rfx2sfk', self.p.surfK or 0.04, 0.005, 0.2, 'Height field smooth union width: %.3f mm')
@@ -1768,12 +1743,7 @@ function R2:ui()
     self.p.tailSearch = math.floor(uiSlider('##rfx2tsr', self.p.tailSearch or 5, 4, 8, 'search %.0f  Tail raster tile search radius (tiles of 4.6 mm; 4 = old window, cuts tails > 18 mm) (B4j)') + 0.5)
     self.p.tailMax = uiSlider('##rfx2tlm', self.p.tailMax or 20, 1, 30, 'Tail length max (x head radius; packed points reach 24 mm): %.1f')
     self.p.tailTau = uiSlider('##rfx2tlt', self.p.tailTau or 0.1, 0.02, 1, 'Tail length follows over: %.2f s')
-    self.p.pearlRate = uiSlider('##rfx2pr', self.p.pearlRate, 0, 2, 'Trail beading into small drops (per cell): %.2f /s')
     self.p.trailSlopeMax = uiSlider('##rfx2ts2', self.p.trailSlopeMax, 0.1, 1.5, 'Trail edge slope max (rivulet height / width): %.2f')
-    self.p.trailPinMM = uiSlider('##rfx2tp', self.p.trailPinMM, 0.0, 0.1, 'Trail runs along itself above: %.3f mm (below: pinned residue)')
-    self.p.trailFlowK = uiSlider('##rfx2tf', self.p.trailFlowK, 0.0, 5.0, 'Trail flow speed (x film law): %.2f')
-    self.p.runbackMax = uiSlider('##rfx2rm', self.p.runbackMax, 0.01, 0.5, 'Rivulet flow top speed (trail water): %.2f m/s')
-    self.p.trailEvapMMs = uiSlider('##rfx2te', self.p.trailEvapMMs, 0.0, 0.05, 'Trail water evaporation: %.4f mm/s')
     self.p.filmBeadMM = uiSlider('##rfx2fb', self.p.filmBeadMM, 0.01, 0.2, 'Film gathers into a bead from: %.3f mm')
     self.p.dewetRate = uiSlider('##rfx2dw', self.p.dewetRate, 0, 20, 'Dewetting rate (per cell): %.1f /s')
   end)
@@ -1798,7 +1768,6 @@ function R2:ui()
           e4.nBig, e4.nMove, e4.vMax, e4.nMove > 0 and e4.phiSum / e4.nMove or 0, e4.nS1, e4.sMax, e4.nTail, e4.lMax))
       end
     end
-    if ui.checkbox('Trail beads that can move become drops (B2)', self.p.beadDrops ~= false) then self.p.beadDrops = self.p.beadDrops == false end
     if ui.checkbox('Smooth (B-spline) coarse scene mips: veil / blur light (V3)', self.p.sceneBicubic ~= false) then self.p.sceneBicubic = self.p.sceneBicubic == false end
     if ui.checkbox('Power-of-two refraction source (exact mips: lights do not drop out of the veil, V4)', self.p.sourcePot ~= false) then self.p.sourcePot = self.p.sourcePot == false end
     local stt = self.stats or {}
@@ -1810,8 +1779,7 @@ function R2:ui()
       ui.text(string.format('E1 supply %.4f mm/s | holds a 0.02 mm layer from %.3f, a 0.10 mm film from %.3f mm/s (x%.2f)',
         e.q, e.qFed, e.qVis, e.q / math.max(e.qFed, 1e-9)))
     end
-    ui.text(string.format('B2 beads move from r = %s | film transport %s', (self.beadMoveR or 1e3) < 50 and string.format('%.2f mm', self.beadMoveR) or 'never (static)',
-      self.filmGateOpen == false and 'idle (no film)' or 'running'))
+    ui.text(string.format('Film transport %s', self.filmGateOpen == false and 'idle (no film)' or 'running'))
     ui.text(string.format('F4b gate: %s | film blocks %d / 256 | reads %d / sent %d%s', self.filmGateOpen == nil and 'unknown' or (self.filmGateOpen and 'open' or 'closed'),
       self.filmGateBlocks or -1, self.filmGateReads or 0, self.filmGateSent or 0, self.filmGateErr and (' | ' .. self.filmGateErr) or ''))
     if self.filmGateMap then
@@ -1827,6 +1795,14 @@ function R2:ui()
     self.p.housingM = uiSlider('##rfx2hm', self.p.housingM, 0.00, 0.6, 'Refraction source: remove housing closer than %.2f m')
     if ui.checkbox('Refraction source: remove the housing by its own coverage shot (H-mask; depth rule below stays as a floor)', self.p.housingMask ~= false) then self.p.housingMask = self.p.housingMask == false end
     ui.text('  ' .. tostring(self.housingMaskStatus or '-'))
+    -- D2 (docs/RAINFX_V2_TRAIL_REVIEW3.md section 88): does a GeometryShot of the car glass carry CSP's windscreen water?
+    if ui.checkbox('D2 probe: our own shot of the car glass (transparent pass, main shaders; grey = no glass)', self.p.glassProbe == true) then self.p.glassProbe = self.p.glassProbe ~= true end
+    if self.p.glassProbe and self.ctx.glassProbe then
+      local gs, gst = self.ctx.glassProbe()
+      self.p.glassProbeMode = math.floor(uiSlider('##rfx2gpm', self.p.glassProbeMode or 0, 0, 4, 'mode %.0f  D2: 0 car glass on grey | 1 whole car | 2 car glass on white | 3 carsRoot node | 4 sceneRoot node') + 0.5)
+      ui.textWrapped('  ' .. tostring(gst or '-'))
+      if gs then ui.image(gs, vec2(480, 270)) end
+    end
     if ui.checkbox('Hide water behind the helmet housing (depth test)', self.p.depthTest) then self.p.depthTest = not self.p.depthTest end
     if ui.checkbox('Shape state (off = rev47 seeded ellipse)', self.p.shpOn) then self.p.shpOn = not self.p.shpOn end
     self.p.shpDefShape = uiSlider('##rfx2ds', self.p.shpDefShape or 1.0, 0, 3, 'Birth contour from surface defects (x defect pinning): %.2f')
@@ -2003,7 +1979,7 @@ function R2:auditUpdate()
     local expAvg = a.visA > 0 and a.expA / a.visA or 0
     a.inflow = ((st.fluxMMs or 0) + (st.sprayMMs or 0)) * (st.stickFrac or 0) * a.expA
     a.capRun = (a.capF * ((lv.supFine or 0) + (st.hazeMMs or 0)) + a.capC * (lv.supCoarse or 0)) * expAvg * (p.exposure or 1)
-    a.evap = (self.lastFineEvapK or 0) * a.hf + (p.trailEvapMMs or 0) * a.trailA
+    a.evap = (self.lastFineEvapK or 0) * a.hf   -- B5b: trail water no longer evaporates in a pass
     if a.dTot then a.rest = a.inflow - a.dTot - a.capRun - a.evap end
     a.t = tNow
     a.e4 = e4

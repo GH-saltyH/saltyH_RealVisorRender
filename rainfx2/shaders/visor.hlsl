@@ -33,14 +33,6 @@ float4 r2VisorTap(Texture2D tx, float2 t) {
     int2 p = clamp(int2(t * float2((float)w, (float)h)), int2(0, 0), int2((int)w - 1, (int)h - 1));
     return tx.Load(int3(p, 0));
 }
-// rev48-P1 = common r2DsdDiam (impacting-diameter inverse CDF)
-float r2VDsdDiam(float u) {
-    float q[16] = { gR2DQ0, gR2DQ1, gR2DQ2, gR2DQ3, gR2DQ4, gR2DQ5, gR2DQ6, gR2DQ7,
-                    gR2DQ8, gR2DQ9, gR2DQ10, gR2DQ11, gR2DQ12, gR2DQ13, gR2DQ14, gR2DQ15 };
-    float x = (1.0 - pow(saturate(1.0 - u), 1.0 / 3.0)) * 15.0;
-    int i = min((int)x, 14);
-    return lerp(q[i], q[i + 1], saturate(x - (float)i));
-}
 // Cubic B-spline reconstruction of the film thickness (field B) with its gradient
 // (per texel). 16 Loads, no filtering artefacts at texel edges.
 float r2FilmBSpline(float2 t, out float2 grad) {
@@ -71,7 +63,6 @@ float r2FilmBSpline(float2 t, out float2 grad) {
     }
     return h;
 }
-float r2Lum(float3 c) { return dot(c, float3(0.2126, 0.7152, 0.0722)); }
 // Housing-free scene: premultiplied (rgb*w, w) mips, composited fine over coarse
 // (push-pull hole fill). mip is in source (half-resolution) levels.
 // V3 (2026-11-15): coarse mips (>= 2.5: the half-resolution frame at <= 1/6) are read with a cubic B-spline (4 bilinear taps per
@@ -130,22 +121,6 @@ float3 r2SceneS(float2 uv, float mip, bool smooth) {
 }
 float3 r2Scene(float2 uv, float mip) { return r2SceneS(uv, mip, false); }
 
-// Value noise (sheet edge angle / impact rag).
-// rev33: integer hash. frac(sin(x) * 43758) with x ~ 1e5 (visor mm / 0.6 R) loses precision on GPUs and
-// gives a pixel-scale hatch.
-float r2Hash2(float2 p) {
-    uint2 q = uint2(int2(p) + 65536);
-    uint h = q.x * 747796405u + q.y * 2891336453u;
-    h = ((h >> ((h >> 28u) + 4u)) ^ h) * 277803737u;
-    h = (h >> 22u) ^ h;
-    return float(h & 0x00ffffffu) / 16777216.0;
-}
-float r2Noise(float2 p) {
-    float2 i = floor(p), f = p - i;
-    f = f * f * (3.0 - 2.0 * f);
-    return lerp(lerp(r2Hash2(i), r2Hash2(i + float2(1, 0)), f.x),
-                lerp(r2Hash2(i + float2(0, 1)), r2Hash2(i + float2(1, 1)), f.x), f.y);
-}
 // One WF kernel into the union: G = G(1-h) + grad(h) P, P = P(1-h). q in mm (already
 // shape-transformed), Rk in mm. The shape transforms are I - u u^T s (symmetric), applied in
 // order 1, 2, 3, so the gradient w.r.t. the true position is A1 A2 A3 grad'(q').
@@ -358,10 +333,7 @@ void r2AddDrop(float2 q, R2Cand c, R2Air air,
     // its front (contact-angle hysteresis theta_a - theta_r = gR2Hysteresis, split around theta_drop); a wet film lowers it.
     // Gravity flattens only the TOP (Bond number), the rim keeps its angle (Young); the transient splat lamella keeps its flat sheet.
     float th = gR2ContactDeg / (c.f * sqrt(c.f));
-    if (gR2RimPhys < 0.5) {                                     // pre-S-fix rule (A/B): rear-only hysteresis, f^1.5 on all
-        th = gR2ContactDeg - gR2Hysteresis * (a < 0.0 ? saturate(c.k / max(gR2MotionStretch, 1e-3)) : 0.0);
-        th /= c.f * sqrt(c.f);
-    } else {
+    {   // (B5b 2026-11-30: the pre-S-fix A/B rule -- rimPhys off -- removed)
         float kmH = saturate(c.k / max(gR2MotionStretch, 1e-3));
         // S-fix2 (section 40; game review: a sliding drop drew two different halves): the angle varies smoothly around the contact
         // line, theta_a at the front .. theta_r at the rear ~ cos of the direction to the motion (no switch at the midline)
@@ -370,9 +342,7 @@ void r2AddDrop(float2 q, R2Cand c, R2Air air,
     }
     // (cleanup 2026-11-25: wetFlatten removed -- wetting lowers theta via the coat state, S-fix2)
     float sth = sin(radians(clamp(th, 4.0, 89.0)));
-    float beta = gR2RimPhys > 0.5
-               ? max(saturate(gR2BondFlatK * c.r * c.r / 7.29), 0.85 * saturate(c.fx))     // Bond (r / 2.7 mm)^2 | lamella
-               : 0.85 * saturate(c.f - 1.0);
+    float beta = max(saturate(gR2BondFlatK * c.r * c.r / 7.29), 0.85 * saturate(c.fx));      // Bond (r / 2.7 mm)^2 | lamella
     // rev48-S2d apex offset: downhill (gravity) for large drops, a per-drop direction for small ones
     // R5b: the small drop's thick side = its strongest contour lobe (defect phase), not a seed direction
     float phL = r2UnpackHarmPh(c.sh.z);
@@ -425,23 +395,15 @@ float r2SupportMM(R2Cand c, R2Air air, float reachMM) {
     return r2SupportCore(c, gR2LookLab > 0.5 ? 0.0 : gR2WobbleAmp * smoothstep(0.1, 0.8, gR2WobbleC * c.r * air.u2), reachMM);
 }
 
-// rev47j RIVULET KERNEL (rev47i review + reference frames: a sliding large drop leaves a thin, sharp,
-// long-lived line, about a quarter of the drop width). The field R holds the centre-line depth h0, the
-// trail texture TG the line itself (point, direction, half-width hw). Among the 3 x 3 field texels around
-// the pixel the line closest to the pixel is drawn as a cylindrical lens of half-width hw whose edge angle
-// follows the water: tan(theta) = 2 h0 / hw (parabolic section) -- the same lens and union as the drops,
-// so the head and its tail join (teardrop with a tail) and a thinning trail flattens out of sight.
-// TR1 / TR2b / TR3 (docs/RAINFX_V2_TRAIL_REVIEW2.md, FILM-UNIFY B): a FRESH line (tagged this frame, r2TgFresh) is the head's
-// tail -> the rivulet lens above; an older line has broken into a Rayleigh-Plateau ROW OF BEADS (its edge angle <= 24 deg is
-// below theta_r(wet), so it dewets within ~1 ms): bead spacing 9 hw, cap radius from spacing x section (r2BeadRow, ~0.3 x the
-// head that laid it, so the rows carry the size spread of the heads), jitter +-30 % spacing, 0.75-1.2 size, +-0.3 hw across.
-// Positions are fixed in visor mm along the line (phase = p . tau / spacing, key = the line's offset across itself), so
-// every texel holding the same line draws the same beads. Water = field R (evaporates, collected by drops, S1 / sheet).
-struct R2Trail { float2 q; float2 tau; float hw; float sth; bool fresh; float h0; float al; float off; float key; float gA; };
+// DROP TAIL LENS (B3, docs/RAINFX_V2_TRAIL_REVIEW3.md sections 20-29): the tail line stored in the tail raster TT (tailtex.hlsl) is
+// drawn as a cylindrical lens of half-width hw whose edge angle follows its section (circular arc, tan(theta / 2) = h / w) -- the
+// same lens and height field as the drops, so the head and its tail join. (B5b 2026-11-30: the rev47j trail TG lines, the fresh /
+// old line tags and the bead rows of broken lines -- r2TgFresh / r2BeadRow -- were retired with the trail pass, B5a.)
+struct R2Trail { float2 q; float2 tau; float hw; float sth; float h0; float key; float gA; };
 // B3: the tail line of the 2 x 2 TT texels around the pixel with the highest surface here (tailtex.hlsl, packed geometry);
 // drawn as a connected cylindrical lens (the rivulet path of r2AddTrail) of half-width w, edge slope 2 h / w.
 bool r2TailBest(float2 pc, out R2Trail tr) {
-    tr.q = float2(0, 0); tr.tau = float2(1, 0); tr.hw = 0; tr.sth = 0; tr.fresh = true; tr.h0 = 0; tr.al = 0; tr.off = 0; tr.key = 0; tr.gA = 0;
+    tr.q = float2(0, 0); tr.tau = float2(1, 0); tr.hw = 0; tr.sth = 0; tr.h0 = 0; tr.key = 0; tr.gA = 0;
     float2 ttSize = floor(gR2FieldSize * 0.5);                      // B3a: TT raster rows are half the field size
     int2 tn = int2((uint2(gR2Cells) + 3u) >> 2);                    // B3g: TP rows below (one texel per big-drop tile)
     float2 ft = pc / gR2Cells * ttSize - 0.5;
@@ -461,7 +423,7 @@ bool r2TailBest(float2 pc, out R2Trail tr) {
         float a0 = aq / 4095.0 * 64.0 - 8.0;                             // arc of Q behind the drawn rear edge (mm)
         uint tnx = (uint)max(tn.x, 1);
         int2 tt = int2((int)((uint)tIdx % tnx), (int)((uint)tIdx / tnx));
-        float4 tp = txR2Trail.Load(int3(tt.x, (int)ttSize.y + tt.y, 0));
+        float4 tp = txR2Trail.Load(int3(tt.x + (g.w > 1.5 ? tn.x : 0), (int)ttSize.y + tt.y, 0));   // M1: w = 2 -> orphan TP slot
         if (tp.w < 0.5) continue;
         float4 PP, PH; float vph, vF;
         r2TailTPUnpack(tp, PP, PH, vph, vF);
@@ -551,8 +513,8 @@ float3 r2EnvDir(float3 d) {
 }
 float3 r2DropLens(float U, float2 G, float Rmm, float sth, float2 pxU, float2 pxV, float pixMM, float2 spT,
                   float2 offF, float minMip, float bandPx, float cocPx, float cocMipK,
-                  float aspect, R2View w, float4 HM, out float cov, bool noGrad = false) {   // B3h: HM = (on, H mm, grad H)
-                  // U-micro: noGrad (literal true at the micro call site, divergent branch) -> no ddx, the per-drop footprint
+                  float aspect, R2View w, float4 HM, out float cov) {   // B3h: HM = (on, H mm, grad H)
+                  // (B5b 2026-11-30: noGrad removed -- every call uses the per-drop footprint, no ddx)
     float2 gs = G.x * pxU + G.y * pxV;                         // per px
     float gl = length(gs);
     float sd = (U - gR2Threshold) / max(gl, 1e-6);             // signed distance, px
@@ -617,16 +579,11 @@ float3 r2DropLens(float U, float2 G, float Rmm, float sth, float2 pxU, float2 px
         float2 cmp = uvA / sqrt(sqrt(1.0 + xa * xa * xa * xa));
         float squeeze = saturate(1.0 - length(cmp) / max(length(uvA), 1e-6));
         float2 uvW = cmp + 0.5;
-        float mipFW = 0.0;
-        if (!noGrad) {
-            float2 fxW = ddx_fine(uvW) / gR2InvRT, fyW = ddy_fine(uvW) / gR2InvRT;
-            mipFW = 0.5 * log2(max(max(dot(fxW, fxW), dot(fyW, fyW)), 1.0));
-        }
         // R-img3 STABLE LENS (section 50): the per-pixel ddx footprint of a strongly non-linear lens map flips the mip per 2 x 2 quad
         // (and with DLSS jitter / the D-A per-pixel tap rotation it changes every frame) -> a crosshatch 'metal' noise on the image.
         // One footprint per DROP instead: the in-drop image (+-tan 40 deg ~ 1.68 FovK screen heights) over the drop diameter in px.
-        if (gR2LensStable > 0.5 || noGrad)
-            mipFW = log2(max(0.333 * max(sth, 0.05) * gR2FovK / max(gR2InvRT.y, 1e-6) * pixMM / max(Rmm, 1e-3), 1.0));
+        // (B5b 2026-11-30: the per-pixel ddx path -- lensStable off -- removed)
+        float mipFW = log2(max(0.333 * max(sth, 0.05) * gR2FovK / max(gR2InvRT.y, 1e-6) * pixMM / max(Rmm, 1e-3), 1.0));
             // R-img5 (section 52): the PARAXIAL footprint d tan(dev) / d(drop px) = (n - 1) sin(theta) / R at the drop centre (where the
             // image is seen); R-img3 used the whole image span / diameter (~3x, 1.6 mips) -> small drops became one tone
         // R-img (docs/RAINFX_V2_TRAIL_REVIEW3.md section 48): the drop is a strong lens (f = Rs / (n - 1) ~ 1.5-6 mm); its image of the
@@ -635,18 +592,16 @@ float3 r2DropLens(float U, float2 G, float Rmm, float sth, float2 pxU, float2 px
         float betaI = min(gR2ImgPupilMM, 2.0 * Rmm) * 0.333 * max(sth, 0.05) / max(Rmm, 0.05);
         float mipI = log2(max(betaI * gR2FovK * 0.5 / max(gR2InvRT.y, 1e-6), 1.0));     // half-res scene px
         float mipW = clamp(max(gR2WFSceneMip + max(mipFW - 1.0, 0.0), mipI)
-                     + cocMipK * 0.5 * log2(1.0 + (gR2LensStable > 0.5 ? cocPx * cocPx                      // R-img5: CoC on the drop
-                                                   : 0.35 * cocPx * 0.9 / max(Rpx * gR2InvRT.y, 1e-6))), minMip, 7.0);   // x per-px footprint (no
-                                                   // second minification factor: aperture 0.05 mm erased the in-drop image)
+                     + cocMipK * 0.5 * log2(1.0 + cocPx * cocPx), minMip, 7.0);   // R-img5: CoC on the drop (no second minification
+                                                   // factor: aperture 0.05 mm erased the in-drop image)
         // R-img2 (section 49): the defocused in-drop image reads coarse mips (5-7); bilinear on a few texels drew piecewise-linear
         // stripes / colour blotches ('murky, striped, cross tears'). B-spline (C2) reads above mip 2.5 give the smooth blur kernel.
         // cleanup 2026-11-25 (user slider decisions, docs/RAINFX_V2_DROP_LOOK_STATE.md): bilinear image (imgSmooth withdrawn), the
         // reflection / TIR share + opposite-side exit + helmet interior removed (CSP-like rim: the grazing exit reads the world),
-        // off-frame exits read the cubemap (R-steep2), pre-S-fix 'TIR = same image dimmed' kept only for rimPhys off
+        // off-frame exits read the cubemap (R-steep2); B5b 2026-11-30: the rimPhys / steep off paths removed
         float3 cW = r2Scene(saturate(uvW), mipW);
-        float offW = gR2Steep > 0.5 ? r2OffFrame(uvA, lo) : 0.0;
+        float offW = r2OffFrame(uvA, lo);
         if (offW > 1e-3) cW = lerp(cW, r2EnvDir(Vo), offW);      // R-steep2: off-frame exit -> world cubemap
-        if (gR2RimPhys < 0.5) cW *= lerp(1.0, 0.35, tir);
         // Fresnel sky highlight on the part of the cap facing world-up (reflection, not a second image)
         float up = saturate(dot(-dUp, float3(0, 1, 0)));
         float glw = gR2Glint * up * up * up * up * smoothstep(0.8, 2.0, capS) * (1.0 - tir);
@@ -660,18 +615,6 @@ float3 r2DropLens(float U, float2 G, float Rmm, float sth, float2 pxU, float2 px
         cRes = cW;
     }
     return cRes;
-}
-
-// rev48-P4 SHEET SURFACE (docs/RAINFX_V2_WATER_SHEET_PLAN.md sections 2.3, 2.4, 9). Visual surface state of the real sheet
-// (its water is in field B): wind waves and the impact crater / capillary ring / agitation. Hash = common.hlsl r2Rand.
-uint r2VPcg(uint v) {
-    uint s = v * 747796405u + 2891336453u;
-    uint w = ((s >> ((s >> 28u) + 4u)) ^ s) * 277803737u;
-    return (w >> 22u) ^ w;
-}
-float r2VRand(uint3 k) {
-    uint h = r2VPcg(k.x ^ r2VPcg(k.y ^ r2VPcg(k.z)));
-    return float(h & 0x00ffffffu) / 16777216.0;
 }
 
 // B1 debug view (docs/RAINFX_V2_TRAIL_REVIEW3.md section 11.7): distance from the pixel to the nearest drop tail centre line
@@ -1113,7 +1056,7 @@ float4 main(PS_IN pin) {
                     float covM;
                     float aM = max(aEff, 0.02);
                     cMicro = r2DropLens(1.0, float2(0, 0), aM, sin(radians(clamp(gR2ContactDeg, 5.0, 89.0))), pxU, pxV, pixMM, sp,
-                                        float2(0, 0), 0.0, max(1.5, cocPx), cocPx, 1.0, aspect, vw, float4(1.0, 1.0, slope), covM, true);
+                                        float2(0, 0), 0.0, max(1.5, cocPx), cocPx, 1.0, aspect, vw, float4(1.0, 1.0, slope), covM);
                 } else {
                 float3 sW = slope.x * vw.Tu + slope.y * vw.Tv;
                 sW -= vw.n * dot(sW, vw.n);
@@ -1197,7 +1140,7 @@ float4 main(PS_IN pin) {
         float2 ttS = floor(gR2FieldSize * 0.5);
         int2 fT = clamp(int2(floor(pc / gR2Cells * ttS)), int2(0, 0), int2(ttS) - 1);
         float4 gT = txR2Trail.Load(int3(fT, 0));
-        float tI = gT.w > 0.5 ? gT.y - 4096.0 * floor(gT.y / 4096.0) : -1.0;
+        float tI = gT.w > 0.5 ? gT.y - 4096.0 * floor(gT.y / 4096.0) + (gT.w > 1.5 ? 4096.0 : 0.0) : -1.0;   // M1: orphans own colours
         col = tI < 0.0 ? float3(0.02, 0.02, 0.02) : frac(float3(0.13, 0.57, 0.91) * (tI + 1.0) * 7.31) * 0.8 + 0.2;
         a = 0.75;
     } else if (gR2Debug > 10.5) {

@@ -1223,7 +1223,6 @@ local cfg = scriptSettings:mapConfig({
         RAIN_VISOR_OPTICS_WIDTH = 512,
         RAIN_VISOR_OPTICS_NATIVE_SOURCE = true,
         RAIN_VISOR_OPTICS_SOURCE_AUTO_FIT = true,
-        RAIN_VISOR_OPTICS_PATTERN_TEXTURE = true,
         RAIN_VISOR_OPTICS_DEBUG_OVERLAY = false,
         RAIN_VISOR_OPTICS_DEBUG_GAIN = 1,
         RAIN_VISOR_OPTICS_EFFECT_GAIN = 4,
@@ -1248,20 +1247,10 @@ local cfg = scriptSettings:mapConfig({
         RAIN_VISOR_OPTICS_DOUBLE_GAIN = 1,
         RAIN_VISOR_OPTICS_THICKNESS = 0.003,
         RAIN_VISOR_OPTICS_PUPIL = 0.004,
-        RAIN_VISOR_OPTICS_DEFOCUS_MIP = 1,
-        RAIN_VISOR_OPTICS_DUST_DENSITY = 0.6,
-        RAIN_VISOR_OPTICS_DUST_GAIN = 0.015,
-        RAIN_VISOR_OPTICS_SMUDGE_GAIN = 0.008,
-        RAIN_VISOR_OPTICS_SUN_DUST_GAIN = 0.001,
-        RAIN_VISOR_OPTICS_ANISOTROPY = 0.9,
         RAIN_VISOR_OPTICS_GHOST_GAIN = 1,
         RAIN_VISOR_OPTICS_GHOST_SHIFT = 18,
         RAIN_VISOR_OPTICS_GHOST_MIP = 2,
         RAIN_VISOR_OPTICS_GHOST_THRESHOLD = 1,
-        RAIN_VISOR_OPTICS_SCRATCH_DENSITY = 0.5,
-        RAIN_VISOR_OPTICS_SCRATCH_GAIN = 0.012,
-        RAIN_VISOR_OPTICS_SCRATCH_STEP = 2,
-        RAIN_VISOR_OPTICS_SEED = 17,
         RAIN_VISOR_OPTICS_SHADOW_PROBE_GAIN = 1,
 
 
@@ -1272,6 +1261,15 @@ local cfg = scriptSettings:mapConfig({
 
 
         RAIN_VISOR_LAYER_EXT_RELIEF = 1.0,
+        -- O1 DEPTH CLAIM (docs/RAINFX_V2_TRAIL_REVIEW3.md section 89): glass layers that own their pixel write depth after 'post'
+        -- (alpha >= _A) so the CSP car glass drawn after every hookable stage cannot blend its water over them (RainFX2 does
+        -- the same for its drops). Per mesh: the EXT band and the INT optics on; the faint full-area coat off (a full-area
+        -- claim would remove the windscreen behind the whole visor).
+        RAIN_VISOR_LAYER_DEPTH_CLAIM = true,
+        RAIN_VISOR_LAYER_DEPTH_CLAIM_A = 0.1,   -- user 2026-11-30: 0.05-0.5 look alike (band edge slightly wider); low = the whole drawn optics
+        RAIN_VISOR_LAYER_DEPTH_CLAIM_GLASS_EXT_FX = true,
+        RAIN_VISOR_LAYER_DEPTH_CLAIM_GLASS_INT_FX = true,
+        RAIN_VISOR_LAYER_DEPTH_CLAIM_GLASS_COAT_FX = false,
 
 
 
@@ -1287,34 +1285,51 @@ local cfg = scriptSettings:mapConfig({
 
 
 
-        -- E2/E3 Inner glass optics
-        RAIN_VISOR_LAYER_OPTICS_MASK_PREVIEW = false,
-        RAIN_VISOR_LAYER_OPTICS_BRIGHTNESS = 0.73,          -- Masked optics brightness (effect gain)   0.73
-        RAIN_VISOR_LAYER_OPTICS_CONVEX_TINT = 0.12,         -- 0 clear, 1 black; authored convex area only
+        -- INT rim optics R2h (TRAIL_REVIEW3 sections 90a-101; the legacy E2/E3 relief optics were removed in section 101)
+        RAIN_VISOR_LAYER_RIM_PREVIEW = false,   -- R1 (TRAIL_REVIEW3 section 91): rim field preview (crease red .. inner blue, top rim green)
+        -- step at the band's inner liner, then cliff + gentle lens: delta(u) = DEV exp(-u / CLIFF_W) + END u^POWER
+        RAIN_VISOR_LAYER_RIM_DEV_DEG = 1.5,   -- R2h: cliff deviation right behind the liner (deg)
+        RAIN_VISOR_LAYER_RIM_END_DEG = 7.7,    -- R2h: gentle lens deviation at the outer edge (grows outward: stretch)
+        RAIN_VISOR_LAYER_RIM_POWER = 2.83,      -- R2h: gentle lens growth power
+        RAIN_VISOR_LAYER_RIM_CLIFF_W = 0.143,   -- R2h: cliff width (share of the band behind the liner, e-folding)
+        RAIN_VISOR_LAYER_RIM_CLIFF_BLUR = 1.93, -- R2h: blur in the cliff (mip; thick material)
+        RAIN_VISOR_LAYER_RIM_SMEAR_K = 1.03,    -- R2h: smear = the deviation a pixel spans x this
+        RAIN_VISOR_LAYER_RIM_STEP_TEX = 0.86,   -- R2e: step width in rim-field texels from the smooth inner edge
+        RAIN_VISOR_LAYER_RIM_STEP_K = 0.72,     -- R2e: step strength (0 = only the lens)
+        RAIN_VISOR_LAYER_RIM_STEP_N = 1,       -- R2f: risers (connected lines parallel to the smooth edge)
+        RAIN_VISOR_LAYER_RIM_RISER = 0.61,     -- R2f: riser share of each step cell
+        RAIN_VISOR_LAYER_RIM_INC_K = 1.0,      -- R2e: incidence exponent (1 = physical 1 / cos; lower = sides bend like the top)
+        RAIN_VISOR_LAYER_RIM_RADIAL_K = 0.0,   -- R2g: deviation direction: 0 = edge normal .. 1 = radial from the visor centre (bends lines)
+        RAIN_VISOR_LAYER_RIM_CENTRE_U = 0.4982, RAIN_VISOR_LAYER_RIM_CENTRE_V = 0.5788,   -- R2g: window centroid in the INT UV (bake print)
+        RAIN_VISOR_LAYER_RIM_STEP_DEG = 10.7,  -- riser deviation (deg): the scene it fans into one line
+        RAIN_VISOR_LAYER_RIM_REFLECT = 1.0,    -- riser Fresnel reflection gain
+        RAIN_VISOR_LAYER_RIM_SPEC = 4.8,       -- riser sun glint
+        RAIN_VISOR_LAYER_RIM_BLUR = 1.27,       -- lens blur right after the step (mip)
+        RAIN_VISOR_LAYER_RIM_SIGN = 1.0,       -- R2b: +1 = the rim shows the scene beyond it (top rim: the sky / halo above)
+        RAIN_VISOR_LAYER_RIM_BAND_OVERLAY = false,   -- R2c: re-project the EXT band texture into the rim samples (the capture already holds it)
+        RAIN_VISOR_LAYER_OPTICS_BRIGHTNESS = 1.00,          -- rim optics brightness (effect gain; section 101)
+        RAIN_VISOR_LAYER_OPTICS_CONVEX_TINT = 0.41,         -- 0 clear, 1 black; authored convex area only (section 101)
+        -- S1 COAT SCRATCH / DUST (TRAIL_REVIEW3 sections 103-106): texture/GLASS/FX/coat_scratch.dds on GLASS_COAT_FX
+        RAIN_VISOR_LAYER_SCRATCH = true,
+        RAIN_VISOR_LAYER_SCRATCH_PREVIEW = 0,       -- 0 off / 1 S0 texture (sharp) + coat UV grid / 2 lod heatmap
+        RAIN_VISOR_LAYER_SCRATCH_W_RAINFX = true,   -- wear W from RainFX2 (coat wear, tear-off reset); off = SCRATCH_W
+        RAIN_VISOR_LAYER_SCRATCH_W = 0.5,
+        RAIN_VISOR_LAYER_SCRATCH_GAIN = 0.775,       -- S3 (section 110): sun gain
+        RAIN_VISOR_LAYER_SCRATCH_FLOOR = 0.011,      -- S3b (section 111): runtime strength floor (baked floor 0.03 already removed the faintest grain)
+        RAIN_VISOR_LAYER_SCRATCH_BETA_MIN = 15.0,   -- S3: groove wall tilt range (deg; per unit + wobble along the groove)
+        RAIN_VISOR_LAYER_SCRATCH_BETA_MAX = 55.0,
+        RAIN_VISOR_LAYER_SCRATCH_DIFF = 0.15,       -- S3: rough groove scatter (white when the wall is lit; CSP N.L x txDiffuse)
+        RAIN_VISOR_LAYER_SCRATCH_TRANS = 1.0,       -- S3: refracted lobe through a wall toward the eye
+        RAIN_VISOR_LAYER_SCRATCH_TRANS_EXP = 60.0,  -- S3: lobe sharpness (Blinn-like exponent; widened when blurred)
+        RAIN_VISOR_LAYER_SCRATCH_FRES_K = 3.0,      -- S3: coverage boost at grazing view (CSP alpha = lerp(a, 1, F))
+        RAIN_VISOR_LAYER_SCRATCH_ISO = 0.30,        -- dust halo share (screen sources)
+        RAIN_VISOR_LAYER_SCRATCH_VEIL = 0.019,       -- diffuse sky veil
+        RAIN_VISOR_LAYER_SCRATCH_PUPIL_MM = 0.2,    -- defocus = pupil / eye-to-visor distance (angle); S3: 0.5 (the authored detail shows)
+        RAIN_VISOR_LAYER_SCRATCH_VISOR_MM = 83.0,   -- real eye-to-visor distance (full face ~40-60 mm)
+        RAIN_VISOR_LAYER_SCRATCH_IMG_GAIN = 1.0,    -- screen sources (floodlights / headlights / sun disc) through the walls (0 = off)
+        RAIN_VISOR_LAYER_SCRATCH_THR = 4.0,         -- screen sources: only radiance above THR x the scene mean counts
+        RAIN_VISOR_LAYER_SCRATCH_HALO_LOD = 5.0,    -- dust halo blur (scene copy mip)
 
-        RAIN_VISOR_LAYER_OPTICS_NORMAL = 1.211,             -- E2 relief normal strength  0.952
-        RAIN_VISOR_LAYER_OPTICS_REFRACTION_PX = 48.00,      -- E3 refraction (pixels)
-        RAIN_VISOR_LAYER_OPTICS_LENS_GAIN = 1.46,           -- E3 lens slope gain 0.85
-        RAIN_VISOR_LAYER_OPTICS_BLUR_PX = 1.52,             -- directional hairline split, not area blur 1.52
-        RAIN_VISOR_LAYER_OPTICS_RIM_SHARPNESS = 8.00,       -- Rim peak sharpness (higher = narrower) 3.96
-        RAIN_VISOR_LAYER_OPTICS_RIM_PEAK = 0.535,           -- Rim normal peak threshold 0.889
-        --E2 normal-map relief lighting
-        RAIN_VISOR_LAYER_OPTICS_RELIEF_SPEC = 1.51,         -- Relief highlight 1.69
-        RAIN_VISOR_LAYER_OPTICS_RELIEF_GLOSS = 0.27,        -- Relief gloss     0.18
-        RAIN_VISOR_LAYER_OPTICS_RELIEF_SHADE = 0.12,        -- Relief shading   0.75
-        RAIN_VISOR_LAYER_OPTICS_TRANSMISSION_LOSS = 0.27,   -- Rim transmission loss 0.53
-        RAIN_VISOR_LAYER_OPTICS_REFLECTION = 1.00,          -- Rim environment reflection 0.87
-        RAIN_VISOR_LAYER_OPTICS_REFLECTION_PX = 160.0,      -- Rim reflection reach (pixels) 98.0
-        --E2 Optics inside the outline band
-        RAIN_VISOR_LAYER_OPTICS_INTERIOR = true,
-        RAIN_VISOR_LAYER_OPTICS_INTERIOR_PX = 48.00,        -- Interior refraction (pixels) 25.85
-        RAIN_VISOR_LAYER_OPTICS_INTERIOR_NORMAL = 1.78,     -- Interior normal influence    1.78
-        RAIN_VISOR_LAYER_OPTICS_INTERIOR_BEND_PX = 16.0,    -- Interior dome thickness (pixels) 16.0
-        RAIN_VISOR_LAYER_OPTICS_INTERIOR_SPLIT_PX = 1.34,   -- Interior hairline split (pixels) 1.34
-        RAIN_VISOR_LAYER_OPTICS_INTERIOR_BLUR_PX = 5.49,    -- Interior blur radius (pixels)    3.87
-        RAIN_VISOR_LAYER_OPTICS_INTERIOR_BLUR_AMOUNT = 0.55,-- Interior blur amount             1.00
-        RAIN_VISOR_LAYER_OPTICS_INTERIOR_SOFT_PX = 6.920,   -- Interior soft defocus radius     4.267
-        RAIN_VISOR_LAYER_OPTICS_INTERIOR_SOFT_AMOUNT = 0.63, -- Interior soft defocus amount     0.5
 
         RAIN_VISOR_LAYER_BAND_OPACITY = 1.00, -- top band blocks the scene (s55: was 0.92)
         RAIN_VISOR_LAYER_BAND_EXTERNAL_LIGHT = false,
@@ -12648,7 +12663,8 @@ rainDynamicSceneCopyState.visorLayerDefs = function()
         },
         -- back to front (outermost first, as seen from the eye)
         glass = {
-            { mesh = 'GLASS_COAT_FX', two = true, kind = 2 },
+            { mesh = 'GLASS_COAT_FX', two = true, kind = 2,
+              scratch = T .. 'GLASS/FX/coat_scratch.dds' },   -- S1 (section 106): docs/tools/build_visor_scratch_dds.py
             { rain = true },
             -- GLASS-ORDER-1: EXT band before INT -- the eye looks through INT (innermost) at EXT, so the INT optics /
             -- E2/E3 refract the band (their capture is taken after it). rev s55-s57 drew EXT last ('the band owns the
@@ -12661,7 +12677,8 @@ rainDynamicSceneCopyState.visorLayerDefs = function()
               bandUV = T .. 'GLASS/GLASS_INT_EXT_UV_FIELD.dds',
               nrm = T .. 'GLASS/FX/int_txNormal.dds',
               outline = T .. 'GLASS/FX/int_outline.png',
-              lens = T .. 'GLASS/FX/int_lens.dds' },
+              lens = T .. 'GLASS/FX/int_lens.dds',
+              rim = T .. 'GLASS/FX/int_rim.dds' },   -- R1 (section 91): docs/tools/build_visor_rim_field.py
         },
     }
     if cfg.RUNTIME.RAIN_VISOR_LAYER_EXT_LAST then   -- comparison: rev s55-s57 order (EXT over INT, band not refracted)
@@ -12684,6 +12701,16 @@ rainDynamicSceneCopyState.visorLayerItemFor = function(meshName)
     if meshName == 'GLASS_RAINFX' then return { rainNote = true } end
     return nil
 end
+-- S1 (section 106): scratch wear W = the RainFX2 coat wear (B1d: grows with rain time at coatWearRate, tear-off resets) --
+-- read from the loaded core only (never loads it here); manual W when RainFX2 is off or the link is unticked
+rainDynamicSceneCopyState.scratchWear = function()
+    local r = cfg.RUNTIME
+    if r.RAIN_VISOR_LAYER_SCRATCH_W_RAINFX ~= false then
+        local core = rainDynamicSceneCopyState.rainfx2
+        if core then return math.min(math.max(core.coatWear or (core.p and core.p.coatWear) or 0, 0), 1) end
+    end
+    return r.RAIN_VISOR_LAYER_SCRATCH_W or 0.5
+end
 rainDynamicSceneCopyState.visorLayerParamUI = function(editor, item)
     local r = cfg.RUNTIME
     local function sl(label, key, a, b, fmt)
@@ -12698,6 +12725,13 @@ rainDynamicSceneCopyState.visorLayerParamUI = function(editor, item)
     if item.retired then
         ui.textWrapped('Retired housing overlay: hidden and excluded from rendering and reflection capture.')
         return
+    end
+    if item.mesh and not item.rain then   -- O1 (section 89)
+        ck('Claim depth over the car glass (O1: windscreen water cannot cover this layer where it owns its pixel)', 'RAIN_VISOR_LAYER_DEPTH_CLAIM_'..item.mesh)
+        sl('  claim where layer alpha >= (all glass layers)', 'RAIN_VISOR_LAYER_DEPTH_CLAIM_A', 0.05, 1.0, '%.2f')
+        ck('  O1 depth claim on (all glass layers)', 'RAIN_VISOR_LAYER_DEPTH_CLAIM')
+        local vl=rainDynamicSceneCopyState.visorLayer
+        ui.text(string.format('  claimed layers this frame: %d%s',vl.claimDrawn or 0,vl.claimErr and (' | '..vl.claimErr) or ''))
     end
     ui.text('Custom shader (rainVisorLayer.hlsl), scene stack. '
         .. 'Values are runtime config (RAIN_VISOR_LAYER_*).')
@@ -12731,6 +12765,36 @@ rainDynamicSceneCopyState.visorLayerParamUI = function(editor, item)
     elseif item.kind == 2 then
         sl('Glass film alpha (shared by coating / inner glass)', 'RAIN_VISOR_LAYER_GLASS_ALPHA', 0.0, 0.5, '%.3f')
         ui.separator()
+        -- S1 scratch / dust (section 106)
+        ck('Scratch / dust (S1)', 'RAIN_VISOR_LAYER_SCRATCH')
+        if r.RAIN_VISOR_LAYER_SCRATCH ~= false then
+            if type(r.RAIN_VISOR_LAYER_SCRATCH_PREVIEW) ~= 'number' then
+                r.RAIN_VISOR_LAYER_SCRATCH_PREVIEW = r.RAIN_VISOR_LAYER_SCRATCH_PREVIEW == true and 1 or 0
+            end
+            sl('  preview: 0 off / 1 S0 texture (sharp) + UV grid / 2 lod (R used, G defocus, B screen; /12)', 'RAIN_VISOR_LAYER_SCRATCH_PREVIEW', 0, 2, '%.0f')
+            ck('  wear W from RainFX2 coat wear (tear-off resets)', 'RAIN_VISOR_LAYER_SCRATCH_W_RAINFX')
+            if r.RAIN_VISOR_LAYER_SCRATCH_W_RAINFX == false then
+                sl('  wear W (manual)', 'RAIN_VISOR_LAYER_SCRATCH_W', 0.0, 1.0, '%.2f')
+            end
+            ui.text(string.format('  W now: %.2f', rainDynamicSceneCopyState.scratchWear()))
+            sl('  grain floor (cut faint noise; strength below is removed)', 'RAIN_VISOR_LAYER_SCRATCH_FLOOR', 0.0, 0.5, '%.3f')
+            sl('  sun gain', 'RAIN_VISOR_LAYER_SCRATCH_GAIN', 0.0, 1.0, '%.3f')
+            sl('  groove wall tilt min (deg)', 'RAIN_VISOR_LAYER_SCRATCH_BETA_MIN', 0.0, 80.0, '%.0f')
+            sl('  groove wall tilt max (deg)', 'RAIN_VISOR_LAYER_SCRATCH_BETA_MAX', 0.0, 80.0, '%.0f')
+            sl('  groove scatter (white when lit)', 'RAIN_VISOR_LAYER_SCRATCH_DIFF', 0.0, 2.0, '%.2f')
+            sl('  refracted lobe through the walls', 'RAIN_VISOR_LAYER_SCRATCH_TRANS', 0.0, 4.0, '%.2f')
+            sl('  lobe sharpness', 'RAIN_VISOR_LAYER_SCRATCH_TRANS_EXP', 2.0, 400.0, '%.0f')
+            sl('  grazing-view coverage boost (Fresnel)', 'RAIN_VISOR_LAYER_SCRATCH_FRES_K', 0.0, 10.0, '%.1f')
+            sl('  dust halo share (screen sources)', 'RAIN_VISOR_LAYER_SCRATCH_ISO', 0.0, 1.0, '%.2f')
+            sl('  diffuse sky veil', 'RAIN_VISOR_LAYER_SCRATCH_VEIL', 0.0, 0.2, '%.3f')
+            sl('  defocus: pupil (mm; 0 = sharp)', 'RAIN_VISOR_LAYER_SCRATCH_PUPIL_MM', 0.0, 6.0, '%.1f')
+            sl('  defocus: real eye-to-visor distance (mm)', 'RAIN_VISOR_LAYER_SCRATCH_VISOR_MM', 20.0, 120.0, '%.0f')
+            ui.text(string.format('  blur angle %.2f deg', math.deg((r.RAIN_VISOR_LAYER_SCRATCH_PUPIL_MM or 0.2) / math.max(r.RAIN_VISOR_LAYER_SCRATCH_VISOR_MM or 83.0, 1))))
+            sl('  screen sources gain (floodlights / headlights; 0 = off)', 'RAIN_VISOR_LAYER_SCRATCH_IMG_GAIN', 0.0, 10.0, '%.2f')
+            sl('  screen source threshold (x scene mean)', 'RAIN_VISOR_LAYER_SCRATCH_THR', 0.0, 50.0, '%.1f')
+            sl('  dust halo blur (mip)', 'RAIN_VISOR_LAYER_SCRATCH_HALO_LOD', 0.0, 8.0, '%.1f')
+        end
+        ui.separator()
         rainDynamicSceneCopyState.e1SurfaceUI()
         rainDynamicSceneCopyState.cachedOptics:ui()
         if not cfg.RUNTIME.RAIN_VISOR_OPTICS_ENABLED then
@@ -12739,40 +12803,34 @@ rainDynamicSceneCopyState.visorLayerParamUI = function(editor, item)
         end
     elseif item.kind == 3 then
         rainDynamicSceneCopyState.cachedOptics:ui()
-        ck('E2/E3 inner glass optics (prototype)', 'RAIN_VISOR_LAYER_OPTICS')
+        ck('INT rim optics (R2h: inner-liner step + cliff / gentle lens)', 'RAIN_VISOR_LAYER_OPTICS')
         -- A/B (E7 review): the pre-GLASS-ORDER-1 order -- INT right after rain, EXT last; both captures before EXT
         if ui.checkbox('EXT band drawn last (pre GLASS-ORDER-1 order, A/B)', r.RAIN_VISOR_LAYER_EXT_LAST == true) then
             r.RAIN_VISOR_LAYER_EXT_LAST = not r.RAIN_VISOR_LAYER_EXT_LAST
             local vl = rainDynamicSceneCopyState.visorLayer;vl.defs = nil;vl.drawnSet = nil
         end
-        ck('Preview effective sharp rim', 'RAIN_VISOR_LAYER_OPTICS_MASK_PREVIEW')
-        sl('Masked optics brightness (effect gain)', 'RAIN_VISOR_LAYER_OPTICS_BRIGHTNESS', 0.0, 2.0, '%.2f')
+        ck('R1 rim field preview (red = crease / step, blue = inner edge, green = outward points up; isolines 0.1)', 'RAIN_VISOR_LAYER_RIM_PREVIEW')
+        sl('  cliff deviation right behind the liner (deg)', 'RAIN_VISOR_LAYER_RIM_DEV_DEG', 0.0, 40.0, '%.1f')
+        sl('  cliff width (share of the band)', 'RAIN_VISOR_LAYER_RIM_CLIFF_W', 0.01, 0.5, '%.3f')
+        sl('  cliff blur (mip)', 'RAIN_VISOR_LAYER_RIM_CLIFF_BLUR', 0.0, 6.0, '%.2f')
+        sl('  cliff smear (x the deviation a pixel spans)', 'RAIN_VISOR_LAYER_RIM_SMEAR_K', 0.0, 4.0, '%.2f')
+        sl('  gentle lens deviation at the outer edge (deg)', 'RAIN_VISOR_LAYER_RIM_END_DEG', 0.0, 45.0, '%.1f')
+        sl('  gentle lens growth power', 'RAIN_VISOR_LAYER_RIM_POWER', 0.5, 6.0, '%.2f')
+        sl('  step width (rim texels from the inner edge)', 'RAIN_VISOR_LAYER_RIM_STEP_TEX', 0.1, 8.0, '%.2f')
+        sl('  step strength', 'RAIN_VISOR_LAYER_RIM_STEP_K', 0.0, 1.0, '%.2f')
+        sl('  risers in the step (connected lines)', 'RAIN_VISOR_LAYER_RIM_STEP_N', 1, 6, '%.0f')
+        sl('  riser share of a step cell', 'RAIN_VISOR_LAYER_RIM_RISER', 0.05, 0.9, '%.2f')
+        sl('  incidence exponent (1 = physical; lower = sides bend like the top)', 'RAIN_VISOR_LAYER_RIM_INC_K', 0.0, 1.0, '%.2f')
+        sl('  radial share of the bend direction (0 edge normal .. 1 from the visor centre)', 'RAIN_VISOR_LAYER_RIM_RADIAL_K', 0.0, 1.0, '%.2f')
+        sl('  step facet deviation (deg)', 'RAIN_VISOR_LAYER_RIM_STEP_DEG', 0.0, 40.0, '%.1f')
+        sl('  step reflection', 'RAIN_VISOR_LAYER_RIM_REFLECT', 0.0, 3.0, '%.2f')
+        sl('  step sun glint', 'RAIN_VISOR_LAYER_RIM_SPEC', 0.0, 20.0, '%.1f')
+        sl('  gentle lens blur (mip)', 'RAIN_VISOR_LAYER_RIM_BLUR', 0.0, 4.0, '%.2f')
+        sl('  direction sign (+1 shows the scene beyond the rim)', 'RAIN_VISOR_LAYER_RIM_SIGN', -1.0, 1.0, '%.0f')
+        ck('  re-project the EXT band texture into the rim (A/B; off = the band as captured)', 'RAIN_VISOR_LAYER_RIM_BAND_OVERLAY')
+        sl('Rim optics brightness (effect gain)', 'RAIN_VISOR_LAYER_OPTICS_BRIGHTNESS', 0.0, 2.0, '%.2f')
         sl('Convex region tint darkness', 'RAIN_VISOR_LAYER_OPTICS_CONVEX_TINT', 0.0, 1.0, '%.2f')
         ui.textWrapped('Convex tint: 0 clear / 1 black. Uses the authored convex region including its crown; keeps the central window clear.')
-        sl('E2 relief normal strength', 'RAIN_VISOR_LAYER_OPTICS_NORMAL', 0.0, 6.0, '%.3f')
-        sl('E3 refraction (pixels)', 'RAIN_VISOR_LAYER_OPTICS_REFRACTION_PX', 0.0, 48.0, '%.2f px')
-        sl('E3 lens slope gain', 'RAIN_VISOR_LAYER_OPTICS_LENS_GAIN', 0.0, 16.0, '%.2f')
-        sl('E3 hairline split (pixels)', 'RAIN_VISOR_LAYER_OPTICS_BLUR_PX', 0.0, 3.0, '%.2f px')
-        sl('Rim peak sharpness (higher = narrower)', 'RAIN_VISOR_LAYER_OPTICS_RIM_SHARPNESS', 1.0, 8.0, '%.2f')
-        sl('Rim normal peak threshold', 'RAIN_VISOR_LAYER_OPTICS_RIM_PEAK', 0.08, 1.0, '%.3f')
-        ui.text('E2 normal-map relief lighting (independent of E3)')
-        sl('Relief highlight', 'RAIN_VISOR_LAYER_OPTICS_RELIEF_SPEC', 0.0, 4.0, '%.2f')
-        sl('Relief gloss', 'RAIN_VISOR_LAYER_OPTICS_RELIEF_GLOSS', 0.0, 1.0, '%.2f')
-        sl('Relief shading', 'RAIN_VISOR_LAYER_OPTICS_RELIEF_SHADE', 0.0, 1.0, '%.2f')
-        sl('Rim transmission loss', 'RAIN_VISOR_LAYER_OPTICS_TRANSMISSION_LOSS', 0.0, 0.8, '%.2f')
-        sl('Rim environment reflection', 'RAIN_VISOR_LAYER_OPTICS_REFLECTION', 0.0, 1.0, '%.2f')
-        sl('Rim reflection reach (pixels)', 'RAIN_VISOR_LAYER_OPTICS_REFLECTION_PX', 0.0, 160.0, '%.1f px')
-        ui.separator()
-        ui.text('Optics inside the outline band (independent of the sharp rim)')
-        ck('Outline band interior refraction', 'RAIN_VISOR_LAYER_OPTICS_INTERIOR')
-        sl('Interior refraction (pixels)', 'RAIN_VISOR_LAYER_OPTICS_INTERIOR_PX', 0.0, 48.0, '%.2f px')
-        sl('Interior normal influence', 'RAIN_VISOR_LAYER_OPTICS_INTERIOR_NORMAL', 0.0, 6.0, '%.2f')
-        sl('Interior dome thickness (pixels)', 'RAIN_VISOR_LAYER_OPTICS_INTERIOR_BEND_PX', 0.0, 16.0, '%.2f px')
-        sl('Interior hairline split (pixels)', 'RAIN_VISOR_LAYER_OPTICS_INTERIOR_SPLIT_PX', 0.0, 3.0, '%.2f px')
-        sl('Interior blur radius (pixels)', 'RAIN_VISOR_LAYER_OPTICS_INTERIOR_BLUR_PX', 0.0, 12.0, '%.2f px')
-        sl('Interior blur amount', 'RAIN_VISOR_LAYER_OPTICS_INTERIOR_BLUR_AMOUNT', 0.0, 1.0, '%.2f')
-        sl('Interior soft defocus radius', 'RAIN_VISOR_LAYER_OPTICS_INTERIOR_SOFT_PX', 0.0, 24.0, '%.2f px')
-        sl('Interior soft defocus amount', 'RAIN_VISOR_LAYER_OPTICS_INTERIOR_SOFT_AMOUNT', 0.0, 1.0, '%.2f')
     end
     if item.interior then
         ui.separator()
@@ -12868,7 +12926,7 @@ rainDynamicSceneCopyState.visorLayerDrawItem = function(item, ov)
     item.params = item.params or {
         mesh = e.targetMesh, transform = 'original', shader = shader,
         textures = { txLayerDiffuse = false, txLayerSource = false,
-            txLayerNormal = false, txLayerMaps = false, txLayerOutline = false, txLayerLens = false, txLayerBand = false, txLayerBandUV = false,
+            txLayerNormal = false, txLayerMaps = false, txLayerOutline = false, txLayerLens = false, txLayerRim = false, txLayerScratch = false, txLayerBand = false, txLayerBandUV = false,
             txLayerProbe = false },
         values = {},
     }
@@ -12890,6 +12948,8 @@ rainDynamicSceneCopyState.visorLayerDrawItem = function(item, ov)
     p.textures.txLayerNormal = item.nrm or ov.src
     p.textures.txLayerOutline = item.outline or ov.src
     p.textures.txLayerLens = item.lens or ov.src
+    p.textures.txLayerRim = item.rim or ov.src   -- R1 rim field (section 91)
+    p.textures.txLayerScratch = item.scratch or ov.src   -- S1 scratch / dust (section 106)
     p.textures.txLayerBand = item.band or ov.src
     p.textures.txLayerBandUV = item.bandUV or ov.src
     p.textures.txLayerMaps = item.maps or ov.src
@@ -12969,30 +13029,51 @@ rainDynamicSceneCopyState.visorLayerDrawItem = function(item, ov)
     v.gLayerAmbientMip = r.RAIN_VISOR_LAYER_AMBIENT_MIP
     v.gLayerGlassAlpha = r.RAIN_VISOR_LAYER_GLASS_ALPHA
     v.gLayerOptics = (item.kind == 3 and r.RAIN_VISOR_LAYER_OPTICS) and 1.0 or 0.0
-    v.gLayerOpticsNormal = r.RAIN_VISOR_LAYER_OPTICS_NORMAL
-    v.gLayerOpticsRefractionPx = r.RAIN_VISOR_LAYER_OPTICS_REFRACTION_PX
-    v.gLayerOpticsBlurPx = r.RAIN_VISOR_LAYER_OPTICS_BLUR_PX
-    v.gLayerOpticsRimSharpness = r.RAIN_VISOR_LAYER_OPTICS_RIM_SHARPNESS
-    v.gLayerOpticsRimPeak = r.RAIN_VISOR_LAYER_OPTICS_RIM_PEAK
-    v.gLayerOpticsLensGain = r.RAIN_VISOR_LAYER_OPTICS_LENS_GAIN
-    v.gLayerOpticsTransmissionLoss = r.RAIN_VISOR_LAYER_OPTICS_TRANSMISSION_LOSS
-    v.gLayerOpticsReflection = r.RAIN_VISOR_LAYER_OPTICS_REFLECTION
-    v.gLayerOpticsReflectionPx = r.RAIN_VISOR_LAYER_OPTICS_REFLECTION_PX
-    v.gLayerOpticsMaskPreview = r.RAIN_VISOR_LAYER_OPTICS_MASK_PREVIEW and 1.0 or 0.0
-    v.gLayerOpticsBrightness = r.RAIN_VISOR_LAYER_OPTICS_BRIGHTNESS
-    v.gLayerOpticsConvexTint = r.RAIN_VISOR_LAYER_OPTICS_CONVEX_TINT
-    v.gLayerOpticsReliefSpec = r.RAIN_VISOR_LAYER_OPTICS_RELIEF_SPEC
-    v.gLayerOpticsReliefGloss = r.RAIN_VISOR_LAYER_OPTICS_RELIEF_GLOSS
-    v.gLayerOpticsReliefShade = r.RAIN_VISOR_LAYER_OPTICS_RELIEF_SHADE
-    v.gLayerOpticsInterior = r.RAIN_VISOR_LAYER_OPTICS_INTERIOR and 1.0 or 0.0
-    v.gLayerOpticsInteriorPx = r.RAIN_VISOR_LAYER_OPTICS_INTERIOR_PX
-    v.gLayerOpticsInteriorNormal = r.RAIN_VISOR_LAYER_OPTICS_INTERIOR_NORMAL
-    v.gLayerOpticsInteriorBendPx = r.RAIN_VISOR_LAYER_OPTICS_INTERIOR_BEND_PX
-    v.gLayerOpticsInteriorSplitPx = r.RAIN_VISOR_LAYER_OPTICS_INTERIOR_SPLIT_PX
-    v.gLayerOpticsInteriorBlurPx = r.RAIN_VISOR_LAYER_OPTICS_INTERIOR_BLUR_PX
-    v.gLayerOpticsInteriorBlurAmount = r.RAIN_VISOR_LAYER_OPTICS_INTERIOR_BLUR_AMOUNT
-    v.gLayerOpticsInteriorSoftPx = r.RAIN_VISOR_LAYER_OPTICS_INTERIOR_SOFT_PX or 4.0
-    v.gLayerOpticsInteriorSoftAmount = r.RAIN_VISOR_LAYER_OPTICS_INTERIOR_SOFT_AMOUNT or 1.0
+    v.gLayerRimPreview = r.RAIN_VISOR_LAYER_RIM_PREVIEW and 1.0 or 0.0   -- R1 (section 91)
+    v.gLayerRimDevDeg = r.RAIN_VISOR_LAYER_RIM_DEV_DEG or 1.5
+    v.gLayerRimEndDeg = r.RAIN_VISOR_LAYER_RIM_END_DEG or 7.7
+    v.gLayerRimPower = r.RAIN_VISOR_LAYER_RIM_POWER or 2.83
+    v.gLayerRimCliffW = r.RAIN_VISOR_LAYER_RIM_CLIFF_W or 0.143   -- R2h (section 100)
+    v.gLayerRimCliffBlur = r.RAIN_VISOR_LAYER_RIM_CLIFF_BLUR or 1.93
+    v.gLayerRimSmearK = r.RAIN_VISOR_LAYER_RIM_SMEAR_K or 1.03
+    v.gLayerRimStepTex = r.RAIN_VISOR_LAYER_RIM_STEP_TEX or 0.86
+    v.gLayerRimStepK = r.RAIN_VISOR_LAYER_RIM_STEP_K or 0.72
+    v.gLayerRimIncK = r.RAIN_VISOR_LAYER_RIM_INC_K or 1.0
+    v.gLayerRimRadialK = r.RAIN_VISOR_LAYER_RIM_RADIAL_K or 0.0   -- R2g (section 99)
+    v.gLayerRimCentreUV = vec2(r.RAIN_VISOR_LAYER_RIM_CENTRE_U or 0.4982, r.RAIN_VISOR_LAYER_RIM_CENTRE_V or 0.5788)
+    v.gLayerRimStepN = math.max(1, math.floor((r.RAIN_VISOR_LAYER_RIM_STEP_N or 1) + 0.5))
+    v.gLayerRimRiser = r.RAIN_VISOR_LAYER_RIM_RISER or 0.61
+    v.gLayerRimStepDeg = r.RAIN_VISOR_LAYER_RIM_STEP_DEG or 10.7
+    v.gLayerRimReflect = r.RAIN_VISOR_LAYER_RIM_REFLECT or 1.0
+    v.gLayerRimSpec = r.RAIN_VISOR_LAYER_RIM_SPEC or 4.8
+    v.gLayerRimBlur = r.RAIN_VISOR_LAYER_RIM_BLUR or 1.27
+    v.gLayerRimSign = r.RAIN_VISOR_LAYER_RIM_SIGN or 1.0
+    v.gLayerRimBandOverlay = r.RAIN_VISOR_LAYER_RIM_BAND_OVERLAY and 1.0 or 0.0   -- R2c (section 94)
+    do   -- tan(angle) -> uv of the shot (vertical FOV, aspect of the target)
+        local th = math.tan(math.rad(math.max((sim and sim.cameraFOV) or 56, 1)) * 0.5)
+        local asp = math.max(ov.w or 1, 1) / math.max(ov.h or 1, 1)
+        v.gLayerRimTanToUV = vec2(0.5 / (th * asp), 0.5 / th)
+    end
+    v.gLayerOpticsBrightness = r.RAIN_VISOR_LAYER_OPTICS_BRIGHTNESS or 1.0
+    v.gLayerOpticsConvexTint = r.RAIN_VISOR_LAYER_OPTICS_CONVEX_TINT or 0.41
+    v.gLayerScratchOn = (item.kind == 2 and item.scratch and r.RAIN_VISOR_LAYER_SCRATCH ~= false) and 1.0 or 0.0   -- S1 (section 106)
+    do local pv = r.RAIN_VISOR_LAYER_SCRATCH_PREVIEW; v.gLayerScratchPreview = pv == true and 1.0 or tonumber(pv) or 0.0 end
+    v.gLayerScratchW = rainDynamicSceneCopyState.scratchWear()
+    v.gLayerScratchSize = vec2(4096, 1024)
+    v.gLayerScratchGain = r.RAIN_VISOR_LAYER_SCRATCH_GAIN or 0.775
+    v.gLayerScratchFloor = math.min(math.max(r.RAIN_VISOR_LAYER_SCRATCH_FLOOR or 0.011, 0.0), 0.9)
+    v.gLayerScratchBetaMin = r.RAIN_VISOR_LAYER_SCRATCH_BETA_MIN or 15.0   -- S3 (section 110)
+    v.gLayerScratchBetaMax = r.RAIN_VISOR_LAYER_SCRATCH_BETA_MAX or 55.0
+    v.gLayerScratchDiff = r.RAIN_VISOR_LAYER_SCRATCH_DIFF or 0.15
+    v.gLayerScratchTrans = r.RAIN_VISOR_LAYER_SCRATCH_TRANS or 1.0
+    v.gLayerScratchTransExp = r.RAIN_VISOR_LAYER_SCRATCH_TRANS_EXP or 60.0
+    v.gLayerScratchFresK = r.RAIN_VISOR_LAYER_SCRATCH_FRES_K or 3.0
+    v.gLayerScratchIso = r.RAIN_VISOR_LAYER_SCRATCH_ISO or 0.30
+    v.gLayerScratchVeil = r.RAIN_VISOR_LAYER_SCRATCH_VEIL or 0.019
+    v.gLayerScratchBlurRad = (r.RAIN_VISOR_LAYER_SCRATCH_PUPIL_MM or 0.2) / math.max(r.RAIN_VISOR_LAYER_SCRATCH_VISOR_MM or 83.0, 1.0)
+    v.gLayerScratchImgGain = r.RAIN_VISOR_LAYER_SCRATCH_IMG_GAIN or 1.0
+    v.gLayerScratchThr = r.RAIN_VISOR_LAYER_SCRATCH_THR or 4.0
+    v.gLayerScratchHaloLod = r.RAIN_VISOR_LAYER_SCRATCH_HALO_LOD or 5.0
     v.gLayerCameraSide = sim.cameraSide
     v.gLayerCameraUp = sim.cameraUp
     v.gLayerCameraLook = sim.cameraLook
@@ -14346,6 +14427,74 @@ render.onSceneReady(function()
         rainDynamicSceneCopyState.r2HousingMask.status='H-mask error: '..tostring(err)
     end
 end)
+-- D2 GLASS PROBE (docs/RAINFX_V2_TRAIL_REVIEW3.md section 88; road map 6, section 87): the car glass is drawn by CSP after
+-- every stage we can hook, so the visor optics (no depth) lie under the windscreen water. 'Reconstruct then reserve' (87a)
+-- needs the glass WITH CSP's water in a shot of our own. Diagnostic only: the focused car's transparent meshes (minus the
+-- visor KN5) at the main camera, transparent pass + main shaders, over a grey clear colour, shown in the RainFX2 UI. Runs
+-- only while the RainFX2 'D2 probe' box is on (half resolution, every frame).
+rainDynamicSceneCopyState.r2GlassProbe = {}
+rainDynamicSceneCopyState.r2GlassProbeUpdate = function()
+    local st=rainDynamicSceneCopyState.r2GlassProbe
+    local core=rainDynamicSceneCopyState.rainfx2Active and rainDynamicSceneCopyState.rainfx2Active()
+    if not core or not (core.p and core.p.glassProbe) then
+        if st.shot then st.shot:dispose();st.shot=nil end
+        st.ready=false;st.status='off';return
+    end
+    local sim=ac.getSim();if not sim then return end
+    local car=sim.focusedCar or 0
+    -- D2b (section 88): mode 0 = transparent car meshes only, 1 = the whole car (checks that the shot draws at all), 2 = the
+    -- transparent meshes over a WHITE clear colour (clean glass on grey can look grey; tint / water show against white)
+    local mode=math.floor((core.p.glassProbeMode or 0)+0.5)
+    if not st.glass or st.car~=car or (st.visorRef~=visor) or st.mode~=mode then
+        local root=ac.findNodes('carRoot:'..car)
+        local all=root:findMeshes('*')
+        local glass=ac.emptySceneReference()
+        local n=0
+        st.names={}
+        for i=1,#all do
+            if all:isTransparent(i) then
+                n=n+1
+                if #st.names<6 then st.names[#st.names+1]=all:name(i) end
+                if mode~=1 then glass:append(all:at(i)) end
+            end
+        end
+        if mode==1 then glass=all end
+        -- D2c (section 88: modes 0 / 1 drew nothing -- a mesh subset of the car is not drawn by a shot, cf. the H-mask KN5 copy,
+        -- section 59): node references like the v1 refraction shot (sceneRoot, transparent pass: it did show the car glass tint)
+        if mode==3 then glass=ac.findNodes('carsRoot:yes') end
+        if mode==4 then glass=ac.findNodes('sceneRoot:yes') end
+        if visor and mode<3 then glass:subtract(visor:findMeshes('*')) end   -- our own KN5 (it may hang under the car's driver)
+        st.glass=glass;st.car=car;st.visorRef=visor;st.nAll=#all;st.nGlass=n;st.nKept=#glass;st.mode=mode
+        st.nRoot=#root
+        if st.shot then st.shot:dispose();st.shot=nil end
+    end
+    local w=math.max(64,math.floor((rainDynamicSceneCopyState.mainTargetWidth or 1280)*0.5))
+    local h=math.max(64,math.floor((rainDynamicSceneCopyState.mainTargetHeight or 720)*0.5))
+    if st.shot and (st.w~=w or st.h~=h) then st.shot:dispose();st.shot=nil end
+    if not st.shot then
+        st.shot=ac.GeometryShot(st.glass,vec2(w,h),1,true,render.AntialiasingMode.None,render.TextureFormat.R8G8B8A8.UNorm)
+        st.shot:setName('RainFX2 D2 car glass probe')
+        st.shot:setShadersType(render.ShadersType.Main)
+        st.shot:setTransparentPass(true)
+        st.shot:setSky(false);st.shot:setParticles(false);st.shot:setGrass(false)
+        st.shot:setClearColor(mode==2 and rgbm(1,1,1,1) or rgbm(0.25,0.25,0.25,1))
+        st.shot:setClippingPlanes(mode>=3 and 0.05 or 0.02,mode==4 and 2000.0 or 20.0)   -- 0.05: past the visor KN5
+        st.w=w;st.h=h
+    end
+    if rainDynamicSceneCopyState.captureUpdate(st.shot,sim.cameraPosition,sim.cameraLook,sim.cameraUp,sim.cameraFOV)==false then
+        st.ready=false;st.status='shot pending';return
+    end
+    st.ready=true;st.frames=(st.frames or 0)+1
+    st.status=string.format('mode %d, car %d (root %d): meshes %d, transparent %d, drawn refs %d | %dx%d, frames %d | %s',mode,car,st.nRoot or 0,
+        st.nAll or 0,st.nGlass or 0,st.nKept or 0,w,h,st.frames,table.concat(st.names or {},', '))
+end
+render.onSceneReady(function()
+    local ok,err=pcall(rainDynamicSceneCopyState.r2GlassProbeUpdate)
+    if not ok then
+        rainDynamicSceneCopyState.r2GlassProbe.ready=false
+        rainDynamicSceneCopyState.r2GlassProbe.status='D2 probe error: '..tostring(err)
+    end
+end)
 rainDynamicSceneCopyState.nativeHousingSceneDraw = function(item)
     local st=rainDynamicSceneCopyState.nativeHousingScene
     local ed=rainDynamicSceneCopyState.visorLayerEditor(item.mesh)
@@ -14781,10 +14930,10 @@ end
 rainDynamicSceneCopyState.visorOpticsCapture = function(w, h, cached)
     local vl = rainDynamicSceneCopyState.visorLayer
     local r = cfg.RUNTIME
-    local soft = r.RAIN_VISOR_LAYER_OPTICS and r.RAIN_VISOR_LAYER_OPTICS_INTERIOR
-        and (r.RAIN_VISOR_LAYER_OPTICS_INTERIOR_SOFT_PX or 4.0) > 0
-        and (r.RAIN_VISOR_LAYER_OPTICS_INTERIOR_SOFT_AMOUNT or 1.0) > 0
-    -- E2/E3 own a fixed source and LOD policy, independent of cached E1.
+    -- R2h rim blur samples SampleLevel(lod <= ~2): 6 mips while the rim optics blur (section 101; was the legacy interior soft).
+    local soft = r.RAIN_VISOR_LAYER_OPTICS
+        and ((r.RAIN_VISOR_LAYER_RIM_CLIFF_BLUR or 1.93) > 0.05 or (r.RAIN_VISOR_LAYER_RIM_BLUR or 1.27) > 0.05)
+    -- The rim optics own a fixed source and LOD policy, independent of cached E1.
     local slot = cached and 'cachedScene' or 'optics'
     local mips = cached and (math.floor(math.log(math.max(w,h))/math.log(2))+1) or soft and 6 or 1
     if not vl[slot..'Source'] or vl[slot..'W'] ~= w or vl[slot..'H'] ~= h or vl[slot..'Mips'] ~= mips then
@@ -14832,6 +14981,39 @@ rainDynamicSceneCopyState.rainOcclusionUpdate = function()
 end
 -- phase 'pre'  : housing (opaque, depth write) + glass items before rain
 -- phase 'post' : glass items after rain (before the drop depth pass)
+-- O1 (section 89): depth-only re-draw of the glass items that own their pixel, after the colour 'post' (same params, the
+-- shader compiled with LAYER_DEPTH_CLAIM). The colour state is untouched (premultiplied 0 output).
+rainDynamicSceneCopyState.visorLayerDepthClaim = function()
+    local r=cfg.RUNTIME
+    local vl=rainDynamicSceneCopyState.visorLayer
+    if r.RAIN_VISOR_LAYER_DEPTH_CLAIM==false or not vl.defs or not vl.shader then return end
+    local n=0
+    render.setBlendMode(render.BlendMode.BlendPremultiplied)
+    render.setDepthMode(render.DepthMode.Normal)
+    for _,item in ipairs(vl.defs.glass) do
+        local p=item.params
+        if not item.rain and p and item.mesh and r['RAIN_VISOR_LAYER_DEPTH_CLAIM_'..item.mesh]==true then
+            local e=rainDynamicSceneCopyState.visorLayerEditor(item.mesh)
+            if e and e.targetMesh and #e.targetMesh>0 and e.visible~=false then
+                local d=item.claimParams
+                if not d or d.srcShader~=vl.shader then
+                    d={srcShader=vl.shader,shader='#define LAYER_DEPTH_CLAIM 1\n'..vl.shader,transform='original',async=true}
+                    item.claimParams=d
+                end
+                d.mesh=p.mesh;d.textures=p.textures;d.values=p.values
+                p.values.gLayerDepthClaimA=r.RAIN_VISOR_LAYER_DEPTH_CLAIM_A or 0.1
+                render.setCullMode(item.two and render.CullMode.None or render.CullMode.Back)
+                e.targetMesh:setVisible(true,false)
+                local ok,res=pcall(render.mesh,d)
+                e.targetMesh:setVisible(false,false)
+                if ok and res~=false then n=n+1 end
+                if not ok then vl.claimErr=item.mesh..': '..tostring(res) end
+            end
+        end
+    end
+    vl.claimDrawn=n
+    render.setDepthMode(render.DepthMode.ReadOnly)
+end
 rainDynamicSceneCopyState.visorSceneStack = function(phase)
     local r = cfg.RUNTIME
     if not r.RAIN_VISOR_SCENE_STACK or r.RAIN_VISOR_OVERLAY then return end
@@ -14935,6 +15117,7 @@ rainDynamicSceneCopyState.visorSceneStack = function(phase)
         end
     end
     if phase == 'post' then rainDynamicSceneCopyState.e1SurfaceDraw('final') end
+    if phase == 'post' then st.measure('Glass/depth claim (O1)',rainDynamicSceneCopyState.visorLayerDepthClaim) end
     -- state the rain draw / depth pass expect
     render.setBlendMode(render.BlendMode.BlendAccurate)
     render.setDepthMode(render.DepthMode.ReadOnly)
@@ -15012,6 +15195,10 @@ rainDynamicSceneCopyState.rainfx2Get=function()
                     local hm=rainDynamicSceneCopyState.r2HousingMask
                     if not (hm and hm.ready and hm.shot) then return nil,hm and hm.status end
                     return hm.shot,hm.status,vec2(hm.w,hm.h)   -- H-mask3: colour alpha = covered
+                end,
+                glassProbe=function()   -- D2 (section 88): car glass shot of our own (diagnostic preview), or nil + status
+                    local gp=rainDynamicSceneCopyState.r2GlassProbe
+                    return gp and gp.ready and gp.shot or nil,gp and gp.status
                 end,
                 surfaceOffset=cfg.RUNTIME.RAIN_DYNAMIC_SURFACE_TEST_OFFSET_M or 0})
         end

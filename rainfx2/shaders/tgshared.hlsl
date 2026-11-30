@@ -1,26 +1,6 @@
-// Shared by the simulation (prepended to common.hlsl) and the visor / rec (prepended to cand.hlsl): trail geometry
-// packing (TR0) and the bead row of a broken line (TR2b), so the passes that write and draw them cannot drift apart.
-// TR0 (docs/RAINFX_V2_TRAIL_REVIEW2.md section 6) TRAIL GEOMETRY TG (field resolution, RGBA32F), written after every cells
-// substep: xy = nearest centre-line point (mm from the texel centre), z = direction (rad) + 8 x frame tag (frame mod 1023; 1023 = old: the trail pass
-// re-tags every line it does not refresh, so a tag never wraps back to 'fresh'),
-// w = half-width hw (mm, < 2) + 2 x round(centre depth / 1e-4 mm). A line tagged this frame is FRESH (the head's tail, drawn
-// as a line, its depth laid into field R once); older lines have broken into bead rows (TR1: their edge angle
-// atan(2 h0 / hw) <= 24 deg < theta_r(wet) -> they dewet within ~1 ms, r2DewetSpeedMMs).
-float4 r2TgPack(float2 ptMM, float ang, float hw, float depth) {
-    return float4(ptMM, ang + 8.0 * fmod(gR2Frame, 1023.0), min(hw, 1.99) + 2.0 * round(depth * 1e4));
-}
-float r2TgHw(float4 g) { return g.w - 2.0 * floor(g.w * 0.5); }
-float r2TgDepth(float4 g) { return floor(g.w * 0.5) * 1e-4; }
-float r2TgTag(float4 g) { return floor((g.z + 4.0) / 8.0); }
-float r2TgAngle(float4 g) { return g.z - 8.0 * r2TgTag(g); }
-bool r2TgFresh(float4 g) { return g.w > 1e-4 && abs(r2TgTag(g) - fmod(gR2Frame, 1023.0)) < 0.5; }
-float4 r2TgOld(float4 g) { return float4(g.xy, r2TgAngle(g) + 8.0 * 1023.0, g.w); }
-// Rayleigh-Plateau row of a broken line (half-width hw, centre depth h0, parabolic section (4/3) h0 hw):
-// x = bead spacing 9 hw, y = bead cap radius (volume = spacing x section, cap of the drawn contact angle)
-float2 r2BeadRow(float hw, float h0) {
-    float lam = 9.0 * hw;
-    return float2(lam, pow(max(lam * 1.3333 * h0 * hw / max(gR2ShapeK, 1e-3), 1e-12), 0.3333));
-}
+// Shared by the simulation (prepended to common.hlsl) and the visor / rec (prepended to cand.hlsl): the drop TAIL state packing,
+// profile and tail raster constants (B1-B4, M1), the coat factor -- so the passes that write and draw them cannot drift apart.
+// (B5b 2026-11-30: the retired trail geometry TG packing r2Tg* and the bead row r2BeadRow are removed.)
 // B1 DROP TAIL STATE (docs/RAINFX_V2_TRAIL_REVIEW3.md section 11): S quarter 3 (x + 3 cells) of the drop's cell. A fast drop
 // (Ca > Ca*) is a head + an ATTACHED tail lying on its own recent path (Podgorski 2001 / Le Grand 2005, W0 prototype B).
 // x, y, z = tail centre-line points q1, q2, q3 (mm from the head centre, at 1/3, 2/3, 1 of the tail), w = 1 + packed
@@ -137,6 +117,28 @@ float4 r2TailPack(R2Tail r) {
 }
 float r2TailVt(float4 tl) {                                       // B4a: the tail water of a packed tail (0 = none)
     return tl.w > 0.5 ? max(r2TailUnpack2(tl.w - 1.0, 64.0).y, 0.0) * 0.1 : 0.0;
+}
+// M1 ORPHAN TAIL (docs/RAINFX_V2_TRAIL_REVIEW3.md section 84; tail merge test 2026-11-29: of two merging tailed drops one tail
+// vanished WHOLE in one frame -- one drop holds one tail, the merge kept the longest and dropped the other). The loser's tail now
+// stays in its old cell as a HEADLESS tail (S z = 0, the cell keeps the old centre xy): no water of its own (Vt = 0, its water
+// went with the drop into the merged total), it recedes toward the old head over tailTau and is gone below 0.05 mm. Stored in
+// the Vt half of w: index Y <= 2046 (a real tail has Vt >= 0 -> Y >= 2048), k = 2046 - Y = hw step + 40 x rear step
+// (hw 0.1 mm steps <= 3.9, old drawn rear radius 0.2 mm steps <= 10).
+float4 r2TailPackOrphan(R2Tail r, float hw, float rr) {
+    float k = clamp(round(hw * 10.0), 1.0, 39.0) + 40.0 * clamp(round(rr * 5.0), 0.0, 50.0);
+    float qx = clamp(round((r.L / 64.0 * 0.5 + 0.5) * 4095.0), 0.0, 4095.0);
+    return float4(r2TailPack2(r.q1, R2_TAIL_RANGE), r2TailPack2(r.q2, R2_TAIL_RANGE), r2TailPack2(r.q3, R2_TAIL_RANGE),
+                  1.0 + qx + 4096.0 * (2046.0 - k));
+}
+bool r2TailOrphan(float4 tl, out float hw, out float rr) {
+    hw = 0.0; rr = 0.0;
+    float Y = floor(max(tl.w - 1.0, 0.0) / 4096.0);
+    bool o = tl.w > 0.5 && Y < 2046.5;
+    float k = 2046.0 - Y;
+    float b = floor(k / 40.0);
+    hw = o ? (k - 40.0 * b) * 0.1 : 0.0;
+    rr = o ? b * 0.2 : 0.0;
+    return o;
 }
 // Value noise (moved from common.hlsl, B1d) and the B1d coat factor (docs/RAINFX_V2_TRAIL_REVIEW3.md section 18; comments at
 // common r2CoatSet): theta_r = theta_r0 (1 - wetK wet) x r2CoatFactor -- wear D (J1 strong-defect noise x level), test dirt C,

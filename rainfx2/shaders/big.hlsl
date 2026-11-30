@@ -3,17 +3,28 @@
 // (shrunk) into that window. Each 4 x 4 cell tile names its LARGEST drop of drawn radius >= gR2BigRMM: the visor draws
 // that one from the 3 x 3 tiles around a pixel (reach >= 4 cells = 4.6 mm), the claim / merge passes use the same
 // window for its footprint (contact with drops up to 5 cells away). Built on the frame's final state (visor) = the
-// state the next frame's claim / merge run on. Output: xy = cell, z = 1 present, w = volume.
+// state the next frame's claim / merge run on. Output: xy = cell, z = 1 present, w = M1 orphan tail of the tile (section 84):
+// 1 + cell index (x + cells.x y) of its longest headless tail, 0 = none (w was the volume, read by no other pass).
 float4 main(PS_IN pin) {
     int2 tl = int2(pin.PosH.xy);
     int2 size = int2(gR2Cells);
     float4 best = float4(0, 0, 0, 0);
+    float orphI = 0.0, orphL = 0.0;
     [unroll] for (int y = 0; y < 4; ++y) {
         [unroll] for (int x = 0; x < 4; ++x) {
             int2 s = tl * 4 + int2(x, y);
             if (any(s >= size)) continue;
             float4 st = txR2State.Load(int3(s, 0));
-            if (st.z <= 0) continue;
+            if (st.z <= 0) {
+                // M1 (section 84): the tile's longest headless tail (tailtex draws it from TP slot tile + tiles.x)
+                float4 tlO = r2Tail(s);
+                float ohw, orr;
+                if (r2TailOrphan(tlO, ohw, orr)) {
+                    float oL = r2TailUnpack(tlO).L;
+                    if (oL > orphL) { orphL = oL; orphI = 1.0 + (float)(s.x + s.y * size.x); }
+                }
+                continue;
+            }
             // B4e (section 66): rank by the TOTAL water (head + tail, B4a) -- the head alone shrinks while its tail grows, so a
             // tailed drop lost the tile to a neighbour for a frame and its tail (drawn through the tile only) vanished
             float4 tl = r2Tail(s);
@@ -30,5 +41,5 @@ float4 main(PS_IN pin) {
             best = float4((float2)s, 1, vT);
         }
     }
-    return best;
+    return float4(best.xyz, orphI);
 }

@@ -117,11 +117,6 @@ float3 optHDR(float2 uv,float mip) {
 float3 optBright(float2 uv,float mip) {
     return max(txOptBright.SampleLevel(samLinearClamp,saturate(uv),min(mip,gOptBrightMaxMip)).rgb,0);
 }
-float3 optPSF(float2 uv) {
-    // Normalized heavy-tail approximation. Uniform HDR input remains uniform.
-    return optBright(uv,1)*.30+optBright(uv,2)*.24+optBright(uv,3)*.18
-        +optBright(uv,4)*.12+optBright(uv,5)*.09+optBright(uv,7)*.07;
-}
 float4 main(PS_IN pin) {
     float2 screenUV=pin.PosH.xy*gOptInvTarget;
     if(gOptNativeOn>.5) {
@@ -132,8 +127,6 @@ float4 main(PS_IN pin) {
     float cosine=saturate(abs(dot(n,v))),f=.04+.96*pow(1-cosine,5);
     float2 nXY=float2(dot(n,gOptCameraSide),-dot(n,gOptCameraUp));
     float eyeDistance=max(length(pin.PosC),.01);
-    float maskMip=clamp(gOptDefocus+log2(max(gOptPupil/eyeDistance*gOptMaskAngularScale,1)),0,8);
-    float4 mask=txOptMask.SampleLevel(samLinearClamp,frac(pin.Tex),maskMip);
     float3 result=0;float2 bakeUV=screenUV;float reflectionMip=0;float4 hit=0;
     if(gOptInteriorReady>.5 && gOptTier>.5) {
         float3 localPoint=mul(float4(pin.PosC+gOptEye,1),gOptPoseInverse).xyz;
@@ -162,16 +155,10 @@ float4 main(PS_IN pin) {
         }
     }
     float3 interior=result;
-    float3 psf=optPSF(screenUV);
+    // Legacy E1 dust / smudge / scratch glare removed (docs/RAINFX_V2_TRAIL_REVIEW3.md section 107): the COAT scratch / dust
+    // (rainVisorLayer.hlsl S1) replaces it.
     float sunVis=txOptSunVisibility.SampleLevel(samPointClamp,float2(.5,.5),0).r;
-    float cosTheta=dot(normalize(pin.PosC),gOptLightWorld);
-    float g=clamp(gOptAnisotropy,.0,.95);
-    float hg=(1-g*g)/(12.5663706*pow(max(1+g*g-2*g*cosTheta,.001),1.5));
-    float3 dust=psf*(mask.r*gOptDustGain+mask.a*gOptSmudgeGain)
-        +gOptSun*sunVis*hg*(mask.r+mask.a*.25)*gOptSunDustGain;
-    dust*=gOptEffectGain;
-    result+=dust;
-    float3 ghostResult=0,scratchResult=0;
+    float3 ghostResult=0;
     if(gOptTier>1.5) {
         float2 ghostOffset=nXY*gOptGhostShift*gOptInvTarget/max(cosine,.1);
         float3 ghost=0;
@@ -182,33 +169,12 @@ float4 main(PS_IN pin) {
             ghost.b+=optBright(screenUV+off*1.08,gOptGhostMip).b;
         }
         ghostResult=ghost/3*f*f*gOptGhostGain*gOptEffectGain;result+=ghostResult;
-        // Fine baked lines retain area energy when defocused; a .02 mask
-        // cutoff discarded them at coarser mips. Restrict the fan to regions
-        // near extracted lights instead of erasing low-coverage scratches.
-        if(mask.g>.0001 && gOptScratchGain>0 && dot(optBright(screenUV,4),float3(.2126,.7152,.0722))>.0001) {
-            float angle=txOptMask.SampleLevel(samLinearClamp,frac(pin.Tex),0).b*6.28318531;
-            // Rotate the UV tangent into screen space before its normal blur.
-            float2 tangent=float2(cos(angle),sin(angle));
-            float2 dx=ddx(pin.Tex),dy=ddy(pin.Tex);
-            float det=dx.x*dy.y-dx.y*dy.x;
-            float2 screenT=abs(det)>1e-10?float2(tangent.x*dy.y-tangent.y*dy.x,dx.x*tangent.y-dx.y*tangent.x)/det:tangent;
-            screenT=normalize(screenT+float2(1e-8,0));
-            float2 perpendicular=float2(-screenT.y,screenT.x);
-            float3 streak=0;float weights=0;
-            [unroll]for(int i=-6;i<=6;i++) {
-                float weight=exp(-i*i/18.0);weights+=weight;
-                streak+=optBright(screenUV+perpendicular*i*gOptScratchStep*gOptInvTarget,.5)*weight;
-            }
-            scratchResult=streak/max(weights,.001)*mask.g*gOptScratchGain*gOptEffectGain;result+=scratchResult;
-        }
     }
     if(gOptDebug>.5) {
         int mode=(int)gOptDebug;float3 debug=0;
         if(mode==1) {int id=(int)hit.a;debug=id==1?float3(1,.1,0):id==2?float3(0,1,0):id==3?float3(0,.2,1):id==4?float3(1,1,0):id==5?float3(1,0,1):0;}
         if(mode==2)debug=txOptAO.SampleLevel(samPointClamp,bakeUV,0).aaa;
         if(mode==3)debug=optSH(txOptSH.SampleLevel(samPointClamp,bakeUV,0),gOptLocalLight).xxx;
-        if(mode>=4 && mode<=7)debug=mask[mode-4].xxx;
-        if(mode==8)debug=1; // PSF weights sum to one.
         if(mode==9)debug=(reflectionMip/max(gOptRadianceMaxMip,1)).xxx;
         // Radiance is already HDR. Compressing it here causes a second
         // tonemap in the game and hides even bright reflected surfaces.
@@ -218,9 +184,7 @@ float4 main(PS_IN pin) {
         if(mode==13)return float4(max(result-interior,0),1);
         if(mode==14)debug=txOptRadiance.SampleLevel(samPointClamp,bakeUV,0).aaa;
         if(mode==15)return float4(max(txOptRadiance.SampleLevel(samLinearClamp,bakeUV,0).rgb,0),1);
-        if(mode==16)return float4(max(dust,0)*gOptDebugGain,gOptDebugOverlay>.5?0:1);
         if(mode==17)return float4(max(ghostResult,0)*gOptDebugGain,gOptDebugOverlay>.5?0:1);
-        if(mode==18)return float4(max(scratchResult,0)*gOptDebugGain,gOptDebugOverlay>.5?0:1);
         if(mode==19)return float4(optBright(screenUV,0),1);
         // Unit diagnostic colours must use the scene's HDR energy before
         // game exposure, as in the existing E1 geometry diagnostics.
