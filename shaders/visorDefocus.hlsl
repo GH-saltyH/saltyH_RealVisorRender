@@ -154,7 +154,10 @@ float4 main(PS_IN pin)
                 // -> front layer, alpha 1, its own colour (S = B there). Before, it counted as coverage 0 and the centre's
                 // own background (the scene behind the band) filled the band edge: the band / fabric gap.
                 bool housingTap = gi.x <= 1e-3 || zi < gi.x - 0.005;
-                ai = housingTap ? 1.0 : saturate(gi.z);
+                // V-D1f (section 157): coverage at the SAME mip as si / ci. A point-sampled a against mip-averaged S / B gave
+                // a drop-edge texel (half drop, half background) S - B (a = 0: minus half the background) or S (a = 1: plus
+                // half of it) -- an error proportional to the background: on a bright glove drop edges were eaten / drops shrank.
+                ai = housingTap ? 1.0 : saturate(txVDGeom.SampleLevel(samLinearClamp, uvi, lod).z);
             }
             else ai = vdCover(di, ci, si);
             diffSum += di + ai * ci;

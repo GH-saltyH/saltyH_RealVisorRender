@@ -15401,7 +15401,8 @@ rainDynamicSceneCopyState.visorDefocusDraw = function(viewKey)
     v.gVDCoverMode=water=='drawn' and 1 or 0
     render.setBlendMode(render.BlendMode.Opaque)
     render.setDepthMode(render.DepthMode.Off)
-    local gOk=gDrawn>0 and st.gb:copyFrom('dynamic::hdr')~=false
+    -- V-D1f (section 157): coverage mips -- the layer is gathered from mip-prefiltered S / B, its coverage must be averaged alike
+    local gOk=gDrawn>0 and st.gb:copyFrom('dynamic::hdr')~=false and st.gb:mipsUpdate()~=false
     -- 2. the defocus pass rewrites the whole frame; otherwise put S back
     local ok,res=false,false
     if gOk then
@@ -15413,12 +15414,12 @@ rainDynamicSceneCopyState.visorDefocusDraw = function(viewKey)
         render.fullscreenPass(rp)
         st.bgReady=false
         finish(not ok and gOk and ('V-D1b error: '..tostring(res)) or gErr and ('V-D1b G-buffer error: '..gErr)
-            or 'V-D1e: shader compiling (frame restored)')
+            or 'V-D1f: shader compiling (frame restored)')
         return
     end
     st.viewKey=viewKey
     st.bgReady=false   -- the next view captures its own background
-    finish(string.format('V-D1e: drawn | G-buffer %d mesh(es), cover %d layer(s), water %s (%s) | A %.2f mm, focus %.3f m, gain %.2f, max %.0f px, %d taps, f %.0f px',
+    finish(string.format('V-D1f: drawn | G-buffer %d mesh(es), cover %d layer(s), water %s (%s) | A %.2f mm, focus %.3f m, gain %.2f, max %.0f px, %d taps, f %.0f px',
         gDrawn,nCover,water,v.gVDCoverMode>0 and 'real coverage' or 'estimated coverage',
         v.gVDApertureMM,v.gVDFocusM,v.gVDGain,v.gVDMaxPx,v.gVDTaps,v.gVDFocalPx))
 end
