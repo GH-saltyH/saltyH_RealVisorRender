@@ -1263,12 +1263,12 @@ function R2:microAtlas()
 end
 
 function R2:drawParams(depth)
-  local key = depth and 'paramsDepth' or 'paramsColour'
+  local key = depth == 'cover' and 'paramsCover' or depth and 'paramsDepth' or 'paramsColour'   -- V-D1b: 'cover'
   local t = self[key]
   if not t then
     t = { mesh = self.mesh, transform = 'original', async = true,
       textures = { txR2State = false, txR2Field = false, txR2Trail = false, txR2Scene = false, txR2Lam = false, txR2Big = false, txR2Rec = false, txR2Msk = false, txR2Mask = self.ctx.maskPath, txR2Haze = false, txR2Micro = false, txR2MicroHalo = false },   -- PERF-5: mesh.fx allows 13 user textures (t13+ reserved); PERF-9/10 10 / 13; H1c 11 / 13; H3 12 / 13 (atlas; the N3 mask moved out: verify = G -1 in the haze pass); H3-2d 13 / 13 (halo atlas)
-      values = {}, shader = depth and self.src.visorDepth or self.src.visor }
+      values = {}, shader = depth == 'cover' and self.src.visorCover or depth and self.src.visorDepth or self.src.visor }
     self[key] = t
   end
   t.mesh = self.mesh   -- LIFE-1: the drop mesh is rebuilt after a suspend (a cached disposed mesh failed every draw)
@@ -1422,7 +1422,10 @@ function R2:draw(src, viewKey, depth)
   else
     self.sizeKey, self.sizeVotes = nil, 0
   end
-  local memo = depth and 'depthViewKey' or 'colourViewKey'
+  -- V-D1b (docs/RAINFX_V2_TRAIL_REVIEW3.md section 148): depth == 'cover' draws the visor-defocus coverage / scatter
+  -- G-buffer (BlendAdd, no depth test / write) into the target the defocus pass borrowed; the frame colour is not touched
+  local cover = depth == 'cover'
+  local memo = cover and 'coverViewKey' or depth and 'depthViewKey' or 'colourViewKey'
   if viewKey and self[memo] == viewKey then return false end
   local t = self:drawParams(depth)
   if not depth then
@@ -1474,10 +1477,11 @@ function R2:draw(src, viewKey, depth)
   t.textures.txR2Msk = mskOk and self.MSK or false
   t.values.gR2UseMask = mskOk and 1 or 0
   render.setCullMode(render.CullMode.None)
-  render.setBlendMode(render.BlendMode.AlphaBlend)
+  render.setBlendMode(cover and render.BlendMode.BlendAdd or render.BlendMode.AlphaBlend)
   -- rev31: the drop mesh is a copy of the visor surface offset by only 0.05 mm; a depth-tested colour
   -- pass can z-fight with anything written at that surface (oblique / close views -> dot/hatch pattern).
-  render.setDepthMode(depth and render.DepthMode.Normal or (self.p.depthTest and render.DepthMode.ReadOnly or render.DepthMode.Off))
+  render.setDepthMode(cover and render.DepthMode.Off or depth and render.DepthMode.Normal
+    or (self.p.depthTest and render.DepthMode.ReadOnly or render.DepthMode.Off))
   self.mesh:setVisible(true, false)
   local ok, res = pcall(render.mesh, t)
   self.mesh:setVisible(false, false)
@@ -1836,11 +1840,10 @@ function R2:ui()
       s.filmRefract, s.filmVeil, s.scatterK = DEFAULTS.filmRefract, DEFAULTS.filmVeil, DEFAULTS.scatterK
     end
   end)
-  uiSection('Defocus (final step, off by default)', false, function()
-    s.apertureMM = uiSlider('##rfx2ap', s.apertureMM, 0, 4, 'Aperture %.2f mm (0 = sharp)')
-    s.focusM = uiSlider('##rfx2fz', s.focusM, 0.03, 1.0, 'Focus distance %.3f m')
-    if ui.checkbox('D-A colour gather (4 taps near the lens; off = D-C analytic)', s.defocusDA) then s.defocusDA = not s.defocusDA end
-    if self.cocInfo then uiInfo(self.cocInfo) end
+  -- V-D2 (docs/RAINFX_V2_TRAIL_REVIEW3.md section 154): the drop shader's own defocus (D-A / D-C) is compiled out
+  -- (R2_INSHADER_DEFOCUS brings it back for comparison); the whole-visor V-D pass blurs the drops. Its controls are gone.
+  uiSection('Defocus', false, function()
+    uiInfo('Drops are blurred by the whole-visor defocus (Real Visor > V-D: aperture, focus, gain). The in-shader D-A / D-C paths are compiled out.')
   end)
   uiSection('Physics test and readouts', false, function()
     self:physicsUI()
@@ -2308,6 +2311,7 @@ return function(ctx)
       msk = src.msk,
       source = src.source,
       visorDepth = '#define R2_DEPTH_ONLY 1\n' .. cand .. '\n' .. src.visor,
+      visorCover = '#define R2_VD_COVER 1\n' .. cand .. '\n' .. src.visor,   -- V-D1b (TRAIL_REVIEW3 section 148)
     }
   end
   return self

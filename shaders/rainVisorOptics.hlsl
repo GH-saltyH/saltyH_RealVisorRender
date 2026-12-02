@@ -186,6 +186,9 @@ float4 main(PS_IN pin) {
         if(mode==15)return float4(max(txOptRadiance.SampleLevel(samLinearClamp,bakeUV,0).rgb,0),1);
         if(mode==17)return float4(max(ghostResult,0)*gOptDebugGain,gOptDebugOverlay>.5?0:1);
         if(mode==19)return float4(optBright(screenUV,0),1);
+        // C0 (TRAIL_REVIEW3 section 113): reflected rays that hit nothing inside the helmet = they leave through the opening /
+        // another part of the visor -> the EXTERIOR is what the eye sees there (orange); interior hits grey
+        if(mode==20)debug=hit.a<.5?float3(1,.35,0):float3(.08,.08,.08);
         // Unit diagnostic colours must use the scene's HDR energy before
         // game exposure, as in the existing E1 geometry diagnostics.
         float3 average=optHDR(float2(.5,.5),gOptSceneMaxMip);

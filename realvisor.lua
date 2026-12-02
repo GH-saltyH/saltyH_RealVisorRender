@@ -1295,6 +1295,18 @@ local cfg = scriptSettings:mapConfig({
         RAIN_VISOR_LAYER_RIM_CLIFF_BLUR = 1.93, -- R2h: blur in the cliff (mip; thick material)
         RAIN_VISOR_LAYER_RIM_SMEAR_K = 1.03,    -- R2h: smear = the deviation a pixel spans x this
         RAIN_VISOR_LAYER_RIM_STEP_TEX = 0.86,   -- R2e: step width in rim-field texels from the smooth inner edge
+        -- V-D0 WHOLE-VISOR DEFOCUS (TRAIL_REVIEW3 sections 139-142, roadmap 8): thin-lens CoC as RAINFX_V2_DEFOCUS_PLAN
+        -- section 2 (A 1.2 mm, zf 0.12 m = the drop-defocus prototype values); off by default (A/B)
+        RAIN_VISOR_LAYER_VD = false,
+        RAIN_VISOR_LAYER_VD_APERTURE_MM = 1.2,
+        RAIN_VISOR_LAYER_VD_FOCUS_M = 0.12,
+        RAIN_VISOR_LAYER_VD_GAIN = 1.0,
+        RAIN_VISOR_LAYER_VD_MAX_PX = 48,         -- CoC radius cap (render-target px)
+        RAIN_VISOR_LAYER_VD_TAPS = 24,
+        RAIN_VISOR_LAYER_VD_NEAR_SLACK = 1.5,    -- depth < visor distance x this (+1 cm) = visor content (claimed depth)
+        RAIN_VISOR_LAYER_VD_EXCLUDE_RIM = true,  -- section 141: the INT rim lens body keeps its (far) refraction image sharp
+        RAIN_VISOR_LAYER_VD_COVER = 0.25,        -- V-D0c: |S - B| / brightness at which a visor layer fully covers (0 = additive)
+        RAIN_VISOR_LAYER_VD_DEBUG = 0,
         RAIN_VISOR_LAYER_RIM_STEP_K = 0.72,     -- R2e: step strength (0 = only the lens)
         RAIN_VISOR_LAYER_RIM_STEP_N = 1,       -- R2f: risers (connected lines parallel to the smooth edge)
         RAIN_VISOR_LAYER_RIM_RISER = 0.61,     -- R2f: riser share of each step cell
@@ -1309,6 +1321,67 @@ local cfg = scriptSettings:mapConfig({
         RAIN_VISOR_LAYER_RIM_BAND_OVERLAY = false,   -- R2c: re-project the EXT band texture into the rim samples (the capture already holds it)
         RAIN_VISOR_LAYER_OPTICS_BRIGHTNESS = 1.00,          -- rim optics brightness (effect gain; section 101)
         RAIN_VISOR_LAYER_OPTICS_CONVEX_TINT = 0.41,         -- 0 clear, 1 black; authored convex area only (section 101)
+        -- H1 OPENING FILL (TRAIL_REVIEW3 sections 113-114): additive sky / car light through the visor opening on the native
+        -- housing (engine ambient is uniform, so the materials keep ksAmbient ~0.05); needs the E7 cached-optics bake
+        RAIN_VISOR_LAYER_H1_FILL = true,
+        RAIN_VISOR_LAYER_H1_GAIN = 1.0,
+        RAIN_VISOR_LAYER_H1_MIP = 3.0,      -- cubemap mip per tap (C1e: 6 taps over the visible cone, so less blur per tap)
+        RAIN_VISOR_LAYER_H1_SPEC = 1.0,     -- sky gloss on rubber / frame (x ksSpecular x Fresnel x reflected visibility)
+        RAIN_VISOR_LAYER_H1_VIS_K = 2.0,    -- reflected-direction visibility from the opening SH (sharpness)
+        RAIN_VISOR_LAYER_H1_BENT = 1.0,     -- environment along the bent normal (1) or the surface normal (0)
+        RAIN_VISOR_LAYER_H1_DEBUG = 0,      -- 1 fill only (opaque) / 2 AO, reflected visibility, open fraction
+        RAIN_VISOR_LAYER_H1_GAMMA = 1.0,    -- C1b: albedo as CSP uses txDiffuse (1); 2.2 = linearised
+        RAIN_VISOR_LAYER_H1_WIDEN = 1.6,    -- C1b: direct bake frustum x this (head turns inside the helmet keep data)
+        RAIN_VISOR_LAYER_H1_RANGE = 0.4,    -- C1d: direct bake trace range (m); the reflection range 0.12 m missed the chin bar
+        -- H2a HOUSING SUN (TRAIL_REVIEW3 section 122): per-frame BVH sun visibility at direct-bake resolution; the fill pass
+        -- draws the sun on the fill meshes and their native sun terms are zeroed at runtime (needs H1_FILL)
+        RAIN_VISOR_LAYER_H2_SUN = true,
+        RAIN_VISOR_LAYER_H2_NATIVE_SUN_OFF = true,   -- off = A/B (engine sun AND ours: double sun, diagnostic only)
+        RAIN_VISOR_LAYER_H2_SUN_GAIN = 1.0,
+        RAIN_VISOR_LAYER_H2_SPEC = 1.0,              -- native ksSpecular / sunSpecular Blinn gain in our sun term
+        RAIN_VISOR_LAYER_H2_SUN_SOFT_DEG = 1.5,      -- jitter cone radius (penumbra; the helmet BVH is coarse)
+        RAIN_VISOR_LAYER_H2_SUN_BLEND = 0.35,        -- temporal blend of the jittered rays
+        RAIN_VISOR_LAYER_H2_SUN_RESET_DEG = 3.0,     -- sun moved this much in helmet space -> no history (blend 1)
+        RAIN_VISOR_LAYER_H2_SUN_INTERVAL = 1,        -- frames between updates (cost / lag trade)
+        RAIN_VISOR_LAYER_H2_SUN_SCALE = 0.25,        -- section 123: sun buffer size / bake size (full bake 2036x1146 cost 2.7 ms)
+        RAIN_VISOR_LAYER_H2_SUN_RANGE = 0.4,         -- section 125: sun shadow-ray length (m); the helmet is ~0.35 m across
+        -- H2b FLEECE / KNIT (TRAIL_REVIEW3 section 126; prototype B section 120): fabric + balaclava drawn by the fill pass
+        -- (needs the H2a sun); texture/GLASS/FX/fabric_fiber_a/b.dds from docs/tools/build_fabric_fiber.py
+        RAIN_VISOR_LAYER_H2B = true,
+        -- E-1 CSP CLOTH (TRAIL_REVIEW3 section 131): built-in nePBR_MultiMap_Cloth on BODY_FABRIC_TRACE / DRIVER_BALAKLAVA
+        -- (A/B against H2b; the engine draws them completely, H1 / H2 skip them)
+        RAIN_VISOR_LAYER_CSP_CLOTH = false,
+        -- D-N0 (TRAIL_REVIEW3 section 137): engine YEBIS DOF on the cockpit view via ac.grabCamera (test only)
+        RAIN_VISOR_DN0_DOF = false,
+        RAIN_VISOR_DN0_FACTOR = 1.0,
+        RAIN_VISOR_DN0_DISTANCE = 30.0,
+        RAIN_VISOR_LAYER_CSP_DETAIL = 0,             -- 0 ours (fabric_fleece_pbr.dds) / 1 CSP pbr_carpet / 2 CSP pbr_fabric
+        RAIN_VISOR_LAYER_CSP_BRIGHTNESS = 0.3,       -- ksDiffuse (template "Brightness")
+        RAIN_VISOR_LAYER_CSP_COLOR_SOURCE = 1,       -- pbColorSource: 1 DIFFUSE_NORMALIZED (template default), 0.1 DIFFUSE
+        RAIN_VISOR_LAYER_CSP_REFLECTANCE = 0.5,      -- Velvet_v2
+        RAIN_VISOR_LAYER_CSP_SMOOTHNESS = 0.0,       -- InteriorPBRDetail
+        RAIN_VISOR_LAYER_CSP_SHEEN = 1.0,            -- pbClothSheenColor (grey)
+        RAIN_VISOR_LAYER_CSP_SUBSURFACE = 0.0,       -- pbClothSubsurfaceColor (warm tint x this)
+        RAIN_VISOR_LAYER_CSP_DETAIL_SCALE = 18,      -- detailUVMultiplier (fleece texture: 18 = 0.04 mm / texel on the fabric)
+        RAIN_VISOR_LAYER_CSP_DETAIL_INTENSITY = 1.0, -- detailNormalBlend = -this (InteriorPBRDetail)
+        RAIN_VISOR_LAYER_CSP_CLEAN_NORMAL = true,    -- E-1b (section 132): flat txNormal instead of the projection-baked map
+        RAIN_VISOR_LAYER_CSP_NEUTRAL_MAPS = true,    -- E-1b: neutral txMaps (authored B 0.012 = reflectance x0.012)
+        RAIN_VISOR_LAYER_CSP_FLAT_ALBEDO = 0.0,      -- E-1b: >0 = flat dark txDiffuse of this value (0 = authored texture)
+        RAIN_VISOR_LAYER_CSP_INPUT = 2,              -- E-1c: 2 = v4 cotton clumps (section 135), 1 = v3 strands (section 134), 0 = authored (+ E-1b)
+        RAIN_VISOR_LAYER_CSP_INPUT_ALBEDO = 0.125,   -- E-1c: flat txDiffuse value; 0.125 = reference colour (user, section 135)
+        RAIN_VISOR_LAYER_CSP_BALAKLAVA = false,      -- section 135: E-1 on the fabric only (balaclava is a separate material)
+        RAIN_VISOR_LAYER_CSP_DIFFUSE_ALPHA = 0.0,    -- E-1c: txDiffuse alpha (AC detail mask: 0 = full txDetail, 1 = none)
+        -- v2 (section 127, verified at game resolution by proto_game.py): new keys so saved v1 slider values do not apply
+        RAIN_VISOR_LAYER_H2B2_ALBEDO_FABRIC = 0.035,
+        RAIN_VISOR_LAYER_H2B2_ALBEDO_BALAKLAVA = 0.045,
+        RAIN_VISOR_LAYER_H2B2_SCALE_FABRIC = 18,      -- fibre tiles per UV unit (0.04 mm / texel)
+        RAIN_VISOR_LAYER_H2B2_SCALE_BALAKLAVA = 21,
+        RAIN_VISOR_LAYER_H2B2_CONTRAST = 0.7,         -- (txDiffuse lum / mean)^this
+        RAIN_VISOR_LAYER_H2B2_BUMP = 0.6,             -- clump bump strength
+        RAIN_VISOR_LAYER_H2B2_FUZZ = 1.0,             -- x1.2: warm fuzz glow of the sunlit fleece
+        RAIN_VISOR_LAYER_H2B2_GLINT = 1.0,            -- x4: strand glints
+        RAIN_VISOR_LAYER_H2B2_FORWARD = 1.0,          -- x0.8: backlit strands
+        RAIN_VISOR_LAYER_H2_SUN_OFFSET = 0.0015,     -- ray origin offset along the normal (m), against self-shadow acne
         -- S1 COAT SCRATCH / DUST (TRAIL_REVIEW3 sections 103-106): texture/GLASS/FX/coat_scratch.dds on GLASS_COAT_FX
         RAIN_VISOR_LAYER_SCRATCH = true,
         RAIN_VISOR_LAYER_SCRATCH_PREVIEW = 0,       -- 0 off / 1 S0 texture (sharp) + coat UV grid / 2 lod heatmap
@@ -5917,11 +5990,17 @@ local function loadMaterialParams(editor)
 
         if paramDef.type == 'float' then
 
-            entry.value = 
-                tonumber(rawValue) 
+            entry.value =
+                tonumber(rawValue)
                 or 0.0
+            -- TRAIL_REVIEW3 section 128: H2 holds some native terms at 0 at runtime; read the authored value, so
+            -- "Reload from material" + "Apply & save" never writes the runtime 0 into settings_mats.ini
+            local optics = rainDynamicSceneCopyState.cachedOptics
+            local authored = optics and optics.authoredValue
+                and optics:authoredValue(editor.meshName, paramDef.name)
+            if authored ~= nil then entry.value = authored end
 
-        elseif paramDef.type == 'bool' then            
+        elseif paramDef.type == 'bool' then
 
             if type(rawValue) == 'boolean' then
 
@@ -12804,6 +12883,21 @@ rainDynamicSceneCopyState.visorLayerParamUI = function(editor, item)
     elseif item.kind == 3 then
         rainDynamicSceneCopyState.cachedOptics:ui()
         ck('INT rim optics (R2h: inner-liner step + cliff / gentle lens)', 'RAIN_VISOR_LAYER_OPTICS')
+        ui.separator()
+        ck('V-D0 whole-visor defocus (image-space bokeh, our thin-lens CoC; TRAIL_REVIEW3 section 142)', 'RAIN_VISOR_LAYER_VD')
+        if r.RAIN_VISOR_LAYER_VD == true then
+            sl('  entrance pupil A (mm)', 'RAIN_VISOR_LAYER_VD_APERTURE_MM', 0.0, 4.0, '%.2f')
+            sl('  focus distance zf (m)', 'RAIN_VISOR_LAYER_VD_FOCUS_M', 0.03, 2.0, '%.3f')
+            sl('  strength (x CoC)', 'RAIN_VISOR_LAYER_VD_GAIN', 0.0, 3.0, '%.2f')
+            sl('  max CoC radius (px)', 'RAIN_VISOR_LAYER_VD_MAX_PX', 2.0, 120.0, '%.0f')
+            sl('  taps', 'RAIN_VISOR_LAYER_VD_TAPS', 4.0, 48.0, '%.0f')
+            sl('  near-content depth slack (x visor distance)', 'RAIN_VISOR_LAYER_VD_NEAR_SLACK', 1.0, 4.0, '%.2f')
+            ck('  exclude the INT rim lens body (section 141)', 'RAIN_VISOR_LAYER_VD_EXCLUDE_RIM')
+            sl('  coverage estimate threshold (only without RainFX2 cover; 0 = additive)', 'RAIN_VISOR_LAYER_VD_COVER', 0.0, 1.0, '%.2f')
+            sl('  debug: 0 off / 1 CoC (R visor, G opaque depth, B opaque near) / 2 kept sharp: rim + haze (blue = visor) / 3 near coverage / 4 visor layer (difference x4) / 5 visor layer coverage / 6 G-buffer as used (R distance / 0.3 m, G kept, B coverage; grey = housing in front, black = no visor)', 'RAIN_VISOR_LAYER_VD_DEBUG', 0.0, 6.0, '%.0f')
+            ui.textWrapped('  '..(rainDynamicSceneCopyState.visorDefocus.status or 'V-D0 pending'))
+        end
+        ui.separator()
         -- A/B (E7 review): the pre-GLASS-ORDER-1 order -- INT right after rain, EXT last; both captures before EXT
         if ui.checkbox('EXT band drawn last (pre GLASS-ORDER-1 order, A/B)', r.RAIN_VISOR_LAYER_EXT_LAST == true) then
             r.RAIN_VISOR_LAYER_EXT_LAST = not r.RAIN_VISOR_LAYER_EXT_LAST
@@ -14806,9 +14900,17 @@ render.onSceneReady(rainDynamicSceneCopyState.nativeGlassPrepare)
 render.onSceneReady(function()
     local optics=rainDynamicSceneCopyState.cachedOptics
     if not cfg.RUNTIME.RAIN_VISOR_OPTICS_ENABLED then
-        if optics.mask or optics.hit then optics:dispose() end;return
+        if optics.mask or optics.hit then optics:dispose() end
+        if optics.dofCam then pcall(function() optics.dofCam:dispose() end);optics.dofCam=nil end   -- section 137
+        return
     end
     optics.pending=false
+    -- E-1 (TRAIL_REVIEW3 section 131): CSP cloth shader on the fabric / balaclava -- material only, so it runs before the
+    -- idle return below (the A/B toggle must also restore while the INT glass is hidden)
+    local okD,errD=pcall(optics.updateDofTest,optics)   -- D-N0 (section 137)
+    if not okD then optics.dofStatus='D-N0 error: '..tostring(errD) end
+    local okC,errC=pcall(optics.updateCspCloth,optics)
+    if not okC then optics.cspError=tostring(errC) end
     -- PERF-8: bake / probe / native source feed only optics:draw, which returns before drawing for exactly this
     -- condition (visor_optics.lua st:draw) -> no updates (nothing disposed: showing the mesh resumes from the cache).
     local ed=rainDynamicSceneCopyState.e1SourceEditor('GLASS_INT_FX')
@@ -14816,6 +14918,9 @@ render.onSceneReady(function()
     optics.idle=false
     local m=rainDynamicSceneCopyState.measure   -- PERF-6 probe (same helper as 'Native glass mask')
     local ok,err=pcall(function() m('E7/bake',optics.updateBake,optics);m('E7/probe',optics.updateExternalProbe,optics);m('E7/native source',optics.updateNativeSource,optics) end)   -- PERF-13: measure adds CPU to the profile table
+    -- H2a (TRAIL_REVIEW3 section 122): housing sun visibility; its own pcall so a failure leaves the engine sun restored
+    local okS,errS=pcall(m,'E7/H2 sun visibility',optics.updateSunVis,optics)
+    if not okS then pcall(optics.restoreNativeSun,optics);optics.sunVisStatus='H2 sun error: '..tostring(errS) end
     optics.error=not ok and ('Optics update: '..tostring(err)) or nil
 end)
 rainDynamicSceneCopyState.visorProbeEnsure = function()
@@ -15014,6 +15119,39 @@ rainDynamicSceneCopyState.visorLayerDepthClaim = function()
     vl.claimDrawn=n
     render.setDepthMode(render.DepthMode.ReadOnly)
 end
+-- V-D1b (docs/RAINFX_V2_TRAIL_REVIEW3.md section 148): the glass items of the 'post' stack (after the rain marker: drawn after
+-- the defocus background B) once more with LAYER_VD_COVER -> their own alpha added into B of the visor-defocus G-buffer.
+-- Same params as this frame's colour draw (like the O1 claim); no depth (housing in front is rejected by the defocus pass).
+rainDynamicSceneCopyState.visorLayerCoverDraw = function()
+    local vl=rainDynamicSceneCopyState.visorLayer
+    if not vl.defs or not vl.shader then return 0 end
+    local n,afterRain=0,false
+    render.setBlendMode(render.BlendMode.BlendAdd)
+    render.setDepthMode(render.DepthMode.Off)
+    for _,item in ipairs(vl.defs.glass) do
+        if item.rain then afterRain=true
+        elseif afterRain and item.params and item.mesh then
+            local p=item.params
+            local e=rainDynamicSceneCopyState.visorLayerEditor(item.mesh)
+            if e and e.targetMesh and #e.targetMesh>0 and e.visible~=false then
+                local d=item.coverParams
+                if not d or d.srcShader~=vl.shader then
+                    d={srcShader=vl.shader,shader='#define LAYER_VD_COVER 1\n'..vl.shader,transform='original',async=true}
+                    item.coverParams=d
+                end
+                d.mesh=p.mesh;d.textures=p.textures;d.values=p.values
+                render.setCullMode(item.two and render.CullMode.None or render.CullMode.Back)
+                e.targetMesh:setVisible(true,false)
+                local ok,res=pcall(render.mesh,d)
+                e.targetMesh:setVisible(false,false)
+                if ok and res~=false then n=n+1 end
+                if not ok then vl.coverErr=item.mesh..': '..tostring(res) end
+            end
+        end
+    end
+    render.setCullMode(render.CullMode.None)
+    return n
+end
 rainDynamicSceneCopyState.visorSceneStack = function(phase)
     local r = cfg.RUNTIME
     if not r.RAIN_VISOR_SCENE_STACK or r.RAIN_VISOR_OVERLAY then return end
@@ -15070,6 +15208,14 @@ rainDynamicSceneCopyState.visorSceneStack = function(phase)
         render.setDepthMode(render.DepthMode.Normal)
         for _, item in ipairs(vl.defs.housing) do
             if rainDynamicSceneCopyState.visorLayerDrawItem(item, sov)==false then drawReady=false end
+        end
+        -- H1 opening fill (section 114): additive light through the opening on the native housing
+        if r.RAIN_VISOR_LAYER_H1_FILL ~= false and r.RAIN_VISOR_OPTICS_ENABLED then
+            local co = rainDynamicSceneCopyState.cachedOptics
+            local okF, errF = pcall(rainDynamicSceneCopyState.measure, 'Glass/H1 opening fill', co.drawFill, co)
+            co.fillError = not okF and tostring(errF) or nil
+            render.setBlendMode(render.BlendMode.Opaque)
+            render.setDepthMode(render.DepthMode.Normal)
         end
     end
     local afterRain = false
@@ -15136,6 +15282,146 @@ end
 
 -- Glass and the routing test also draw while rain initialization/compilation
 -- is pending or rain is off. Their geometry does not depend on rain atlases.
+-- V-D0 WHOLE-VISOR DEFOCUS (docs/RAINFX_V2_TRAIL_REVIEW3.md sections 139-142, roadmap 8): after every visor layer and the
+-- depth writes (RainFX2 water depth, O1 claim), copy the composed HDR frame and redraw the GLASS_INT_FX pixels with an
+-- image-space gather (shaders/visorDefocus.hlsl): engine-DOF-like result, our thin-lens CoC (A, zf, gain), the INT rim lens
+-- body excluded. Called at the end of both visor paths (glassFallback / RainFX2 and the legacy dynamic-drop path).
+rainDynamicSceneCopyState.visorDefocus = {}
+-- V-D0b (section 143): 'dynamic::depth' read from a Lua shader is the depth BEFORE the transparent stage -- the water
+-- depth pass / O1 claim (written in it) were invisible to V-D0 (game: only the opaque rubber band classified near). The visor
+-- content is therefore the DIFFERENCE between the composed frame and this copy taken right after the 'pre' stack.
+rainDynamicSceneCopyState.vdCanvas = function(st,key,w,h)   -- field, not a local: the main chunk is at the 200-local limit
+    if st[key] and (st[key..'W']~=w or st[key..'H']~=h) then st[key]:dispose();st[key]=nil end
+    if not st[key] then
+        st.mips=math.floor(math.log(math.max(w,h))/math.log(2))+1
+        st[key]=ui.ExtraCanvas(vec2(w,h),st.mips,render.AntialiasingMode.None,render.TextureFormat.R16G16B16A16.Float)
+        st[key]:setName('V-D0 '..key);st[key..'W']=w;st[key..'H']=h
+    end
+    return st[key]
+end
+rainDynamicSceneCopyState.visorDefocusCaptureBg = function(viewKey)
+    local st=rainDynamicSceneCopyState.visorDefocus
+    if cfg.RUNTIME.RAIN_VISOR_LAYER_VD~=true then
+        if st.bg then st.bg:dispose();st.bg=nil end
+        return
+    end
+    if viewKey and st.bgViewKey==viewKey then return end
+    local size=render.getRenderTargetSize()
+    local bg=rainDynamicSceneCopyState.vdCanvas(st,'bg',math.floor(size.x),math.floor(size.y))
+    if bg:copyFrom('dynamic::hdr')==false or bg:mipsUpdate()==false then st.bgReady=false;return end
+    st.bgReady=true;st.bgViewKey=viewKey
+end
+-- V-D1a (section 146): SCREEN-SPACE pass. INT_FX is one glass region; drawing the defocus on it cut the lower fabric
+-- housing at the INT footprint (section 145). After the composed copy (S) the HDR target is borrowed as a visor G-buffer
+-- (cleared, GLASS_RAINFX then GLASS_INT_FX write R = visor distance, G = rim lens body), copied, and the fullscreen pass
+-- rewrites the whole frame from S. If the pass cannot draw (async compile) the frame is restored from S.
+rainDynamicSceneCopyState.visorDefocus.clearShader='float4 main(PS_IN pin) { return float4(0.0, 0.0, 0.0, gVDInvSize.x * 0.0); }'
+rainDynamicSceneCopyState.visorDefocus.restoreShader='float4 main(PS_IN pin) { return float4(txVDSource.SampleLevel(samPointClamp, pin.PosH.xy * gVDInvSize, 0).rgb, 1.0); }'
+rainDynamicSceneCopyState.visorDefocusDraw = function(viewKey)
+    local st=rainDynamicSceneCopyState.visorDefocus
+    local r=cfg.RUNTIME
+    if r.RAIN_VISOR_LAYER_VD~=true then
+        for _,k in ipairs({'src','bg','gb'}) do if st[k] then st[k]:dispose();st[k]=nil end end
+        st.status='V-D off';return
+    end
+    if viewKey and st.viewKey==viewKey then return end
+    local eR=rainDynamicSceneCopyState.e1SourceEditor('GLASS_RAINFX')
+    local eI=rainDynamicSceneCopyState.e1SourceEditor('GLASS_INT_FX')
+    local function usable(e) return e and e.targetMesh and #e.targetMesh>0 and e.visible~=false end
+    if not usable(eR) and not usable(eI) then st.status='V-D1a: no visor mesh (GLASS_RAINFX / GLASS_INT_FX)';return end
+    local size=render.getRenderTargetSize();local w,h=math.floor(size.x),math.floor(size.y)
+    local mk=rainDynamicSceneCopyState.vdCanvas
+    mk(st,'src',w,h);mk(st,'gb',w,h)
+    if not st.bgReady or not st.bg or st.bgW~=w then st.status='V-D1a: background copy pending';return end
+    if st.src:copyFrom('dynamic::hdr')==false or st.src:mipsUpdate()==false then st.status='V-D1a: copy pending';return end
+    if not st.shader then
+        local f=assert(io.open(appFolder..'/shaders/visorDefocus.hlsl','rb'));st.shader=f:read('*a');f:close()
+    end
+    local sim=ac.getSim()
+    local p=st.params
+    if not p then
+        p={async=true,blendMode=render.BlendMode.Opaque,depthMode=render.DepthMode.Off,shader=st.shader,textures={},values={}}
+        st.params=p
+        st.gParams={transform='original',async=true,shader='#define VD_GBUFFER 1\n'..st.shader,textures={},values={}}
+        st.clearParams={async=false,blendMode=render.BlendMode.Opaque,depthMode=render.DepthMode.Off,shader=st.clearShader,textures={},values={gVDInvSize=vec2(1,1)}}
+        st.restoreParams={async=false,blendMode=render.BlendMode.Opaque,depthMode=render.DepthMode.Off,shader=st.restoreShader,
+            textures={txVDSource=false},values={gVDInvSize=vec2(1,1)}}
+    end
+    local v=p.values
+    v.gVDInvSize=vec2(1/w,1/h)
+    v.gVDNear=sim.cameraClipNear or .0035;v.gVDFar=sim.cameraClipFar or 30000
+    v.gVDReversed=r.RAIN_DYNAMIC_SHOT_TONE_FRAME_DEPTH_REVERSED and 1 or 0
+    v.gVDApertureMM=r.RAIN_VISOR_LAYER_VD_APERTURE_MM or 1.2
+    v.gVDFocusM=r.RAIN_VISOR_LAYER_VD_FOCUS_M or .12
+    v.gVDFocalPx=.5*h/math.tan(math.rad(sim.cameraFOV)*.5)
+    v.gVDGain=r.RAIN_VISOR_LAYER_VD_GAIN or 1
+    v.gVDMaxPx=r.RAIN_VISOR_LAYER_VD_MAX_PX or 48
+    v.gVDTaps=math.floor((r.RAIN_VISOR_LAYER_VD_TAPS or 24)+.5)
+    v.gVDNearSlack=r.RAIN_VISOR_LAYER_VD_NEAR_SLACK or 1.5
+    v.gVDMaxLod=st.mips-1
+    -- section 141: exclusion only exists while the INT rim optics are drawn (same step width as the rim shader)
+    v.gVDRimOn=(r.RAIN_VISOR_LAYER_OPTICS~=false and r.RAIN_VISOR_LAYER_VD_EXCLUDE_RIM~=false) and 1 or 0
+    v.gVDCover=r.RAIN_VISOR_LAYER_VD_COVER or 0.25
+    v.gVDDebug=math.floor((r.RAIN_VISOR_LAYER_VD_DEBUG or 0)+.5)
+    local rp=st.restoreParams
+    rp.textures.txVDSource=st.src;rp.values.gVDInvSize=v.gVDInvSize
+    local function finish(status)
+        render.setBlendMode(render.BlendMode.BlendAccurate)
+        render.setDepthMode(render.DepthMode.ReadOnly)
+        st.status=status
+    end
+    -- 1. borrow the HDR target: clear, visor G-buffer (RAINFX = outer surface with the drops; INT over it: rim lens body)
+    render.fullscreenPass(st.clearParams)
+    render.setBlendMode(render.BlendMode.Opaque)
+    render.setDepthMode(render.DepthMode.Off)
+    render.setCullMode(render.CullMode.None)
+    local g=st.gParams
+    g.textures.txVDRim=appFolder..'/texture/GLASS/FX/int_rim.dds'
+    g.values.gVDRimStepTex=r.RAIN_VISOR_LAYER_RIM_STEP_TEX or .86
+    local gDrawn,gErr=0,nil
+    for _,item in ipairs({{eR,0},{eI,1}}) do
+        local e=item[1]
+        if usable(e) then
+            g.mesh=e.targetMesh;g.values.gVDGRim=item[2]*v.gVDRimOn
+            e.targetMesh:setVisible(true,false)
+            local ok,res=pcall(render.mesh,g)
+            e.targetMesh:setVisible(false,false)
+            if ok and res~=false then gDrawn=gDrawn+1 elseif not ok then gErr=tostring(res) end
+        end
+    end
+    -- V-D1b (section 148): real coverage (B) / surface scatter kept sharp (G) from the layers drawn after B, added
+    local nCover=rainDynamicSceneCopyState.visorLayerCoverDraw()
+    local rfx2=rainDynamicSceneCopyState.rainfx2Active()
+    local water='off'
+    if rfx2 then
+        local okW,resW=pcall(rainDynamicSceneCopyState.measure,'Glass/V-D cover RainFX2',rfx2.draw,rfx2,st.src,viewKey,'cover')
+        water=okW and (resW==true and 'drawn' or 'pending') or ('error '..tostring(resW))
+    end
+    -- the water coverage decides the mode: without it (legacy drops, RainFX2 off / compiling) the V-D0c estimate stays
+    v.gVDCoverMode=water=='drawn' and 1 or 0
+    render.setBlendMode(render.BlendMode.Opaque)
+    render.setDepthMode(render.DepthMode.Off)
+    local gOk=gDrawn>0 and st.gb:copyFrom('dynamic::hdr')~=false
+    -- 2. the defocus pass rewrites the whole frame; otherwise put S back
+    local ok,res=false,false
+    if gOk then
+        p.textures.txVDSource=st.src;p.textures.txVDBack=st.bg;p.textures.txVDGeom=st.gb
+        p.textures.txVDDepth='dynamic::depth'
+        ok,res=pcall(render.fullscreenPass,p)
+    end
+    if not ok or res==false then
+        render.fullscreenPass(rp)
+        st.bgReady=false
+        finish(not ok and gOk and ('V-D1b error: '..tostring(res)) or gErr and ('V-D1b G-buffer error: '..gErr)
+            or 'V-D1e: shader compiling (frame restored)')
+        return
+    end
+    st.viewKey=viewKey
+    st.bgReady=false   -- the next view captures its own background
+    finish(string.format('V-D1e: drawn | G-buffer %d mesh(es), cover %d layer(s), water %s (%s) | A %.2f mm, focus %.3f m, gain %.2f, max %.0f px, %d taps, f %.0f px',
+        gDrawn,nCover,water,v.gVDCoverMode>0 and 'real coverage' or 'estimated coverage',
+        v.gVDApertureMM,v.gVDFocusM,v.gVDGain,v.gVDMaxPx,v.gVDTaps,v.gVDFocalPx))
+end
 rainDynamicSceneCopyState.glassFallback = function()
     local st=rainDynamicSceneCopyState;local r=cfg.RUNTIME;local sim=ac.getSim()
     if (st.offscreenCaptureActive or 0)>0 then return end
@@ -15165,6 +15451,10 @@ rainDynamicSceneCopyState.glassFallback = function()
                 vl.fallbackSourceFrame=sim.frame;vl.fallbackSourceViewKey=viewKey
             end
             if st.visorLayer.preViewKey~=viewKey then st.measure('Glass/stack pre',st.visorSceneStack,'pre') end
+            -- V-D0b (section 143): background for the difference layer = the frame after 'pre' (housing, COAT tint), before
+            -- the water and the 'post' layers
+            local okB,errB=pcall(st.measure,'Glass/V-D background',st.visorDefocusCaptureBg,viewKey)
+            if not okB then st.visorDefocus.status='V-D0 background error: '..tostring(errB) end
             -- RainFX v2: water between glass 'pre' (housing, COAT) and 'post' (EXT band, INT).
             local rfx2=st.rainfx2Active()   -- PERF-1: off with the GLASS_RAINFX mesh (KN5 Visible)
             if rfx2 then   -- LIFE-1: a RainFX failure must never skip the glass 'post' stack (E2/E3, INT, EXT)
@@ -15174,6 +15464,9 @@ rainDynamicSceneCopyState.glassFallback = function()
             st.measure('Glass/stack post',st.visorSceneStack,'post')
             -- Depth after 'post' so the same-surface EXT is not rejected; later car glass cannot blend over water.
             if rfx2 then local okD,errD=pcall(st.measure,'RainFX2 draw/depth',rfx2.draw,rfx2,vl.fallbackSource,viewKey,true);if not okD then rfx2.err='Depth: '..tostring(errD) end end
+            -- V-D0 (section 142): last, after every visor layer and both depth writes
+            local okV,errV=pcall(st.measure,'Glass/V-D defocus',st.visorDefocusDraw,viewKey)
+            if not okV then st.visorDefocus.status='V-D0 error: '..tostring(errV) end
         end)
         if not ok then st.visorLayer.err='Glass fallback: '..tostring(err) end
     end
@@ -16223,6 +16516,10 @@ float4 main(PS_IN pin)
     local sceneStackOk,sceneStackResult = pcall(rainDynamicSceneCopyState.measure,'Glass pre',rainDynamicSceneCopyState.visorSceneStack,'pre')
     if not sceneStackOk then rainDynamicSceneCopyState.visorLayer.err='Glass pre: '..tostring(sceneStackResult) end
     sceneStackOk=sceneStackOk and sceneStackResult~=false
+    if sceneStackOk then   -- V-D0b (section 143): difference-layer background, after 'pre'
+        local okB,errB=pcall(rainDynamicSceneCopyState.measure,'Glass/V-D background',rainDynamicSceneCopyState.visorDefocusCaptureBg,drawViewKey)
+        if not okB then rainDynamicSceneCopyState.visorDefocus.status='V-D0 background error: '..tostring(errB) end
+    end
     if not cfg.RUNTIME.RAIN_DYNAMIC_DROP_DEPTH_OFF and not cfg.RUNTIME.RAIN_DYNAMIC_DROP_UV_DEBUG then
         rainDynamicSceneCopyState.measure('Rain occlusion',rainDynamicSceneCopyState.rainOcclusionUpdate)
         dropMeshParams.textures.txDynamicOcclusion=rainDynamicSceneCopyState.rainOcclusion
@@ -16269,6 +16566,11 @@ float4 main(PS_IN pin)
         dropMeshParams.values.gDynamicDropDepthOnly = 0.0
         render.setDepthMode(render.DepthMode.ReadOnly)
         render.setBlendMode(render.BlendMode.BlendAccurate)
+    end
+    -- V-D0 (section 142): whole-visor defocus, last on this path too
+    if sceneStackOk then
+        local okV,errV=pcall(rainDynamicSceneCopyState.measure,'Glass/V-D defocus',rainDynamicSceneCopyState.visorDefocusDraw,drawViewKey)
+        if not okV then rainDynamicSceneCopyState.visorDefocus.status='V-D0 error: '..tostring(errV) end
     end
     if cfg.RUNTIME.RAIN_DYNAMIC_DROP_DRAW_AT_SMOKE_DEBUG
         and dynamicDrawn

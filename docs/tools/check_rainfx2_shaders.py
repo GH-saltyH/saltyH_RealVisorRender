@@ -82,6 +82,7 @@ PASSES = [  # name, template, files, textures, defines
     ('msk', 'ui.fx', ['msk.hlsl'], MSK_TEXTURES, ''),
     ('visor', 'mesh.fx', ['cand.hlsl', 'visor.hlsl'], VISOR_TEXTURES, ''),
     ('visor_depth', 'mesh.fx', ['cand.hlsl', 'visor.hlsl'], VISOR_TEXTURES, '#define R2_DEPTH_ONLY 1\n'),
+    ('visor_vdcover', 'mesh.fx', ['cand.hlsl', 'visor.hlsl'], VISOR_TEXTURES, '#define R2_VD_COVER 1\n'),   # V-D1b (TRAIL_REVIEW3 section 148)
 ]
 
 

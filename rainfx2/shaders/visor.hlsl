@@ -26,6 +26,9 @@
 // from a thin lens: c_mm = A |zf - z| / zf on the visor, c_px = c_mm / (mm per px);
 // z = camera distance of this visor pixel -> near the lens (right) blurs, far (left) sharp.
 // #define R2_DEPTH_ONLY 1 -> same coverage, writes depth only where water is solid.
+// #define R2_VD_COVER 1 -> V-D1b (docs/RAINFX_V2_TRAIL_REVIEW3.md section 148): the visor defocus G-buffer, added (BlendAdd):
+//   G = surface scatter (haze veil / film / spray: kept sharp by the defocus), B = occluding water coverage (drops, film,
+//   pieces, unresolved-lens layer). No colour: the scene / lens colour code is dead and compiled out.
 
 float4 r2VisorTap(Texture2D tx, float2 t) {
     uint w = 1u, h = 1u;
@@ -682,8 +685,14 @@ float4 main(PS_IN pin) {
     float3 posC = mul(pin.PosL, (float3x3)gR2ObjToWorld) + (gR2ObjToWorld[3].xyz - gR2CamPos);
     float3 posW = posC + gR2CamPos;
     float z = length(posC);
+#ifdef R2_INSHADER_DEFOCUS
     float cocMM = gR2ApertureMM * abs(gR2FocusM - z) / max(gR2FocusM, 1e-3);
     float cocPx = gR2LookLab > 0.5 ? 0.0 : cocMM / pixMM;   // rev23 look lab: no defocus
+#else
+    // V-D2 (docs/RAINFX_V2_TRAIL_REVIEW3.md section 154): the whole-visor defocus V-D blurs the drops; the in-shader D-A / D-C
+    // paths (4-tap lens gather, CoC edge / peak, CoC mips) compile out -- R2_INSHADER_DEFOCUS brings them back for comparison
+    float cocMM = 0.0, cocPx = 0.0;
+#endif
 
     float2 sp = pin.PosH.xy * gR2InvRT;
     float aspect = gR2InvRT.x / max(gR2InvRT.y, 1e-9);    // H / W
@@ -719,7 +728,11 @@ float4 main(PS_IN pin) {
     float2 pc = t * gR2Cells;
     int2 c0 = int2(floor(pc));
     int2 size = int2(gR2Cells);
+#ifdef R2_INSHADER_DEFOCUS
     bool multi = gR2DefocusMode > 0.5 && cocPx > 1.0;          // D-A only where it blurs
+#else
+    const bool multi = false;
+#endif
     float rbPx = 0.5 * cocPx;
     float2 oT[4], dqT[4];
     float rot = 6.2831853                                     // R-img5: IGN rotation again (the crosshatch was fp32 world precision, R-img4)
@@ -935,7 +948,7 @@ float4 main(PS_IN pin) {
                     if (ex > 0.5 && hP > hMic) { hMic = hP; gMic = mul(g, R) * gR2MicroRefract; rMic = rP; }
                     // defocus: a blurred piece is a low-contrast disc (D-C peak min(1, (a / rb)^2)), not removed
                     float rbM = 0.5 * cocMM;
-                    add *= rbM > 1e-4 ? saturate(gR2MicroA50MM * sK * gR2MicroA50MM * sK / (rbM * rbM)) : 1.0;
+                    add *= rbM > 1e-4 ? saturate(gR2MicroA50MM * sK * gR2MicroA50MM * sK / max(rbM * rbM, 1e-8)) : 1.0;
                 } else {
                     float3 n = float3(m.xy * 2.0 - 1.0, 0.0);
                     n.z = sqrt(saturate(1.0 - dot(n.xy, n.xy)));
@@ -978,7 +991,7 @@ float4 main(PS_IN pin) {
             if (kM == 0) { RW += float2(rMic, sTm) * wM; HW += wM; }
         }
     }
-#ifndef R2_DEPTH_ONLY
+#if !defined(R2_DEPTH_ONLY) && !defined(R2_VD_COVER)
     if (tightMiss > 0.5) return float4(8.0, 0.0, 0.0, 1.0);                  // PERF-7 verify: a skipped drop contributed
 #endif
     if (gR2PerfProbe > 1.5) { if (P > 2.0) return float4(P, 0, 0, 0); discard; }   // PERF-6 probe: keep the union live, draw nothing
@@ -1009,7 +1022,7 @@ float4 main(PS_IN pin) {
         cDrop = r2DropLens(U, GI, Rmm, sth, pxU, pxV, pixMM, sp, offF, filmMip,
                            max(1.5, cocPx), cocPx, 1.0, aspect, vw, float4(sHOn ? 1.0 : 0.0, sHa[0], sGHa[0]), cov);
         float rb = 0.5 * cocMM;
-        float peak = rb > 1e-4 ? saturate(Rmm * Rmm / (rb * rb)) : 1.0;
+        float peak = rb > 1e-4 ? saturate(Rmm * Rmm / max(rb * rb, 1e-8)) : 1.0;
         cov *= peak;
     }
     // Drops sink into a thick film: their own outline fades.
@@ -1098,7 +1111,9 @@ float4 main(PS_IN pin) {
         veil *= 1.0 - microD;
         scat = 1.0 - (1.0 - scat) * (1.0 - gR2HazeK * veil);
     }
+#ifndef R2_VD_COVER
     if (hazeMiss) return float4(8.0, 0.0, 0.0, 1.0);
+#endif
     // H3: the scatter (film / spray / veil) is not drawn over a micro piece either
     scat *= 1.0 - microD;
     // rev47j (rev47i review: the veil covered the drops at speed): micro haze and film lie BETWEEN the
@@ -1130,6 +1145,9 @@ float4 main(PS_IN pin) {
     // Composite the scatter over everything below (alpha blending: out = src*A + dst*(1-A)).
     // Wanted: (col*a + dst*(1-a))*(1-s) + amb*s  ->  A = a + s - a*s, src = (col*a*(1-s) + amb*s) / A.
     a = saturate(a);
+#ifdef R2_VD_COVER
+    return float4(0.0, saturate(scat), a, 1.0);
+#endif
     float aOut = a + scat - a * scat;
     col = (col * a * (1.0 - scat) + amb * scat) / max(aOut, 1e-4);
     a = aOut;

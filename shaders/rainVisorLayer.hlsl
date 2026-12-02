@@ -588,6 +588,9 @@ float4 main(PS_IN pin)
 #ifdef LAYER_DEPTH_CLAIM
     clip(c.a - gLayerDepthClaimA);
     return float4(0, 0, 0, 0);
+#elif defined(LAYER_VD_COVER)
+    // V-D1b (docs/RAINFX_V2_TRAIL_REVIEW3.md section 148): the layer's own coverage into the visor-defocus G-buffer (B, added)
+    return float4(0, 0, saturate(c.a), 1);
 #else
     return c;
 #endif
