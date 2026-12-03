@@ -127,8 +127,19 @@ float4 main(PS_IN pin) {
     if(gEAKnit>.5) brdf+=gEAKnitFuzz*.25*pow(1-nv,3)*knitAlbedo*occ;
     float3 added=gEASun*nl*dv*brdf*3.14159265*gEAGain;              // x pi: the engine's ksDiffuse convention (H2a)
 
+    // L1 (section 186): the helmet's bounce light, uniform irradiance E (fraction of the sun's) from the opening flux pass
+    // (visorL1Scatter.hlsl, 1x1 mip), on this pixel's own albedo; zero while the car / halo shades the opening (engine shadow
+    // at the helmet centre toward the sun, like vFar). No N.L: it arrives from every side of the cavity.
+    float3 l1=0;
+    if(gL1On>.5) {
+        float3 source=txL1Scatter.SampleLevel(samLinearClamp,float2(.5,.5),gL1Lod).rgb;
+        float vOpen=gEAFarDist>0 ? engineShadowVis(gL1OpenRel+L*gEAFarDist,L,L,1) : 1;
+        l1=gEASun*source*gL1Norm*vOpen*albedo*gL1Gain;
+    }
+
+    if(gEA1Debug>3.5) return float4(l1*gL1DebugGain,1);              // 4: L1 scatter only (x debug gain)
     if(gEA1Debug>2.5) return float4(albedo/max(gEAAlbedo,1e-3)*saturate(dot(n,L))*.5,1);  // 3: fibre structure (lit as if fully sunlit)
     if(gEA1Debug>1.5) return float4(added,1);                       // 2: the added light only
     if(gEA1Debug>.5) return float4(vBVH,vEng,vFar,1);               // 1: R BVH / G engine / B far occluders
-    return float4(added,1);
+    return float4(added+l1,1);
 }

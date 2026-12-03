@@ -742,6 +742,9 @@ return function(d)
                 p.textures.txFillHit=self.dirHit;p.textures.txFillSurface=self.dirSurface
                 p.textures.txFillSH=self.shDA;p.textures.txFillAO=self.aoDA
                 p.textures.txFillDiffuse=root..((material and material.txDiffuse) or 'neutral_normal.png')
+                -- section 191 (R1): the band's own normal map (same file as the KN5 BODY_GLASSLINE_2K_txNormal)
+                local bandNM=id==2 and (r.RAIN_VISOR_LAYER_BAND_NM or 1.0) or 0
+                p.textures.txFillNormal=bandNM>0 and (root..'rubber_txNormal.dds') or false
                 local v=p.values
                 v.gOptEye=sim.cameraPosition;v.gOptPose=pose;v.gOptPoseInverse=inverse
                 v.gOptBakePose=self.bakePose;v.gOptBakeEye=self.bakeEye;v.gOptBakeView=self.view;v.gOptBakeProjection=self.projection
@@ -751,11 +754,20 @@ return function(d)
                 v.gFillKs=math.max(property(ref,'ksSpecular',0),0)
                 local exponent=math.max(property(ref,'ksSpecularEXP',16),0)
                 v.gFillSpecMip=math.min(math.max(math.sqrt(2/(exponent+2))*7,0),7)
+                local bandMip=r.RAIN_VISOR_LAYER_BAND_GLOSS_MIP or -1
+                if id==2 and bandMip>=0 then v.gFillSpecMip=bandMip end   -- section 191: band gloss sharpness override
+                v.gFillNM=bandNM;v.gFillNMFlipY=(r.RAIN_VISOR_LAYER_BAND_NM_FLIP_Y==true) and 1 or 0
+                -- section 192 (R1b): black rubber (Lambert + GGX) in the band's H2a sun instead of the native ksPerPixelNM terms
+                v.gBandMat=(id==2 and r.RAIN_VISOR_LAYER_BAND_MAT~=false) and 1 or 0
+                v.gBandAlbedo=r.RAIN_VISOR_LAYER_BAND_ALBEDO or .045
+                v.gBandRough=r.RAIN_VISOR_LAYER_BAND_ROUGH or .09
+                v.gBandF0=r.RAIN_VISOR_LAYER_BAND_F0 or .04
                 v.gFillGain=r.RAIN_VISOR_LAYER_H1_GAIN or 1.0
                 v.gFillMip=r.RAIN_VISOR_LAYER_H1_MIP or 3.0
                 -- C1e: sky gloss only on the hard surfaces (frame, rubber); fabric / face / balaclava read as matte
-                v.gFillSpec=(id<=2) and (r.RAIN_VISOR_LAYER_H1_SPEC or 1.0) or 0.0
-                v.gFillVisK=r.RAIN_VISOR_LAYER_H1_VIS_K or 2.0
+                -- section 189 (R0): the band (2) has its own gain for the A/B; the frame (1) keeps H1_SPEC
+                v.gFillSpec=(id==2) and (r.RAIN_VISOR_LAYER_H1_SPEC_BAND or 0.22) or (id==1) and (r.RAIN_VISOR_LAYER_H1_SPEC or 1.0) or 0.0
+                v.gFillVisK=r.RAIN_VISOR_LAYER_H1_VIS_K or 1.27
                 v.gFillBent=r.RAIN_VISOR_LAYER_H1_BENT or 1.0
                 v.gFillDebug=debug
                 v.gFillWiden=self.fillWiden or 1.6
@@ -840,6 +852,52 @@ return function(d)
     end
     -- E-A1 (TRAIL_REVIEW3 section 169): the sun the engine shadow map takes away from the E-1 (CSP cloth) housing, added
     -- back on top of the engine's shading: sun x N.L x max(0, BVH x far occluders - engine) x cloth BRDF (e1SunFill.hlsl).
+    -- L1 (TRAIL_REVIEW3 section 186): helmet bounce light. A grid of sun rays traced through the helmet BVH from outside
+    -- (visorL1Scatter.hlsl): the rays that land inside through the opening x visor transmission x albedo of the receiver,
+    -- averaged by the canvas mips; E-A1 reads the 1x1 mip as a uniform interior irradiance. Helmet frame (KN5 model space,
+    -- section 186 measurement): x +-0.14, y -0.19..0.14, z -0.19..0.17 m -> centre (0, -0.02, -0.01), disc radius 0.3 m.
+    local L1_CENTER=vec3(0,-.02,-.01)
+    local L1_RADIUS,L1_DISTANCE,L1_GRID=.3,.45,64
+    function st:updateL1Scatter(pose,sim)
+        if r.RAIN_VISOR_LAYER_L1~=true then
+            if self.l1Buf then self.l1Buf:dispose();self.l1Buf=nil end
+            self.l1Status='L1: off';return false
+        end
+        local light=(-sim.lightDirection):normalize()
+        if light.y<-.02 then self.l1Status='L1: sun below the horizon';return false end
+        if not self.l1Buf then
+            self.l1Mips=math.floor(math.log(L1_GRID)/math.log(2))+1
+            self.l1Buf=canvas(L1_GRID,L1_GRID,self.l1Mips)
+        end
+        local p=self.l1Params
+        if not p then
+            p={async=true,blendMode=render.BlendMode.Opaque,textures={},values={},
+                shader=shader('visorOpticsTrace')..'\n'..shader('visorL1Scatter')}
+            self.l1Params=p
+        end
+        bindScene(p,pose)
+        p.textures.txOptBandDiffuse=d.folder..'/texture/GLASS/FX/ext_txBand.png'
+        local v=p.values
+        v.gL1LightWorld=light;v.gL1CenterWorld=pose:transformPoint(L1_CENTER)
+        v.gL1Radius=L1_RADIUS;v.gL1Distance=L1_DISTANCE
+        -- receiver albedo by BVH id (2 rubber band, 3 fabric, 4 face / skin, 5 balaclava, 6 camera, 8 camera fabric)
+        local function rho(key,def) local a=r['RAIN_VISOR_LAYER_L1_RHO_'..key] or def;return a end
+        local skin=rho('FACE',.3)
+        v.gL1Rho2=vec3(1,1,1)*rho('RUBBER',.04);v.gL1Rho3=vec3(1,1,1)*rho('FABRIC',.08)
+        v.gL1Rho4=vec3(skin*1.35,skin*.95,skin*.75)   -- skin: warm, mean = the slider value
+        v.gL1Rho5=vec3(1,1,1)*rho('BALA',.12);v.gL1Rho6=vec3(1,1,1)*.04;v.gL1Rho8=vec3(1,1,1)*rho('FABRIC',.08)
+        if not ready(self.l1Buf:updateSceneWithShader(p)) then self.l1Status='L1: shader compiling';return false end
+        if self.l1Buf:mipsUpdate()==false then self.l1Status='L1: mips pending';return false end
+        -- E = P f / (A (1 - rho_mean f)), P = mean x disc area (square grid of side 2R)
+        local f=r.RAIN_VISOR_LAYER_L1_CLOSURE or .6
+        local area=r.RAIN_VISOR_LAYER_L1_AREA or .44
+        local rhoMean=r.RAIN_VISOR_LAYER_L1_RHO_MEAN or .11
+        self.l1Norm=(2*L1_RADIUS)^2*f/(area*math.max(1-rhoMean*f,.05))
+        self.l1OpenRel=pose:transformPoint(L1_CENTER)-sim.cameraPosition
+        self.l1Status=string.format('L1: drawn | %dx%d sun rays, closure %.2f, interior %.2f m2, rho mean %.2f -> E = %.3f x mean',
+            L1_GRID,L1_GRID,f,area,rhoMean,self.l1Norm)
+        return true
+    end
     -- Needs the H1 interior bake and the H2a BVH sun buffer (H1 opening fill + H2 sun on; fill / gloss gains may be 0).
     function st:drawSunFillEA1()
         if r.RAIN_VISOR_LAYER_EA1~=true then self.ea1Status='E-A1: off';return end
@@ -859,6 +917,7 @@ return function(d)
         local fx=d.folder..'/texture/GLASS/FX/'
         local ea2=r.RAIN_VISOR_LAYER_EA2~=false
         self.ea1Params=self.ea1Params or {}
+        local l1On=self:updateL1Scatter(pose,sim)==true
         local drawn=0
         for _,id in ipairs(CSP_IDS) do
             local name=names[id];local e=d.editor(name);local ref=e and e.targetMesh
@@ -890,6 +949,14 @@ return function(d)
                 p.textures.txEAKnitDiffuse=knit and knitTex..'balaklava_txDiffuse.png' or false
                 p.textures.txEAKnitNormal=knit and knitTex..'balaklava_txNormal.png' or false
                 local v=p.values
+                -- section 186: L1 bounce light (same pass)
+                p.textures.txL1Scatter=l1On and self.l1Buf or false
+                v.gL1On=l1On and 1 or 0
+                v.gL1Lod=(self.l1Mips or 1)-1
+                v.gL1Norm=self.l1Norm or 0
+                v.gL1Gain=r.RAIN_VISOR_LAYER_L1_GAIN or 1
+                v.gL1DebugGain=r.RAIN_VISOR_LAYER_L1_DEBUG_GAIN or 10
+                v.gL1OpenRel=self.l1OpenRel or vec3(0,0,0)
                 v.gEAKnit=knit and 1 or 0
                 v.gEAKnitNormal=mk(name,'EA_KNIT_NORMAL',1.57)
                 v.gEAKnitFlipY=mk(name,'EA_KNIT_FLIP_Y',false)==true and 1 or 0
@@ -1280,12 +1347,19 @@ return function(d)
         ui.text('H1 opening fill (sky / car light through the visor opening; bake shared by H2a / E-A1; section 114)')
         c=uiCheck('Opening fill',L..'H1_FILL',true) or c
         for _,s in ipairs({{'  fill gain (test range)','H1_GAIN',0,50,'%.2f'},{'  environment blur (cubemap mip)','H1_MIP',0,8,'%.1f'},
-            {'  sky gloss (rubber / frame) gain','H1_SPEC',0,4,'%.2f'},{'  gloss visibility sharpness','H1_VIS_K',.5,6,'%.2f'},
+            {'  sky gloss (frame) gain','H1_SPEC',0,4,'%.2f'},{'  sky gloss (rubber band) gain','H1_SPEC_BAND',0,20,'%.2f'},
+            {'  band normal map strength (0 = off; KN5 crease / end caps)','BAND_NM',0,3,'%.2f'},
+            {'  band gloss sharpness: cubemap mip (-1 = from ksSpecularEXP, 1.2)','BAND_GLOSS_MIP',-1,6,'%.1f'},{'  gloss visibility sharpness','H1_VIS_K',.5,6,'%.2f'},
             {'  bent-normal share','H1_BENT',0,1,'%.2f'},{'  albedo gamma (1 = CSP txDiffuse as stored)','H1_GAMMA',1,2.2,'%.2f'},
             {'  bake frustum widening (rebakes)','H1_WIDEN',1,2.5,'%.2f'},{'  direct bake trace range (m, rebakes)','H1_RANGE',.12,1,'%.2f'}}) do
             c=uiSlider(s[1],L..s[2],s[3],s[4],s[5]) or c
         end
-        c=uiSlider('  debug: 0 off / 1 fill only / 2 AO, refl vis, open / 3 coverage reasons / 4 H2 sun vis / 5 H2b',L..'H1_DEBUG',0,5,'%.0f',0,true) or c
+        c=uiCheck('  band normal map: flip Y',L..'BAND_NM_FLIP_Y',false) or c
+        c=uiCheck('  band rubber material (black albedo + rough GGX sun; off = native 13 % grey + Blinn 63)',L..'BAND_MAT',true) or c
+        c=uiSlider('    band albedo (native = 0.13)',L..'BAND_ALBEDO',0,.2,'%.3f',.045) or c
+        c=uiSlider('    band roughness (GGX)',L..'BAND_ROUGH',.05,1,'%.2f',.09) or c
+        c=uiSlider('    band F0',L..'BAND_F0',.01,.1,'%.3f',.04) or c
+        c=uiSlider('  debug: 0 off / 1 fill only / 2 AO, refl vis, open / 3 coverage reasons / 4 H2 sun vis / 5 H2b / 6 sky gloss only / 7 band normal map',L..'H1_DEBUG',0,7,'%.0f',0,true) or c
         ui.text(string.format('  interior bake %s (%d/42) | fill draws %d%s',self.fillReady and 'ready' or 'pending',self.fillStep or 0,
             self.fillDraws or 0,self.fillError and (' | '..self.fillError) or ''))
         ui.separator();ui.text('H2a housing sun (BVH helmet visibility; section 122)')
@@ -1312,15 +1386,30 @@ return function(d)
         end
         ui.separator();ui.text('E-A1 sun fill on the E-1 meshes: engine-shadowed sun added back (BVH x far occluders - engine; section 169)')
         c=uiCheck('E-A1 (needs H1 opening fill + H2 sun)',L..'EA1',false) or c
-        c=uiSlider('  gain',L..'EA1_GAIN',0,3,'%.2f',1) or c
+        c=uiSlider('  gain##ea1Gain',L..'EA1_GAIN',0,3,'%.2f',1) or c
         c=uiSlider('  far-occluder probe distance (m, 0 = off)',L..'EA1_FAR',0,1,'%.2f',.35) or c
-        c=uiSlider('  debug: 0 off / 1 R BVH G engine B far / 2 added light / 3 fibre structure',L..'EA1_DEBUG',0,3,'%.0f',0,true) or c
+        c=uiSlider('  debug: 0 off / 1 R BVH G engine B far / 2 added light / 3 fibre structure / 4 L1 scatter',L..'EA1_DEBUG',0,4,'%.0f',0,true) or c
         c=uiCheck('  E-A2: follow each mesh\'s normal detail / occlusion (off = smooth cloth, A/B)',L..'EA2',true) or c
         c=uiCheck('  E-A2: flip detail normal Y',L..'EA2_FLIP_Y',false) or c
         c=uiSlider('  E-A2 normal strength (x mesh detail intensity x 0.5)',L..'EA2_NORMAL',0,4,'%.2f',1) or c
         c=uiSlider('  E-A2 occlusion (txNormalDetail B)',L..'EA2_OCCLUSION',0,1,'%.2f',1) or c
         c=uiSlider('  E-A2 sheen N.V floor (rim)',L..'EA2_NV_FLOOR',0,1,'%.2f',.25) or c
         ui.textWrapped('  '..(self.ea1Status or 'E-A1: off'))
+        -- section 186: L1 bounce light, drawn in the E-A1 pass (needs E-A1 on)
+        ui.separator();ui.text('L1 helmet bounce light: sun entering the opening, bounced by face / balaclava / fabric (section 186)')
+        c=uiCheck('L1 scatter (in the E-A1 pass)',L..'L1',false) or c
+        if r[L..'L1']==true then
+            c=uiSlider('  gain##l1Gain',L..'L1_GAIN',0,10,'%.2f',1) or c
+            c=uiSlider('  cavity closure (share of bounced light kept inside)',L..'L1_CLOSURE',0,.95,'%.2f',.6) or c
+            c=uiSlider('  interior area (m2; bounce spread over it)',L..'L1_AREA',.1,1,'%.2f',.44) or c
+            c=uiSlider('  mean interior albedo (multi-bounce)',L..'L1_RHO_MEAN',0,.5,'%.2f',.11) or c
+            c=uiSlider('  albedo: face (skin, warm)',L..'L1_RHO_FACE',0,.6,'%.2f',.3) or c
+            c=uiSlider('  albedo: balaclava',L..'L1_RHO_BALA',0,.6,'%.2f',.12) or c
+            c=uiSlider('  albedo: fabric',L..'L1_RHO_FABRIC',0,.6,'%.2f',.08) or c
+            c=uiSlider('  albedo: rubber band',L..'L1_RHO_RUBBER',0,.6,'%.2f',.04) or c
+            c=uiSlider('  E-A1 debug 4 gain',L..'L1_DEBUG_GAIN',1,100,'%.0f',10) or c
+        end
+        ui.textWrapped('  '..(self.l1Status or 'L1: off'))
         ui.separator();ui.text('E-A0 engine sun visibility debug (cascade shadow array; section 165)')
         c=uiSlider('  debug: 0 off / 1 R vis G N.L / 2 cascade / 3 inside 0-1-2 / 4 shadowTex0',L..'EA_DEBUG',0,4,'%.0f',0,true) or c
         c=uiSlider('  bias multiplier (also E-A1)',L..'EA_BIAS',0,4,'%.2f',1) or c

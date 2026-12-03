@@ -1342,8 +1342,16 @@ local cfg = scriptSettings:mapConfig({
         RAIN_VISOR_LAYER_H1_FILL = true,
         RAIN_VISOR_LAYER_H1_GAIN = 0.0,
         RAIN_VISOR_LAYER_H1_MIP = 3.9,      -- cubemap mip per tap (C1e: 6 taps over the visible cone, so less blur per tap)
-        RAIN_VISOR_LAYER_H1_SPEC = 0.0,     -- sky gloss on rubber / frame (x ksSpecular x Fresnel x reflected visibility)
-        RAIN_VISOR_LAYER_H1_VIS_K = 1.47,    -- reflected-direction visibility from the opening SH (sharpness)
+        RAIN_VISOR_LAYER_H1_SPEC = 0.0,     -- sky gloss on the frame (x ksSpecular x Fresnel x reflected visibility)
+        RAIN_VISOR_LAYER_H1_SPEC_BAND = 0.22, -- section 189 (R0): the same sky gloss on the rubber band (BAND_INNER), own gain (193: tuned)
+        RAIN_VISOR_LAYER_BAND_NM = 1.0,     -- section 191 (R1): band normal map strength in the fill pass (0 = off, A/B)
+        RAIN_VISOR_LAYER_BAND_NM_FLIP_Y = false,
+        RAIN_VISOR_LAYER_BAND_GLOSS_MIP = -1, -- band sky gloss cubemap mip (-1 = from ksSpecularEXP 63 -> 1.2)
+        RAIN_VISOR_LAYER_BAND_MAT = true,   -- section 192 (R1b): black rubber (albedo + GGX) for the band's sun; false = native
+        RAIN_VISOR_LAYER_BAND_ALBEDO = 0.045, -- linear albedo (native txD 0.102 x ksDiffuse 0.4 x pi = 0.13)
+        RAIN_VISOR_LAYER_BAND_ROUGH = 0.09, -- GGX roughness (section 193: tuned; keeps the thin low-sun highlight)
+        RAIN_VISOR_LAYER_BAND_F0 = 0.04,
+        RAIN_VISOR_LAYER_H1_VIS_K = 1.27,    -- reflected-direction visibility from the opening SH (sharpness; section 193: tuned)
         RAIN_VISOR_LAYER_H1_BENT = 1.0,     -- environment along the bent normal (1) or the surface normal (0)
         RAIN_VISOR_LAYER_H1_DEBUG = 0,      -- 1 fill only (opaque) / 2 AO, reflected visibility, open fraction
         RAIN_VISOR_LAYER_H1_GAMMA = 1.77,    -- C1b: albedo as CSP uses txDiffuse (1); 2.2 = linearised
@@ -1412,6 +1420,17 @@ local cfg = scriptSettings:mapConfig({
         RAIN_VISOR_LAYER_BALA_EA_KNIT_WRAP = 0.24,
         RAIN_VISOR_LAYER_BALA_EA_KNIT_FUZZ = 0.26,
         RAIN_VISOR_LAYER_BALA_EA_FLEECE = true,          -- fleece tile on top of the knit (tuned look)
+        -- section 186: L1 helmet bounce light (opening flux traced through the BVH, drawn in the E-A1 pass)
+        RAIN_VISOR_LAYER_L1 = false,
+        RAIN_VISOR_LAYER_L1_GAIN = 1.0,
+        RAIN_VISOR_LAYER_L1_CLOSURE = 0.6,      -- share of the bounced light kept inside the helmet
+        RAIN_VISOR_LAYER_L1_AREA = 0.44,        -- interior receiver area (m2; fabric + balaclava + face + band + neck, KN5)
+        RAIN_VISOR_LAYER_L1_RHO_MEAN = 0.11,    -- area-weighted interior albedo (multi-bounce 1 / (1 - rho f))
+        RAIN_VISOR_LAYER_L1_RHO_FACE = 0.3,
+        RAIN_VISOR_LAYER_L1_RHO_BALA = 0.12,
+        RAIN_VISOR_LAYER_L1_RHO_FABRIC = 0.08,
+        RAIN_VISOR_LAYER_L1_RHO_RUBBER = 0.04,
+        RAIN_VISOR_LAYER_L1_DEBUG_GAIN = 10,
         -- E-A0 (TRAIL_REVIEW3 section 165): engine cascade-shadow visibility debug on the housing (0 off / 1 vis / 2 cascade)
         RAIN_VISOR_LAYER_EA_DEBUG = 0,
         RAIN_VISOR_LAYER_EA_BIAS = 1.0,

@@ -7,6 +7,16 @@
 // Visibility / AO / bent direction come from the direct-view bake (visorOpticsDirect.hlsl + visorOpticsVisibility.hlsl), looked
 // up through the same bake projection the E7 composite uses; a fragment that is not the baked first hit (id / depth) is
 // skipped, so occluded or moved geometry never gets light it cannot see.
+// Section 191 (R1, rubber band): the KN5 band normal map (txFillNormal = BODY_GLASSLINE_2K_txNormal, the crease along the band
+// and the end caps) bends the normal for the sky gloss and the H2a sun. Cotangent frame from screen derivatives (the mesh pass
+// has no tangents), the same construction as e1SunFill's eaPerturb.
+float3 fillPerturb(float3 n0, float3 posC, float2 uv, float2 nxy) {
+    float3 dp1=ddx(posC),dp2=ddy(posC);float2 du1=ddx(uv),du2=ddy(uv);
+    float3 dp2p=cross(dp2,n0),dp1p=cross(n0,dp1);
+    float3 T=dp2p*du1.x+dp1p*du2.x,B=dp2p*du1.y+dp1p*du2.y;
+    float im=rsqrt(max(max(dot(T,T),dot(B,B)),1e-20));
+    return normalize(n0+(T*nxy.x+B*nxy.y)*im);
+}
 float4 main(PS_IN pin) {
     float3 localPoint=mul(float4(pin.PosC+gOptEye,1),gOptPoseInverse).xyz;
     float3 canonical=mul(float4(localPoint,1),gOptBakePose).xyz-gOptBakeEye;
@@ -28,6 +38,12 @@ float4 main(PS_IN pin) {
     float3 V=normalize(-pin.PosC);
     float3 n=normalize(pin.NormalW);
     if(dot(n,V)<0)n=-n;
+    float2 dbgNM=0;
+    if(gFillNM>0) {
+        float2 nxy=txFillNormal.Sample(samAnisotropic,pin.Tex).xy*2-1;
+        dbgNM=nxy;
+        n=fillPerturb(n,pin.PosC,pin.Tex,nxy*gFillNM*float2(1,gFillNMFlipY>.5 ? -1 : 1));
+    }
     float3 bentLocal=sh.yzw;
     float3 shW=mul(float4(bentLocal,0),gOptPose).xyz;   // SH L1 linear part rotates like a vector
     float3 bent=dot(bentLocal,bentLocal)>1e-8?normalize(shW):n;
@@ -90,6 +106,19 @@ float4 main(PS_IN pin) {
         // diffuse with the texture as the engine uses it (stored value), independent of the H1 albedo gamma slider
         float3 baseAlbedo=max(txFillDiffuse.Sample(samAnisotropic,pin.Tex).rgb,0);
         sun=(baseAlbedo*gFillKd*nl+spec)*gH2Sun*sunVis;
+        // Section 192 (R1b, rubber band): the native ksPerPixelNM terms make a 13 % grey (txD 0.102 x ksDiffuse 0.4 = albedo/pi,
+        // i.e. albedo 0.13) with a narrow Blinn (exp 63) -> matte grey under a high sun. Black rubber instead: Lambert at the
+        // band albedo + GGX (Trowbridge-Reitz, Smith-Schlick G, Schlick F) -- a soft, rough sheen of the sun over the whole tube.
+        // Same units as the engine: diffuse = albedo/pi x N.L x light, specular = D G F / (4 N.L N.V) x N.L x light.
+        if(gBandMat>.5) {
+            float ra=max(gBandRough*gBandRough,.002),ra2=ra*ra;
+            float dd=nh*nh*(ra2-1)+1;float bD=ra2/(3.14159265*dd*dd);
+            float bnv=max(saturate(dot(n,V)),1e-3),bk=ra*.5;
+            float bG=nl/(nl*(1-bk)+bk)*bnv/(bnv*(1-bk)+bk);
+            float bF=gBandF0+(1-gBandF0)*pow(1-saturate(dot(V,H)),5);
+            float bSpec=bD*bG*bF/max(4*nl*bnv,1e-4)*nl*gH2SpecGain;
+            sun=(gBandAlbedo/3.14159265*nl+bSpec)*gH2Sun*sunVis;
+        }
     }
     float3 result=fill+gloss+sun;
     // H2b FLEECE / KNIT v2 (sections 126-127): BODY_FABRIC_TRACE and DRIVER_BALAKLAVA replace the native look entirely (the
@@ -141,6 +170,8 @@ float4 main(PS_IN pin) {
         dbgTip=tip;dbgSheen=dot(Esun*(glint+forward),1./3);dbgAlb=alb;
     }
     if(diag)return float4(0,.25,0,1);                                                  // dark green: valid
+    if(gFillDebug>6.5)return float4(saturate(abs(dbgNM)*2),gFillNM>0 ? .15 : 0,1);   // section 191: normal map |x| |y| at this UV
+    if(gFillDebug>5.5)return float4(gloss,1);                                         // section 189: sky gloss only (x its gain)
     if(gFillDebug>4.5)return float4(saturate(dbgAlb.g*12),dbgTip,saturate(dbgSheen),1);   // H2b: R albedo x12 / G tip mask / B sun sheen
     if(gFillDebug>3.5)return float4(sunVis,saturate(dot(n,L)),gH2SunOn,1);   // H2a: R sun visibility / G N.L / B sun pass on
     if(gFillDebug>1.5)return float4(ao,visR,saturate(sh.x*.28209479),1);   // AO / reflected visibility / open fraction
