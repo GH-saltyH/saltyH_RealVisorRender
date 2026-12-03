@@ -370,8 +370,20 @@ return function(d)
     local CSP_IDS={3,5}
     local cspState={}   -- [mesh name] = {ref, backup, snapshot, applied, shader}
     local CSP_DETAIL={[0]='fleece (ours, fabric_fleece_pbr.dds)','carpet (CSP common/pbr_carpet.dds)','fabric (CSP common/pbr_fabric.dds)'}
-    local function cspWanted() return r.RAIN_VISOR_LAYER_CSP_CLOTH==true end
     local function cspActive(name) return cspState[name]~=nil end
+    -- section 175: per-mesh texture keys. The fabric keeps the CSP_* keys; the balaclava is a separate material (the
+    -- authored knit texture is kept, only the cloth shading / fuzz is added) with its own BALA_* set. Lighting keys
+    -- (H1 / H2a / E-A0 / E-A1 / E-A2) stay common.
+    local MESH_KEY={BODY_FABRIC_TRACE='CSP_',DRIVER_BALAKLAVA='BALA_'}
+    local function mk(name,key,def)
+        local v=r['RAIN_VISOR_LAYER_'..(MESH_KEY[name] or 'CSP_')..key]
+        if v==nil then return def end
+        return v
+    end
+    local function cspMeshWanted(id)
+        if id==3 then return r.RAIN_VISOR_LAYER_CSP_CLOTH==true end
+        return r.RAIN_VISOR_LAYER_CSP_BALAKLAVA==true
+    end
     function st:authoredValue(meshName,key)
         local c=cspState[meshName]
         if c and c.snapshot[key]~=nil then return c.snapshot[key] end
@@ -380,25 +392,25 @@ return function(d)
     end
     local function cspIni(name)
         local function f(v) return string.format('%.5g',v) end
-        local detail=math.floor((r.RAIN_VISOR_LAYER_CSP_DETAIL or 0)+.5)
-        local sheen=r.RAIN_VISOR_LAYER_CSP_SHEEN or 1
-        local sub=r.RAIN_VISOR_LAYER_CSP_SUBSURFACE or 0
-        local smooth=r.RAIN_VISOR_LAYER_CSP_SMOOTHNESS or 0
-        local refl=r.RAIN_VISOR_LAYER_CSP_REFLECTANCE or .5
+        local detail=math.floor((mk(name,'DETAIL',0))+.5)
+        local sheen=mk(name,'SHEEN',1)
+        local sub=mk(name,'SUBSURFACE',0)
+        local smooth=mk(name,'SMOOTHNESS',0)
+        local refl=mk(name,'REFLECTANCE',.5)
         -- E-1c (section 134): input set 1 = our own inputs (flat diffuse + txDetail colour tile + PBR detail v3 + neutral
         -- maps + flat normal); the detail selector is then ignored, the sheen gets a warm fibre tint
-        local inputSet=math.floor((r.RAIN_VISOR_LAYER_CSP_INPUT or 0)+.5)
+        local inputSet=math.floor((mk(name,'INPUT',0))+.5)
         local tint=inputSet>=1 and {1,.92,.82} or {1,1,1}
         if inputSet>=1 then detail=-1 end
         local lines={
             '[SHADER_REPLACEMENT_0RV_CSP_CLOTH]','MESHES = '..name,'SHADER = nePBR_MultiMap_Cloth',
             'FILL_MISSING_TEXTURES = 1','DOUBLE_FACE_SHADOW_BIASED = 1',
-            'PROP_0 = ksDiffuse, '..f(r.RAIN_VISOR_LAYER_CSP_BRIGHTNESS or .3),
+            'PROP_0 = ksDiffuse, '..f(mk(name,'BRIGHTNESS',.3)),
             'PROP_1 = pbSmoothness, '..f(smooth)..', '..f(smooth),
             'PROP_2 = pbMetalness, 0, 0',
             'PROP_3 = pbReflectance, '..f(refl)..', '..f(refl),
             'PROP_4 = pbOcclusion, 0, 1',
-            'PROP_5 = pbColorSource, '..f(r.RAIN_VISOR_LAYER_CSP_COLOR_SOURCE or 1),   -- 0.1 DIFFUSE, 1 DIFFUSE_NORMALIZED
+            'PROP_5 = pbColorSource, '..f(mk(name,'COLOR_SOURCE',1)),   -- 0.1 DIFFUSE, 1 DIFFUSE_NORMALIZED
             'PROP_6 = pbOcclusionSource, 1',                                           -- LUMINANCE
             'PROP_7 = pbOcclusionMult, 1',
             'PROP_8 = pbReflectionBlurEnv, 0',
@@ -406,8 +418,8 @@ return function(d)
             'PROP_10 = pbNormalDetailInPBRFormat, 1',
             'PROP_11 = pbNormalDetailPBROccludedColor, 0, 0, 0, 0',
             'PROP_12 = pbNormalDetailPBRMults, 0.5, 1, 1',
-            'PROP_13 = detailNormalBlend, '..f(-(r.RAIN_VISOR_LAYER_CSP_DETAIL_INTENSITY or 1)),
-            'PROP_14 = detailUVMultiplier, '..f(r.RAIN_VISOR_LAYER_CSP_DETAIL_SCALE or 18),
+            'PROP_13 = detailNormalBlend, '..f(-(mk(name,'DETAIL_INTENSITY',1))),
+            'PROP_14 = detailUVMultiplier, '..f(mk(name,'DETAIL_SCALE',18)),
             'PROP_15 = pbClothSheenColor, '..f(sheen*tint[1])..', '..f(sheen*tint[2])..', '..f(sheen*tint[3]),
             'PROP_16 = pbClothSubsurfaceColor, '..f(sub)..', '..f(sub*.8)..', '..f(sub*.7),
             'PROP_17 = pbBlurColors, 0','PROP_18 = pbRoughnessEXP, 1','PROP_19 = ksAlphaRef, 0'}
@@ -415,11 +427,11 @@ return function(d)
         elseif detail==2 then lines[#lines+1]='RESOURCE_0 = txNormalDetail';lines[#lines+1]='RESOURCE_FILE_0 = common/pbr_fabric.dds' end
         -- E-1b (section 132): base-texture overrides (setMaterialTexture after the replacement), listed as INI comments so a
         -- change re-applies
-        lines[#lines+1]='; clean normal '..tostring(r.RAIN_VISOR_LAYER_CSP_CLEAN_NORMAL~=false)
-            ..', neutral maps '..tostring(r.RAIN_VISOR_LAYER_CSP_NEUTRAL_MAPS~=false)
-            ..', flat albedo '..f(r.RAIN_VISOR_LAYER_CSP_FLAT_ALBEDO or 0)
-            ..', input set '..inputSet..', input albedo '..f(r.RAIN_VISOR_LAYER_CSP_INPUT_ALBEDO or .125)
-            ..', diffuse alpha '..f(r.RAIN_VISOR_LAYER_CSP_DIFFUSE_ALPHA or 0)
+        lines[#lines+1]='; clean normal '..tostring(mk(name,'CLEAN_NORMAL')~=false)
+            ..', neutral maps '..tostring(mk(name,'NEUTRAL_MAPS')~=false)
+            ..', flat albedo '..f(mk(name,'FLAT_ALBEDO',0))
+            ..', input set '..inputSet..', input albedo '..f(mk(name,'INPUT_ALBEDO',.125))
+            ..', diffuse alpha '..f(mk(name,'DIFFUSE_ALPHA',0))
         return table.concat(lines,'\n'),detail,inputSet
     end
     -- D-N0 (TRAIL_REVIEW3 section 137): engine (YEBIS) depth of field on the cockpit view, as a no-shader test of the
@@ -453,12 +465,57 @@ return function(d)
     function st:restoreAllCsp()
         for _,id in ipairs(CSP_IDS) do self:restoreCspCloth(names[id]) end
     end
+    -- section 160: E-1 off kept the cloth look in game (user, 2026-12-03). The dump backup is "not all properties ... some
+    -- textures as temporary IDs" (SDK), so the restore is now checked: backup -> authored shader if it did not come back ->
+    -- authored texture files -> authored editor values, then the shader name is read back and reported (cspRestore)
+    local CSP_SLOTS={'txDiffuse','txNormal','txMaps','txDetail','txNormalDetail'}
     function st:restoreCspCloth(name)
         local c=cspState[name];if not c then return end
-        if c.backup and #c.backup>0 then
-            local ok,err=pcall(function() c.ref:applyShaderReplacements(c.backup) end)
-            if not ok then self.cspError='CSP cloth restore '..name..': '..tostring(err) end
+        local ref=c.ref
+        local steps={}
+        -- section 161: the checked restore of section 160 brought the shader back but left our flat txDiffuse (fabric went
+        -- black): the authored KN5 textures cannot be re-set by file name. BODY_FABRIC_CULL shares the authored material
+        -- mtBODY_FABRIC and was never replaced (a per-mesh replacement forks the material), so the fabric simply takes that
+        -- material back -- shared again, exactly as before E-1
+        local donorE=c.donor and d.editor(c.donor);local donor=donorE and donorE.targetMesh
+        if donor and #donor==1 then
+            local okM,dm=pcall(function() return donor:materialName() end)
+            local okDS,ds=pcall(function() return donor:shaderName() end)
+            if okDS and ds=='nePBR_MultiMap_Cloth' then
+                steps[#steps+1]='donor '..c.donor..' already cloth (reload the car)'
+            elseif okM and dm==c.origMaterial and pcall(function() ref:assignMaterialFrom(donor) end) then
+                local okN,now=pcall(function() return ref:shaderName() end)
+                self.cspRestore=self.cspRestore or {}
+                self.cspRestore[name]='restored '..tostring(okN and now)..' (material '..tostring(dm)..' from '..c.donor..')'
+                cspState[name]=nil
+                return
+            end
+            steps[#steps+1]='donor '..c.donor..' unusable ('..tostring(dm)..')'
         end
+        if c.backup and #c.backup>0 then
+            local ok,err=pcall(function() ref:applyShaderReplacements(c.backup) end)
+            steps[#steps+1]=ok and ('backup '..#c.backup..' ch') or ('backup error '..tostring(err))
+        else steps[#steps+1]='backup empty' end
+        local function shaderNow() local ok,v=pcall(function() return ref:shaderName() end);return ok and v or '?' end
+        if c.origShader and shaderNow()~=c.origShader then
+            local ok=pcall(function() ref:applyShaderReplacements('[SHADER_REPLACEMENT_0RV_CSP_RESTORE]\nMESHES = '..name
+                ..'\nSHADER = '..c.origShader) end)
+            steps[#steps+1]=ok and 'shader forced' or 'shader force error'
+        end
+        local nTex=0
+        for slot,file in pairs(c.origTex or {}) do
+            if pcall(function() ref:setMaterialTexture(slot,file) end) then nTex=nTex+1 end
+        end
+        local nVal=0
+        for key,value in pairs(c.snapshot or {}) do
+            if pcall(function() ref:setMaterialProperty(key,value) end) then nVal=nVal+1 end
+        end
+        steps[#steps+1]=nTex..' tex / '..nVal..' values'
+        local now=shaderNow()
+        local okShader=c.origShader==nil or now==c.origShader
+        self.cspRestore=self.cspRestore or {}
+        self.cspRestore[name]=(okShader and 'restored ' or 'RESTORE FAILED ')..now..' (authored '..tostring(c.origShader)..'; '
+            ..table.concat(steps,', ')..')'
         cspState[name]=nil
     end
     function st:updateCspCloth()
@@ -469,7 +526,7 @@ return function(d)
             if c and (not ref or #ref~=1 or not rawequal(c.ref,ref)) then cspState[name]=nil;c=nil end   -- model reloaded
             -- section 135: the balaclava is a separate material -- left out unless asked for (CSP_BALAKLAVA); an earlier
             -- in-session replacement on it is restored by the branch below
-            if cspWanted() and (id==3 or r.RAIN_VISOR_LAYER_CSP_BALAKLAVA==true) and ref and #ref==1 and e.visible~=false then
+            if cspMeshWanted(id) and ref and #ref==1 and e.visible~=false then
                 if not c then
                     -- give the material back its authored native terms first (H2a holds them at 0): the backup and the
                     -- editor snapshot must be the authored state
@@ -482,9 +539,30 @@ return function(d)
                     for key,entry in pairs(e.values or {}) do
                         if type(entry)=='table' and type(entry.value)=='number' then snapshot[key]=entry.value end
                     end
+                    -- section 162: a second ON after a section-161 restore replaced the material TRACE shared with
+                    -- BODY_FABRIC_CULL (no fork), so the next OFF copied the cloth back from CULL. Give TRACE its own copy
+                    -- first; CULL keeps the authored material as the restore donor
+                    pcall(function() ref:ensureUniqueMaterials() end)
                     local okB,backup=pcall(function() return ref:dumpShaderReplacements() end)
-                    c={ref=ref,backup=okB and backup or nil,snapshot=snapshot};cspState[name]=c
+                    local okN,origShader=pcall(function() return ref:shaderName() end)
+                    local origTex={}
+                    for _,slot in ipairs(CSP_SLOTS) do
+                        local okT,det=pcall(function() return ref:getTextureSlotDetails(slot) end)
+                        if okT and type(det)=='table' and type(det.filename)=='string' and #det.filename>0 then
+                            origTex[slot]=det.filename
+                        end
+                    end
+                    local okMN,origMaterial=pcall(function() return ref:materialName() end)
+                    c={ref=ref,backup=okB and backup or nil,snapshot=snapshot,origTex=origTex,
+                        origMaterial=okMN and origMaterial or nil,donor=id==3 and 'BODY_FABRIC_CULL' or nil,
+                        origShader=okN and origShader~='nePBR_MultiMap_Cloth' and origShader or nil};cspState[name]=c
                     if not okB then self.cspError='CSP cloth backup '..name..': '..tostring(backup) end
+                    -- section 160: keep the dump for inspection (app folder in the game install, not the repo)
+                    if okB and type(backup)=='string' then
+                        pcall(function() io.save(d.folder..'/e1_backup_'..name..'.ini',backup
+                            ..'\n; shaderName '..tostring(origShader)..'\n; textures '..stringify(origTex)) end)
+                    end
+                    if self.cspRestore then self.cspRestore[name]=nil end
                 end
                 local ini,detail,inputSet=cspIni(name)
                 -- re-apply when the settings change, or when something (material editor apply) put other values back
@@ -496,7 +574,7 @@ return function(d)
                     c.shader=okS and shaderName or '?'
                     local okD,kd=pcall(getProp,ref,'ksDiffuse')
                     drift=c.shader~='nePBR_MultiMap_Cloth' or (okD and type(kd)=='number'
-                        and math.abs(kd-(r.RAIN_VISOR_LAYER_CSP_BRIGHTNESS or .3))>1e-4)
+                        and math.abs(kd-(mk(name,'BRIGHTNESS',.3)))>1e-4)
                 end
                 if c.applied~=ini or drift then
                     local ok,err=pcall(function()
@@ -509,17 +587,17 @@ return function(d)
                         -- E-1b (section 132): the authored base textures dominated the CSP shader in game -- txNormal is the
                         -- projection-baked map (radial streak discs), txMaps (alcantara_v1, B mean 0.012) scales the PBR
                         -- reflectance (B) to ~1 % and so kills the cloth sheen, txDiffuse carries the low-frequency mottle
-                        if r.RAIN_VISOR_LAYER_CSP_CLEAN_NORMAL~=false then ref:setMaterialTexture('txNormal',rgbm(.5,.5,1,1)) end
-                        if r.RAIN_VISOR_LAYER_CSP_NEUTRAL_MAPS~=false then ref:setMaterialTexture('txMaps',rgbm(1,1,1,1)) end
-                        local flat=r.RAIN_VISOR_LAYER_CSP_FLAT_ALBEDO or 0
+                        if mk(name,'CLEAN_NORMAL')~=false then ref:setMaterialTexture('txNormal',rgbm(.5,.5,1,1)) end
+                        if mk(name,'NEUTRAL_MAPS')~=false then ref:setMaterialTexture('txMaps',rgbm(1,1,1,1)) end
+                        local flat=mk(name,'FLAT_ALBEDO',0)
                         if flat>0 then ref:setMaterialTexture('txDiffuse',rgbm(flat,flat*.98,flat*.95,1)) end
                         if inputSet>=1 then
                             -- E-1c (section 134): our own inputs, all tiled by detailUVMultiplier (independent of the KN5 UV
                             -- atlas). Diffuse alpha is exposed: AC-family detail shaders use txDiffuse alpha as the detail mask
                             -- (alpha 1 = no detail); unverified for nePBR, hence the slider.
                             local fx=d.folder..'/texture/GLASS/FX/'
-                            local a=r.RAIN_VISOR_LAYER_CSP_INPUT_ALBEDO or .125
-                            ref:setMaterialTexture('txDiffuse',rgbm(a,a*.98,a*.95,r.RAIN_VISOR_LAYER_CSP_DIFFUSE_ALPHA or 0))
+                            local a=mk(name,'INPUT_ALBEDO',.125)
+                            ref:setMaterialTexture('txDiffuse',rgbm(a,a*.98,a*.95,mk(name,'DIFFUSE_ALPHA',0)))
                             ref:setMaterialTexture('txDetail',fx..(inputSet==2 and 'fabric_fleece_detail_v4.dds' or 'fabric_fleece_detail.dds'))
                             ref:setMaterialTexture('txNormalDetail',fx..(inputSet==2 and 'fabric_fleece_pbr_v4.dds' or 'fabric_fleece_pbr_v3.dds'))
                             ref:setMaterialTexture('txNormal',rgbm(.5,.5,1,1))
@@ -536,7 +614,8 @@ return function(d)
         local parts={}
         for _,id in ipairs(CSP_IDS) do
             local c=cspState[names[id]]
-            parts[#parts+1]=names[id]..' '..(c and (c.shader or 'applying') or 'native')
+            parts[#parts+1]=names[id]..' '..(c and (c.shader or 'applying')
+                or (self.cspRestore and self.cspRestore[names[id]]) or 'native')
         end
         self.cspStatus='E-1 CSP cloth: '..table.concat(parts,' | ')..(self.cspError and (' | '..self.cspError) or '')
     end
@@ -719,6 +798,120 @@ return function(d)
             end
         end
         if self.fillDraws>0 then self.fillDrawFrame=sim.frame end
+        render.setBlendMode(render.BlendMode.BlendPremultiplied);render.setDepthMode(render.DepthMode.ReadOnly)
+    end
+    -- E-A0 (TRAIL_REVIEW3 section 165): the engine's own cascade-shadow visibility drawn over the housing meshes (debug,
+    -- opaque). Same encoding as H1 debug 4 (R visibility / G N.L / B 1), so it compares 1:1 with the BVH capture of section
+    -- 164. Independent of H1 and of E-1: it draws whatever mesh is there (CSP cloth or native).
+    function st:drawEngineShadowDebug()
+        local mode=math.floor((r.RAIN_VISOR_LAYER_EA_DEBUG or 0)+.5)
+        if mode<=0 then return end
+        self.eaParams=self.eaParams or {}
+        local drawn=0
+        for _,id in ipairs(FILL_IDS) do
+            local e=d.editor(names[id])
+            local ref=e and e.targetMesh
+            if ref and #ref==1 then
+                local p=self.eaParams[id]
+                if not p then
+                    p={async=true,transform='original',mesh=ref,shader=shader('e1EngineShadow'),textures={},values={}}
+                    self.eaParams[id]=p
+                end
+                p.mesh=ref
+                p.values.gEADebug=mode
+                p.values.gEABiasMult=r.RAIN_VISOR_LAYER_EA_BIAS or 1
+                p.values.gEATwoSided=r.RAIN_VISOR_LAYER_EA_TWO_SIDED==true and 1 or 0
+                p.values.gEAWorldPos=math.floor((tonumber(r.RAIN_VISOR_LAYER_EA_WORLD_POS) or 1)+.5)
+                render.setBlendMode(render.BlendMode.Opaque)
+                render.setDepthMode(render.DepthMode.ReadOnlyLessEqual);render.setCullMode(render.CullMode.None)
+                local visible=ref:isVisible(1)
+                local ok,result=pcall(function() ref:setVisible(true,false);return render.mesh(p) end)
+                ref:setVisible(visible,false)
+                if not ok then error(result) end
+                if result~=false then drawn=drawn+1 end
+            end
+        end
+        self.eaStatus=string.format('E-A0 engine shadow debug: mode %d, %d mesh(es) drawn',mode,drawn)
+        render.setBlendMode(render.BlendMode.BlendPremultiplied);render.setDepthMode(render.DepthMode.ReadOnly)
+    end
+    -- E-A1 (TRAIL_REVIEW3 section 169): the sun the engine shadow map takes away from the E-1 (CSP cloth) housing, added
+    -- back on top of the engine's shading: sun x N.L x max(0, BVH x far occluders - engine) x cloth BRDF (e1SunFill.hlsl).
+    -- Needs the H1 interior bake and the H2a BVH sun buffer (H1 opening fill + H2 sun on; fill / gloss gains may be 0).
+    function st:drawSunFillEA1()
+        if r.RAIN_VISOR_LAYER_EA1~=true then self.ea1Status='E-A1: off';return end
+        if not (self.fillReady and self.ready and self.dirHit and self.dirSurface and self.sunVisReady and self.sunVisA) then
+            self.ea1Status='E-A1: waiting for the H1 bake / H2 sun buffer (H1 opening fill + H2 sun must be on)';return
+        end
+        local sim=ac.getSim()
+        -- section 174: the sun buffer stops updating when H1 opening fill / H2 sun are off (or the fill pass stops), while
+        -- sunVisReady / sunVisA stay: drawing then would use the last frame's visibility, frozen while the head / car / sun move
+        local interval=math.max(1,math.floor((r.RAIN_VISOR_LAYER_H2_SUN_INTERVAL or 1)+.5))
+        if not self.sunVisFrame or sim.frame-self.sunVisFrame>interval+3 then
+            self.ea1Status='E-A1: paused, the H2 sun buffer is not updating (H1 opening fill + H2 sun must be on)';return
+        end
+        local pose=d.pose();if not pose then return end
+        local inverse=pose:inverse();local target=render.getRenderTargetSize()
+        local debug=math.floor((r.RAIN_VISOR_LAYER_EA1_DEBUG or 0)+.5)
+        local fx=d.folder..'/texture/GLASS/FX/'
+        local ea2=r.RAIN_VISOR_LAYER_EA2~=false
+        self.ea1Params=self.ea1Params or {}
+        local drawn=0
+        for _,id in ipairs(CSP_IDS) do
+            local name=names[id];local e=d.editor(name);local ref=e and e.targetMesh
+            -- section 175: per mesh (fabric CSP_* / balaclava BALA_*); the balaclava keeps its authored txDiffuse, which this
+            -- pass cannot read, so it is off there unless asked for (BALA_EA1) and then uses a flat albedo (BALA_EA_ALBEDO)
+            if ref and #ref==1 and cspActive(name) and mk(name,'EA1',id==3)==true then
+                local inputSet=math.floor((mk(name,'INPUT',0))+.5)
+                local detail=inputSet==2 and fx..'fabric_fleece_detail_v4.dds' or inputSet==1 and fx..'fabric_fleece_detail.dds' or nil
+                -- E-A2 (section 171): the same txNormalDetail the E-1 apply path sets (input set 2 / 1 / ours v2); CSP's own
+                -- carpet / fabric (detail selector 1 / 2 without an input set) are not reachable by file here
+                local cspDetailSel=math.floor((mk(name,'DETAIL',0))+.5)
+                local normalDetail=ea2 and (inputSet==2 and fx..'fabric_fleece_pbr_v4.dds' or inputSet==1 and fx..'fabric_fleece_pbr_v3.dds'
+                    or cspDetailSel==0 and fx..'fabric_fleece_pbr.dds') or nil
+                local p=self.ea1Params[id]
+                if not p then
+                    p={async=true,transform='original',mesh=ref,shader=shader('e1SunFill'),textures={},values={}}
+                    self.ea1Params[id]=p
+                end
+                p.mesh=ref
+                p.textures.txFillHit=self.dirHit;p.textures.txFillSurface=self.dirSurface
+                p.textures.txH2SunVis=self.sunVisA
+                p.textures.txEADetail=detail or false
+                p.textures.txEANormalDetail=normalDetail or false
+                local v=p.values
+                v.gOptEye=sim.cameraPosition;v.gOptPose=pose;v.gOptPoseInverse=inverse
+                v.gOptBakePose=self.bakePose;v.gOptBakeEye=self.bakeEye;v.gOptBakeView=self.view;v.gOptBakeProjection=self.projection
+                v.gOptBakeScale=target.x/(self.w or 512)
+                v.gFillID=id;v.gFillWiden=self.fillWiden or 1.6
+                v.gH2SunSize=vec2(self.sunVisW or 1,self.sunVisH or 1)
+                v.gEAWorldPos=math.floor((tonumber(r.RAIN_VISOR_LAYER_EA_WORLD_POS) or 1)+.5)
+                v.gEABiasMult=r.RAIN_VISOR_LAYER_EA_BIAS or 1
+                v.gEAFarDist=r.RAIN_VISOR_LAYER_EA1_FAR or .35
+                local sunGain=r.RAIN_VISOR_LAYER_H2_SUN_GAIN or 1.0
+                v.gEASun=rgb(sim.lightColor.r*sunGain,sim.lightColor.g*sunGain,sim.lightColor.b*sunGain)
+                v.gEAHasDetail=detail and 1 or 0
+                v.gEADetailScale=mk(name,'DETAIL_SCALE',18)
+                v.gEAAlbedo=inputSet>=1 and mk(name,'INPUT_ALBEDO',.125) or mk(name,'EA_ALBEDO',.1)
+                v.gEASheen=mk(name,'SHEEN',1)
+                v.gEASheenRough=1-mk(name,'SMOOTHNESS',0)
+                v.gEAGain=r.RAIN_VISOR_LAYER_EA1_GAIN or 1
+                v.gEA1Debug=debug
+                v.gEAHasNormalDetail=normalDetail and 1 or 0
+                -- nePBR: pbNormalDetailPBRMults.x (0.5) x |detailNormalBlend| (CSP detail intensity)
+                v.gEANormalStrength=.5*mk(name,'DETAIL_INTENSITY',1)*(r.RAIN_VISOR_LAYER_EA2_NORMAL or 1)
+                v.gEANormalFlipY=r.RAIN_VISOR_LAYER_EA2_FLIP_Y==true and 1 or 0
+                v.gEAOcclusion=ea2 and (r.RAIN_VISOR_LAYER_EA2_OCCLUSION or 1) or 0
+                v.gEASheenNVFloor=ea2 and (r.RAIN_VISOR_LAYER_EA2_NV_FLOOR or .25) or 0
+                render.setBlendMode(debug>0 and render.BlendMode.Opaque or render.BlendMode.BlendAdd)
+                render.setDepthMode(render.DepthMode.ReadOnlyLessEqual);render.setCullMode(render.CullMode.None)
+                local visible=ref:isVisible(1)
+                local ok,result=pcall(function() ref:setVisible(true,false);return render.mesh(p) end)
+                ref:setVisible(visible,false)
+                if not ok then error(result) end
+                if result~=false then drawn=drawn+1 end
+            end
+        end
+        self.ea1Status=string.format('E-A1: %d E-1 mesh(es) drawn%s',drawn,drawn==0 and ' (E-1 off?)' or '')
         render.setBlendMode(render.BlendMode.BlendPremultiplied);render.setDepthMode(render.DepthMode.ReadOnly)
     end
     function st:updateExternalProbe()
@@ -1002,84 +1195,11 @@ return function(d)
             ui.text(string.format('Actual bake: %dx%d | %d MIPs | buffers ~%.0f MiB',self.w,self.h,self.mips,
                 self.w*self.h*(36+32+8*4/3)/1048576))
         end
-        ui.separator();ui.text('H1 opening fill (native housing; TRAIL_REVIEW3 section 114)')
-        if ui.checkbox('Opening fill: sky / car light through the visor opening',r.RAIN_VISOR_LAYER_H1_FILL~=false) then
-            r.RAIN_VISOR_LAYER_H1_FILL=r.RAIN_VISOR_LAYER_H1_FILL==false;changed=true
-        end
-        for _,s in ipairs({{'  fill gain (test range)','H1_GAIN',0,50,'%.2f'},{'  environment blur (cubemap mip)','H1_MIP',0,8,'%.1f'},
-            {'  sky gloss (rubber / frame) gain','H1_SPEC',0,4,'%.2f'},{'  gloss visibility sharpness','H1_VIS_K',.5,6,'%.2f'},
-            {'  bent-normal share','H1_BENT',0,1,'%.2f'},{'  albedo gamma (1 = CSP txDiffuse as stored)','H1_GAMMA',1,2.2,'%.2f'},
-            {'  bake frustum widening (rebakes)','H1_WIDEN',1,2.5,'%.2f'},{'  direct bake trace range (m, rebakes)','H1_RANGE',.12,1,'%.2f'},{'  debug: 0 off / 1 fill only / 2 AO, refl vis, open / 3 coverage reasons / 4 H2 sun vis / 5 H2b','H1_DEBUG',0,5,'%.0f'}}) do
-            local key='RAIN_VISOR_LAYER_'..s[2]
-            local value,edit=ui.slider(s[1],r[key] or 0,s[3],s[4],s[5])
-            if edit then r[key]=s[2]=='H1_DEBUG' and math.floor(value+.5) or value;changed=true end
-        end
-        ui.textWrapped('  build C1e | debug 3: green valid, red outside bake, yellow bake miss, magenta other mesh first, cyan depth mismatch')
-        ui.text(string.format('  interior bake %s (%d/42) | fill draws %d%s',self.fillReady and 'ready' or 'pending',self.fillStep or 0,
-            self.fillDraws or 0,self.fillError and (' | '..self.fillError) or ''))
-        ui.separator();ui.text('H2a housing sun (BVH visibility; TRAIL_REVIEW3 section 122)')
-        if ui.checkbox('H2 sun: helmet-shadowed sun drawn by the fill pass',r.RAIN_VISOR_LAYER_H2_SUN~=false) then
-            r.RAIN_VISOR_LAYER_H2_SUN=r.RAIN_VISOR_LAYER_H2_SUN==false;changed=true
-        end
-        if ui.checkbox('  engine sun off on fill meshes (uncheck = A/B double sun)',r.RAIN_VISOR_LAYER_H2_NATIVE_SUN_OFF~=false) then
-            r.RAIN_VISOR_LAYER_H2_NATIVE_SUN_OFF=r.RAIN_VISOR_LAYER_H2_NATIVE_SUN_OFF==false;changed=true
-        end
-        for _,s in ipairs({{'  sun gain','H2_SUN_GAIN',0,4,'%.2f'},{'  specular gain (native Blinn)','H2_SPEC',0,2,'%.2f'},
-            {'  penumbra cone','H2_SUN_SOFT_DEG',0,6,'%.1f deg'},{'  temporal blend','H2_SUN_BLEND',.05,1,'%.2f'},
-            {'  history reset angle','H2_SUN_RESET_DEG',.5,15,'%.1f deg'},{'  buffer scale (of the bake; cost ~ scale^2)','H2_SUN_SCALE',.1,1,'%.2f'},{'  update interval','H2_SUN_INTERVAL',1,8,'%.0f frames'},
-            {'  ray normal offset','H2_SUN_OFFSET',0,.006,'%.4f m'}}) do
-            local key='RAIN_VISOR_LAYER_'..s[2]
-            local value,edit=ui.slider(s[1],r[key] or 0,s[3],s[4],s[5])
-            if edit then r[key]=s[2]=='H2_SUN_INTERVAL' and math.floor(value+.5) or value;changed=true end
-        end
-        ui.textWrapped('  build E-1c v4 | '..(self.sunVisStatus or 'H2 sun pending')..' | H1 debug 4: R sun visibility, G N.L, B pass on')
-        ui.separator();ui.text('H2b fleece / knit (fabric + balaclava; TRAIL_REVIEW3 section 126)')
-        if ui.checkbox('H2b: dark fleece + fibre sheen (needs the H2 sun)',r.RAIN_VISOR_LAYER_H2B~=false) then
-            r.RAIN_VISOR_LAYER_H2B=r.RAIN_VISOR_LAYER_H2B==false;changed=true
-        end
-        for _,s in ipairs({{'  fabric albedo','H2B2_ALBEDO_FABRIC',.005,.25,'%.3f'},{'  balaclava albedo','H2B2_ALBEDO_BALAKLAVA',.005,.25,'%.3f'},
-            {'  fabric fibre scale (tiles / UV)','H2B2_SCALE_FABRIC',4,60,'%.1f'},{'  balaclava fibre scale','H2B2_SCALE_BALAKLAVA',4,60,'%.1f'},
-            {'  texture contrast','H2B2_CONTRAST',0,2,'%.2f'},{'  clump bump','H2B2_BUMP',0,1.5,'%.2f'},{'  fuzz glow (x1.2)','H2B2_FUZZ',0,4,'%.2f'},
-            {'  strand glints (x4)','H2B2_GLINT',0,4,'%.2f'},{'  backlit strands (x0.8)','H2B2_FORWARD',0,4,'%.2f'}}) do
-            local key='RAIN_VISOR_LAYER_'..s[2]
-            local value,edit=ui.slider(s[1],r[key] or 0,s[3],s[4],s[5])
-            if edit then r[key]=value;changed=true end
-        end
-        ui.textWrapped('  H1 debug 5: R albedo x12, G strand mask, B sun glints + backlit strands')
-        ui.separator();ui.text('E-1 CSP cloth: built-in nePBR_MultiMap_Cloth on fabric + balaclava (TRAIL_REVIEW3 section 131)')
-        if ui.checkbox('E-1: engine draws fabric / balaclava with the CSP cloth shader (A/B vs H2b)',r.RAIN_VISOR_LAYER_CSP_CLOTH==true) then
-            r.RAIN_VISOR_LAYER_CSP_CLOTH=r.RAIN_VISOR_LAYER_CSP_CLOTH~=true;changed=true
-        end
-        if ui.checkbox('  E-1b: flat base normal (drop the projection-baked txNormal)',r.RAIN_VISOR_LAYER_CSP_CLEAN_NORMAL~=false) then
-            r.RAIN_VISOR_LAYER_CSP_CLEAN_NORMAL=r.RAIN_VISOR_LAYER_CSP_CLEAN_NORMAL==false;changed=true
-        end
-        if ui.checkbox('  E-1b: neutral txMaps (authored B 0.012 scaled reflectance / sheen to ~1 %)',r.RAIN_VISOR_LAYER_CSP_NEUTRAL_MAPS~=false) then
-            r.RAIN_VISOR_LAYER_CSP_NEUTRAL_MAPS=r.RAIN_VISOR_LAYER_CSP_NEUTRAL_MAPS==false;changed=true
-        end
-        local det=math.floor((r.RAIN_VISOR_LAYER_CSP_DETAIL or 0)+.5)
-        if ui.button('  detail: '..(CSP_DETAIL[det] or '?')) then r.RAIN_VISOR_LAYER_CSP_DETAIL=(det+1)%3;changed=true end
-        local inputSet=math.floor((r.RAIN_VISOR_LAYER_CSP_INPUT or 0)+.5)
-        local SETS={[0]='authored (+ E-1b options)','ours v3 (strands; read as snakeskin)','ours v4 cotton clumps (section 135)'}
-        if ui.button('  E-1c input set: '..(SETS[inputSet] or '?')) then
-            r.RAIN_VISOR_LAYER_CSP_INPUT=(inputSet+1)%3;changed=true
-        end
-        if inputSet>=1 then
-            for _,s in ipairs({{'    input albedo (flat txDiffuse)','CSP_INPUT_ALBEDO',0,1,'%.3f'},
-                {'    diffuse alpha (detail mask test: 0 / 1)','CSP_DIFFUSE_ALPHA',0,1,'%.2f'}}) do
-                local key='RAIN_VISOR_LAYER_'..s[2]
-                local value,edit=ui.slider(s[1],r[key] or 0,s[3],s[4],s[5])
-                if edit then r[key]=value;changed=true end
-            end
-        end
-        for _,s in ipairs({{'  brightness (ksDiffuse)','CSP_BRIGHTNESS',0,1,'%.3f'},{'  colour source (0.1 raw / 1 normalised)','CSP_COLOR_SOURCE',.1,1,'%.1f'},
-            {'  reflectance','CSP_REFLECTANCE',0,1,'%.2f'},{'  smoothness','CSP_SMOOTHNESS',0,1,'%.2f'},{'  sheen colour (grey)','CSP_SHEEN',0,3,'%.2f'},
-            {'  subsurface (warm)','CSP_SUBSURFACE',0,1,'%.2f'},{'  detail scale (tiles / UV)','CSP_DETAIL_SCALE',2,80,'%.1f'},
-            {'  detail intensity','CSP_DETAIL_INTENSITY',0,3,'%.2f'},{'  flat albedo (0 = authored txDiffuse)','CSP_FLAT_ALBEDO',0,1,'%.3f'}}) do
-            local key='RAIN_VISOR_LAYER_'..s[2]
-            local value,edit=ui.slider(s[1],r[key] or 0,s[3],s[4],s[5])
-            if edit then r[key]=s[2]=='CSP_COLOR_SOURCE' and (value<.55 and .1 or 1) or value;changed=true end
-        end
-        ui.textWrapped('  '..(self.cspStatus or 'E-1 CSP cloth: off'))
+        -- section 175: the housing lighting / material controls moved out of this glass (INT_FX) UI into the housing mesh
+        -- editors (KN5 tab -> "Click to Edit" on BAND_INNER / BODY_FABRIC_TRACE / DRIVER_BALAKLAVA): common lighting is
+        -- shown in each of them, texture keys only on their own mesh
+        ui.separator()
+        ui.textWrapped('Housing lighting (H1 / H2a / E-A) and housing materials (E-1 fabric, balaclava, H2b): KN5 tab -> "Click to Edit" on E1BAND / E1FABRIC / KN5BALA.')
         ui.separator();ui.text('D-N0 engine DOF test (near-field defocus without a shader; TRAIL_REVIEW3 section 137)')
         if ui.checkbox('D-N0: YEBIS depth of field on the cockpit view (grabs the camera, copies its pose)',r.RAIN_VISOR_DN0_DOF==true) then
             r.RAIN_VISOR_DN0_DOF=r.RAIN_VISOR_DN0_DOF~=true;changed=true
@@ -1113,6 +1233,141 @@ return function(d)
             ui.text(string.format('Hit radiance MIP 1 / 2 / 4: %.3f / %.3f / %.3f',s[7],s[8],s[9]))
             ui.text(string.format('Native source coverage on sampled hits: %.1f%%',s[10]*100))
         end
+        if changed then d.dirty() end
+    end
+    -- section 175: housing UI, drawn in the material editor of each housing mesh (realvisor.lua drawMaterialEditorWindow).
+    -- Common lighting (shared keys, same values whichever mesh shows them) + the texture keys of that mesh only.
+    local function uiSlider(label,key,lo,hi,fmt,def,isInt)
+        local cur=r[key];if cur==nil then cur=def or 0 end
+        local v,edit=ui.slider(label,cur,lo,hi,fmt)
+        if edit then r[key]=isInt and math.floor(v+.5) or v;return true end
+        return false
+    end
+    local function uiCheck(label,key,defOn)
+        local on;if defOn then on=r[key]~=false else on=r[key]==true end
+        if ui.checkbox(label,on) then r[key]=not on;return true end
+        return false
+    end
+    local HOUSING={BAND_INNER=true,BODY_FABRIC_TRACE=true,DRIVER_BALAKLAVA=true}
+    function st:isHousingMesh(name) return HOUSING[name]==true end
+    -- section 176: the reason the KN5 material's legacy parameters do not apply (nil = they apply)
+    function st:legacyReplaced(name)
+        local c=cspState[name]
+        if c then return 'E-1 replaced the shader with nePBR_MultiMap_Cloth ('..tostring(c.shader or 'nePBR_MultiMap_Cloth')..')' end
+        return nil
+    end
+    function st:housingCommonUI()
+        local L='RAIN_VISOR_LAYER_';local c=false
+        ui.text('H1 opening fill (sky / car light through the visor opening; bake shared by H2a / E-A1; section 114)')
+        c=uiCheck('Opening fill',L..'H1_FILL',true) or c
+        for _,s in ipairs({{'  fill gain (test range)','H1_GAIN',0,50,'%.2f'},{'  environment blur (cubemap mip)','H1_MIP',0,8,'%.1f'},
+            {'  sky gloss (rubber / frame) gain','H1_SPEC',0,4,'%.2f'},{'  gloss visibility sharpness','H1_VIS_K',.5,6,'%.2f'},
+            {'  bent-normal share','H1_BENT',0,1,'%.2f'},{'  albedo gamma (1 = CSP txDiffuse as stored)','H1_GAMMA',1,2.2,'%.2f'},
+            {'  bake frustum widening (rebakes)','H1_WIDEN',1,2.5,'%.2f'},{'  direct bake trace range (m, rebakes)','H1_RANGE',.12,1,'%.2f'}}) do
+            c=uiSlider(s[1],L..s[2],s[3],s[4],s[5]) or c
+        end
+        c=uiSlider('  debug: 0 off / 1 fill only / 2 AO, refl vis, open / 3 coverage reasons / 4 H2 sun vis / 5 H2b',L..'H1_DEBUG',0,5,'%.0f',0,true) or c
+        ui.text(string.format('  interior bake %s (%d/42) | fill draws %d%s',self.fillReady and 'ready' or 'pending',self.fillStep or 0,
+            self.fillDraws or 0,self.fillError and (' | '..self.fillError) or ''))
+        ui.separator();ui.text('H2a housing sun (BVH helmet visibility; section 122)')
+        c=uiCheck('H2 sun: helmet-shadowed sun (fill meshes; buffer also feeds E-A1)',L..'H2_SUN',true) or c
+        c=uiCheck('  engine sun off on fill meshes (uncheck = A/B double sun)',L..'H2_NATIVE_SUN_OFF',true) or c
+        for _,s in ipairs({{'  sun gain','H2_SUN_GAIN',0,4,'%.2f'},{'  specular gain (native Blinn)','H2_SPEC',0,2,'%.2f'},
+            {'  penumbra cone','H2_SUN_SOFT_DEG',0,6,'%.1f deg'},{'  temporal blend','H2_SUN_BLEND',.05,1,'%.2f'},
+            {'  history reset angle','H2_SUN_RESET_DEG',.5,15,'%.1f deg'},{'  buffer scale (of the bake; cost ~ scale^2)','H2_SUN_SCALE',.1,1,'%.2f'},
+            {'  ray normal offset','H2_SUN_OFFSET',0,.006,'%.4f m'}}) do
+            c=uiSlider(s[1],L..s[2],s[3],s[4],s[5]) or c
+        end
+        c=uiSlider('  update interval','RAIN_VISOR_LAYER_H2_SUN_INTERVAL',1,8,'%.0f frames',1,true) or c
+        ui.textWrapped('  '..(self.sunVisStatus or 'H2 sun pending'))
+        ui.separator();ui.text('E-A1 sun fill on the E-1 meshes: engine-shadowed sun added back (BVH x far occluders - engine; section 169)')
+        c=uiCheck('E-A1 (needs H1 opening fill + H2 sun)',L..'EA1',false) or c
+        c=uiSlider('  gain',L..'EA1_GAIN',0,3,'%.2f',1) or c
+        c=uiSlider('  far-occluder probe distance (m, 0 = off)',L..'EA1_FAR',0,1,'%.2f',.35) or c
+        c=uiSlider('  debug: 0 off / 1 R BVH G engine B far / 2 added light / 3 fibre structure',L..'EA1_DEBUG',0,3,'%.0f',0,true) or c
+        c=uiCheck('  E-A2: follow each mesh\'s normal detail / occlusion (off = smooth cloth, A/B)',L..'EA2',true) or c
+        c=uiCheck('  E-A2: flip detail normal Y',L..'EA2_FLIP_Y',false) or c
+        c=uiSlider('  E-A2 normal strength (x mesh detail intensity x 0.5)',L..'EA2_NORMAL',0,4,'%.2f',1) or c
+        c=uiSlider('  E-A2 occlusion (txNormalDetail B)',L..'EA2_OCCLUSION',0,1,'%.2f',1) or c
+        c=uiSlider('  E-A2 sheen N.V floor (rim)',L..'EA2_NV_FLOOR',0,1,'%.2f',.25) or c
+        ui.textWrapped('  '..(self.ea1Status or 'E-A1: off'))
+        ui.separator();ui.text('E-A0 engine sun visibility debug (cascade shadow array; section 165)')
+        c=uiSlider('  debug: 0 off / 1 R vis G N.L / 2 cascade / 3 inside 0-1-2 / 4 shadowTex0',L..'EA_DEBUG',0,4,'%.0f',0,true) or c
+        c=uiSlider('  bias multiplier (also E-A1)',L..'EA_BIAS',0,4,'%.2f',1) or c
+        c=uiCheck('  two-sided N.L',L..'EA_TWO_SIDED',false) or c
+        c=uiSlider('  shadow position: 0 PosC / 1 + camera / 2 + shifted camera',L..'EA_WORLD_POS',0,2,'%.0f',1,true) or c
+        ui.textWrapped('  '..((r.RAIN_VISOR_LAYER_EA_DEBUG or 0)>0 and self.eaStatus or 'E-A0: off'))
+        ui.separator();ui.text('H2b fleece / knit (fill-pass fabric when E-1 is off; section 126) -- shared look')
+        c=uiCheck('H2b (needs the H2 sun)',L..'H2B',true) or c
+        for _,s in ipairs({{'  texture contrast','H2B2_CONTRAST',0,2,'%.2f'},{'  clump bump','H2B2_BUMP',0,1.5,'%.2f'},{'  fuzz glow (x1.2)','H2B2_FUZZ',0,4,'%.2f'},
+            {'  strand glints (x4)','H2B2_GLINT',0,4,'%.2f'},{'  backlit strands (x0.8)','H2B2_FORWARD',0,4,'%.2f'}}) do
+            c=uiSlider(s[1],L..s[2],s[3],s[4],s[5]) or c
+        end
+        return c
+    end
+    local function e1MaterialUI(self,name)
+        local P='RAIN_VISOR_LAYER_'..MESH_KEY[name];local c=false
+        local function sl(label,key,lo,hi,fmt,def) c=uiSlider(label,P..key,lo,hi,fmt,def) or c end
+        local fabric=name=='BODY_FABRIC_TRACE'
+        if fabric then
+            c=uiCheck('E-1: engine draws the fabric with the CSP cloth shader (A/B vs H2b)','RAIN_VISOR_LAYER_CSP_CLOTH',false) or c
+            c=uiCheck('  E-1b: flat base normal (drop the projection-baked txNormal)',P..'CLEAN_NORMAL',true) or c
+        else
+            c=uiCheck('E-1: engine draws the balaclava with the CSP cloth shader (authored knit texture kept)','RAIN_VISOR_LAYER_CSP_BALAKLAVA',false) or c
+            c=uiCheck('  flat base normal (off = keep the authored txNormal)',P..'CLEAN_NORMAL',false) or c
+        end
+        c=uiCheck('  neutral txMaps (authored txMaps B scales reflectance / sheen)',P..'NEUTRAL_MAPS',true) or c
+        local det=math.floor((mk(name,'DETAIL',0))+.5)
+        if ui.button('  fuzz / detail normal: '..(CSP_DETAIL[det] or '?')) then r[P..'DETAIL']=(det+1)%3;c=true end
+        if fabric then
+            local inputSet=math.floor((mk(name,'INPUT',0))+.5)
+            local SETS={[0]='authored (+ E-1b options)','ours v3 (strands; read as snakeskin)','ours v4 cotton clumps (section 135)'}
+            if ui.button('  E-1c input set: '..(SETS[inputSet] or '?')) then r[P..'INPUT']=(inputSet+1)%3;c=true end
+            if inputSet>=1 then
+                sl('    input albedo (flat txDiffuse)','INPUT_ALBEDO',0,1,'%.3f',.125)
+                sl('    diffuse alpha (detail mask test: 0 / 1)','DIFFUSE_ALPHA',0,1,'%.2f',0)
+            end
+        end
+        sl('  brightness (ksDiffuse)','BRIGHTNESS',0,1,'%.3f',.3)
+        local cs=mk(name,'COLOR_SOURCE',1)
+        local v,edit=ui.slider('  colour source (0.1 raw / 1 normalised)',cs,.1,1,'%.1f')
+        if edit then r[P..'COLOR_SOURCE']=v<.55 and .1 or 1;c=true end
+        sl('  reflectance','REFLECTANCE',0,1,'%.2f',.5)
+        sl('  smoothness','SMOOTHNESS',0,1,'%.2f',0)
+        sl('  sheen colour (grey; fuzz)','SHEEN',0,3,'%.2f',1)
+        sl('  subsurface (warm)','SUBSURFACE',0,1,'%.2f',0)
+        sl('  detail scale (tiles / UV)','DETAIL_SCALE',2,80,'%.1f',fabric and 18 or 21)
+        sl('  detail intensity','DETAIL_INTENSITY',0,3,'%.2f',1)
+        if fabric then sl('  flat albedo (0 = authored txDiffuse)','FLAT_ALBEDO',0,1,'%.3f',0) end
+        if not fabric then
+            ui.text('E-A1 on the balaclava')
+            c=uiCheck('  draw E-A1 here (flat albedo: the authored txDiffuse is not readable by the pass)',P..'EA1',false) or c
+            sl('  E-A1 albedo','EA_ALBEDO',0,.5,'%.3f',.05)
+        end
+        ui.text('H2b (when E-1 is off on this mesh)')
+        local H=fabric and 'FABRIC' or 'BALAKLAVA'
+        c=uiSlider('  H2b albedo','RAIN_VISOR_LAYER_H2B2_ALBEDO_'..H,.005,.25,'%.3f',fabric and .035 or .045) or c
+        c=uiSlider('  H2b fibre scale (tiles / UV)','RAIN_VISOR_LAYER_H2B2_SCALE_'..H,4,60,'%.1f',fabric and 18 or 21) or c
+        ui.textWrapped('  '..(self.cspStatus or 'E-1 CSP cloth: off'))
+        return c
+    end
+    local showCommon={}
+    function st:housingUI(name)
+        if not HOUSING[name] then return end
+        ui.text('Housing lighting / material (RealVisor runtime keys, section 175)')
+        if not r.RAIN_VISOR_OPTICS_ENABLED then ui.textWrapped('Cached visor optics are off (INT_FX editor): H1 / H2a / E-A need them.') end
+        local changed=false
+        if name=='BAND_INNER' then
+            ui.textWrapped('Band: lit by the common H1 opening fill / H2a sun below; its texture is the KN5 material above.')
+        else
+            ui.separator();ui.text(name=='BODY_FABRIC_TRACE' and 'Fabric material (this mesh only; CSP_* keys)' or 'Balaclava material (this mesh only; BALA_* keys)')
+            changed=e1MaterialUI(self,name) or changed
+        end
+        ui.separator()
+        if ui.checkbox('Show common housing lighting (H1 / H2a / E-A; shared by all housing meshes)',showCommon[name]==true) then
+            showCommon[name]=not showCommon[name]
+        end
+        if showCommon[name] then changed=self:housingCommonUI() or changed end
         if changed then d.dirty() end
     end
     return st

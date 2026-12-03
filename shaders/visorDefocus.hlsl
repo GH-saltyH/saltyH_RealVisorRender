@@ -94,7 +94,10 @@ float4 main(PS_IN pin)
     // the visor itself is visible here (housing in front of it is a defocus target, its G-buffer values do not apply)
     bool visorSeen = hasVisor && zc > zV - 0.005;
     // visor pixel: snapshot depth beyond the visor = the scene (far); no visor: everything visible is the housing (near)
-    float nearLimit = hasVisor ? zV * gVDNearSlack + 0.01 : 1e9;
+    // section 176: without a visor at this pixel the pass assumed "everything visible is the housing (near)" -- true from the
+    // helmet camera, but a camera outside the helmet (balaclava / external view) then blurred the whole scene outside the
+    // visor. Near now also means within the housing range (gVDOpenNearM, the helmet is ~0.35 m across).
+    float nearLimit = hasVisor ? zV * gVDNearSlack + 0.01 : gVDOpenNearM;
     bool centreNear = zc < nearLimit;
     float Rv = hasVisor ? vdCoC(zV) : 0.0;             // visor-layer CoC
     // gather radius: the visor CoC, or (housing in front of / outside the visor) large enough for every near sample's own

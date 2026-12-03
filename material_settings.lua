@@ -64,7 +64,8 @@ return function(d)
             self.ini:set('META','VERSION',1)
             for _,e in ipairs(d.editors) do
                 if not custom(e) and e.loaded then
-                    if applyAll and not self:applyEditor(e) then error(e.lastError or ('Cannot apply '..e.meshName)) end
+                    -- section 176: a material replaced by a runtime shader (E-1) keeps its saved legacy values but is not pushed
+                    if applyAll and not (d.skipApply and d.skipApply(e)) and not self:applyEditor(e) then error(e.lastError or ('Cannot apply '..e.meshName)) end
                     for _,p in ipairs(e.parameters) do
                         local entry=e.values[p.name]
                         if entry and (entry.readOk or entry.edited) then
