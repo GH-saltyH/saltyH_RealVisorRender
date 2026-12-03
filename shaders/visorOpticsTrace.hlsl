@@ -24,6 +24,10 @@ float3 optWorldVector(float3 v,float4x4 inverseWorld) {
     float determinant=dot(a,cross(b,c));
     return float3(dot(v,cross(b,c)),dot(v,cross(c,a)),dot(v,cross(a,b)))/determinant;
 }
+// section 184: the direct (primary-ray) bake culls the BACK faces of the face / balaclava like the engine's raster does. The
+// eye sits inside the head: two-sided, a ray toward the chin hit the face mesh from inside first, the fabric behind lost its
+// bake texel (E-A1 / H1 discarded it) while the screen, culled, showed that fabric unlit.
+static bool optCullBack=false;
 bool optMesh(float3 records,float4x4 inverseWorld,
     float3 origin,float3 direction,inout float best,out float2 uv,out float3 normal,
     out float3 tangent,out float3 bitangent,out bool complete) {
@@ -45,11 +49,13 @@ bool optMesh(float3 records,float4x4 inverseWorld,
             float3 q=cross(offset,ab);float v=dot(d,q)/det;
             if(v<0 || u+v>1)continue;
             float t=dot(ac,q)/det;if(t<=.0005 || t>=best)continue;
-            float3 weights=float3(1-u-v,u,v),vy=optRecord(txOptGeometry,record+3).xyz;
-            uv=float2(dot(weights,float3(va.w,vb.w,vc.w)),dot(weights,vy));
+            float3 weights=float3(1-u-v,u,v);
             float3 n=optRecord(txOptGeometry,normalBase+triIndex*3).xyz*weights.x
                 +optRecord(txOptGeometry,normalBase+triIndex*3+1).xyz*weights.y
                 +optRecord(txOptGeometry,normalBase+triIndex*3+2).xyz*weights.z;
+            if(optCullBack && dot(n,d)>0)continue;   // section 184: authored normal points away from the ray = back face
+            float3 vy=optRecord(txOptGeometry,record+3).xyz;
+            uv=float2(dot(weights,float3(va.w,vb.w,vc.w)),dot(weights,vy));
             // Inverse transpose to world, also supports uniform model scale.
             normal=normalize(mul(n,(float3x3)transpose(inverseWorld)));
             // UV basis comes from this triangle, never neighbouring screen
@@ -70,11 +76,18 @@ bool optMesh(float3 records,float4x4 inverseWorld,
 int optClosest(float3 origin,float3 direction,inout float distance,out float2 uv,out float3 normal,
     out float3 tangent,out float3 bitangent,out bool complete) {
     int id=0;uv=0;normal=0;tangent=0;bitangent=0;complete=true;float2 candidate;float3 n,t,b;bool done;
-    #define OPT_MESH(KEY,ID) if(gOpt##KEY##Visible>.5){ \
+    #ifdef OPT_PRIMARY_CULL
+    #define OPT_CULL(ID) optCullBack=(ID==4 || ID==5);
+    #else
+    #define OPT_CULL(ID)
+    #endif
+    #define OPT_MESH(KEY,ID) if(gOpt##KEY##Visible>.5){ OPT_CULL(ID) \
         if(optMesh(gOpt##KEY##Records,gOpt##KEY##Inverse, \
             origin,direction,distance,candidate,n,t,b,done)){id=ID;uv=candidate;normal=n;tangent=t;bitangent=b;}complete=complete&&done;}
     OPT_MESH(Frame,1) OPT_MESH(Rubber,2) OPT_MESH(Fabric,3) OPT_MESH(Face,4) OPT_MESH(Balaklava,5) OPT_MESH(Cam,6) OPT_MESH(CamFabric,8)
     #undef OPT_MESH
+    #undef OPT_CULL
+    optCullBack=false;
     return id;
 }
 float3 optMapNormal(float3 n,float3 tangent,float3 bitangent,float2 xy) {

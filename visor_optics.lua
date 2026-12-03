@@ -306,7 +306,8 @@ return function(d)
             local p=self.directParams[s+1]
             if not p then
                 p={async=true,blendMode=render.BlendMode.Opaque,textures={},values={},
-                    shader='#define OPT_DIRECT_PASS '..s..'\n'..shader('visorOpticsTrace')..'\n'..shader('visorOpticsDirect')}
+                    -- section 184: primary rays cull the face / balaclava back faces (the eye is inside the head)
+                    shader='#define OPT_DIRECT_PASS '..s..'\n#define OPT_PRIMARY_CULL 1\n'..shader('visorOpticsTrace')..'\n'..shader('visorOpticsDirect')}
                 self.directParams[s+1]=p
             end
             bindScene(p,pose)
@@ -710,11 +711,14 @@ return function(d)
         if not ready(self.sunVisB:updateSceneWithShader(p)) then return false end
         self.sunVisA,self.sunVisB=self.sunVisB,self.sunVisA
         self.sunVisReady=true;self.sunVisFrame=sim.frame;self.sunVisLight=localLight:clone()
+        self.sunVisCam=pose:inverse():transformPoint(sim.cameraPosition)   -- section 182: camera in helmet space
         if reset then self.sunVisResets=(self.sunVisResets or 0)+1 end
         if r.RAIN_VISOR_LAYER_H2_NATIVE_SUN_OFF~=false then self:applyNativeSun()
         elseif self.nativeSunOff then self:restoreNativeSun() end
-        self.sunVisStatus=string.format('H2 sun: BVH visibility %dx%d (bake %dx%d), every %d frame(s), resets %d | engine sun %s',
-            sw,sh,self.w,self.h,interval,self.sunVisResets or 0,self.nativeSunOff and 'OFF (ours)' or 'ON (A/B: double sun)')
+        -- section 180: the sun in HELMET space (what the BVH sees) -- two setups give the same helmet result only if this matches
+        self.sunVisStatus=string.format('H2 sun: BVH visibility %dx%d (bake %dx%d), every %d frame(s), resets %d | engine sun %s | sun in helmet space (%.2f, %.2f, %.2f), world elevation %.1f deg',
+            sw,sh,self.w,self.h,interval,self.sunVisResets or 0,self.nativeSunOff and 'OFF (ours)' or 'ON (A/B: double sun)',
+            localLight.x,localLight.y,localLight.z,math.deg(math.asin(math.max(-1,math.min(1,light.y)))))
     end
     -- H1 OPENING FILL draw (TRAIL_REVIEW3 section 114): the native housing meshes again, ADDITIVE, with only the opening
     -- light the engine's uniform ambient cannot know (visorHousingFill.hlsl). Called from the glass 'pre' stack.
@@ -866,7 +870,11 @@ return function(d)
                 -- E-A2 (section 171): the same txNormalDetail the E-1 apply path sets (input set 2 / 1 / ours v2); CSP's own
                 -- carpet / fabric (detail selector 1 / 2 without an input set) are not reachable by file here
                 local cspDetailSel=math.floor((mk(name,'DETAIL',0))+.5)
-                local normalDetail=ea2 and (inputSet==2 and fx..'fabric_fleece_pbr_v4.dds' or inputSet==1 and fx..'fabric_fleece_pbr_v3.dds'
+                -- section 185: the balaclava is thick sewn wool -> its own authored knit maps (the KN5's txDiffuse / txNormal, already
+                -- extracted for the BVH in texture/GLASS/E1_GEOMETRY); the fleece tile stays off there unless asked for (EA_FLEECE)
+                local knit=id==5 and mk(name,'EA_KNIT',true)==true
+                local normalDetail=ea2 and (not knit or mk(name,'EA_FLEECE',true)==true)
+                    and (inputSet==2 and fx..'fabric_fleece_pbr_v4.dds' or inputSet==1 and fx..'fabric_fleece_pbr_v3.dds'
                     or cspDetailSel==0 and fx..'fabric_fleece_pbr.dds') or nil
                 local p=self.ea1Params[id]
                 if not p then
@@ -878,7 +886,16 @@ return function(d)
                 p.textures.txH2SunVis=self.sunVisA
                 p.textures.txEADetail=detail or false
                 p.textures.txEANormalDetail=normalDetail or false
+                local knitTex=d.folder..'/texture/GLASS/E1_GEOMETRY/'
+                p.textures.txEAKnitDiffuse=knit and knitTex..'balaklava_txDiffuse.png' or false
+                p.textures.txEAKnitNormal=knit and knitTex..'balaklava_txNormal.png' or false
                 local v=p.values
+                v.gEAKnit=knit and 1 or 0
+                v.gEAKnitNormal=mk(name,'EA_KNIT_NORMAL',1.57)
+                v.gEAKnitFlipY=mk(name,'EA_KNIT_FLIP_Y',false)==true and 1 or 0
+                v.gEAKnitCavity=mk(name,'EA_KNIT_CAVITY',.6)
+                v.gEAKnitWrap=mk(name,'EA_KNIT_WRAP',.24)
+                v.gEAKnitFuzz=mk(name,'EA_KNIT_FUZZ',.26)
                 v.gOptEye=sim.cameraPosition;v.gOptPose=pose;v.gOptPoseInverse=inverse
                 v.gOptBakePose=self.bakePose;v.gOptBakeEye=self.bakeEye;v.gOptBakeView=self.view;v.gOptBakeProjection=self.projection
                 v.gOptBakeScale=target.x/(self.w or 512)
@@ -891,7 +908,9 @@ return function(d)
                 v.gEASun=rgb(sim.lightColor.r*sunGain,sim.lightColor.g*sunGain,sim.lightColor.b*sunGain)
                 v.gEAHasDetail=detail and 1 or 0
                 v.gEADetailScale=mk(name,'DETAIL_SCALE',18)
-                v.gEAAlbedo=inputSet>=1 and mk(name,'INPUT_ALBEDO',.125) or mk(name,'EA_ALBEDO',.1)
+                -- knit: authored txDiffuse x this mesh's brightness (the engine's ksDiffuse) x a relative gain
+                v.gEAAlbedo=knit and mk(name,'BRIGHTNESS',.3)*mk(name,'EA_KNIT_GAIN',.48)
+                    or inputSet>=1 and mk(name,'INPUT_ALBEDO',.125) or mk(name,'EA_ALBEDO',.1)
                 v.gEASheen=mk(name,'SHEEN',1)
                 v.gEASheenRough=1-mk(name,'SMOOTHNESS',0)
                 v.gEAGain=r.RAIN_VISOR_LAYER_EA1_GAIN or 1
@@ -1280,6 +1299,17 @@ return function(d)
         end
         c=uiSlider('  update interval','RAIN_VISOR_LAYER_H2_SUN_INTERVAL',1,8,'%.0f frames',1,true) or c
         ui.textWrapped('  '..(self.sunVisStatus or 'H2 sun pending'))
+        -- section 182: matching two setups by eye is unreliable; store one and read the difference while moving
+        if self.sunVisLight then
+            if ui.button('  store helmet-space sun + camera as reference') then
+                self.sunRef=self.sunVisLight:clone();self.sunRefCam=self.sunVisCam and self.sunVisCam:clone()
+            end
+            if self.sunRef then
+                local ang=math.deg(math.acos(math.max(-1,math.min(1,self.sunRef:dot(self.sunVisLight)))))
+                local cm=(self.sunRefCam and self.sunVisCam) and (self.sunVisCam-self.sunRefCam):length()*100 or -1
+                ui.sameLine();ui.text(string.format('reference: sun %.1f deg off, camera %.1f cm off (helmet space)',ang,cm))
+            end
+        end
         ui.separator();ui.text('E-A1 sun fill on the E-1 meshes: engine-shadowed sun added back (BVH x far occluders - engine; section 169)')
         c=uiCheck('E-A1 (needs H1 opening fill + H2 sun)',L..'EA1',false) or c
         c=uiSlider('  gain',L..'EA1_GAIN',0,3,'%.2f',1) or c
@@ -1341,8 +1371,20 @@ return function(d)
         if fabric then sl('  flat albedo (0 = authored txDiffuse)','FLAT_ALBEDO',0,1,'%.3f',0) end
         if not fabric then
             ui.text('E-A1 on the balaclava')
-            c=uiCheck('  draw E-A1 here (flat albedo: the authored txDiffuse is not readable by the pass)',P..'EA1',false) or c
-            sl('  E-A1 albedo','EA_ALBEDO',0,.5,'%.3f',.05)
+            c=uiCheck('  draw E-A1 here',P..'EA1',true) or c
+            -- section 185: thick sewn wool, from the authored knit maps (texture/GLASS/E1_GEOMETRY, = the KN5's)
+            c=uiCheck('  knit wool (authored txDiffuse / txNormal; off = flat albedo)',P..'EA_KNIT',true) or c
+            if mk(name,'EA_KNIT',true)==true then
+                sl('    tone gain (x brightness above)','EA_KNIT_GAIN',0,3,'%.2f',.48)
+                sl('    knit normal strength','EA_KNIT_NORMAL',0,3,'%.2f',1.57)
+                c=uiCheck('    flip knit normal Y',P..'EA_KNIT_FLIP_Y',false) or c
+                sl('    stitch cavity (dark rows between loops)','EA_KNIT_CAVITY',0,1,'%.2f',.6)
+                sl('    yarn wrap (light inside the thick yarn)','EA_KNIT_WRAP',0,1,'%.2f',.24)
+                sl('    fibre fuzz (grazing rim)','EA_KNIT_FUZZ',0,2,'%.2f',.26)
+                c=uiCheck('    add the fleece detail on top (fuzz over the knit)',P..'EA_FLEECE',true) or c
+            else
+                sl('    E-A1 flat albedo','EA_ALBEDO',0,.5,'%.3f',.05)
+            end
         end
         ui.text('H2b (when E-1 is off on this mesh)')
         local H=fabric and 'FABRIC' or 'BALAKLAVA'

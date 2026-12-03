@@ -11,6 +11,21 @@
 // tiled by detailUVMultiplier, perturbs N (cotangent frame from screen derivatives; the mesh pass has no tangents) and its
 // occlusion darkens the crevices, like pbOcclusion / pbNormalDetailPBRMults do in nePBR_MultiMap_Cloth.
 
+// Section 185 (KNIT, balaclava): thick sewn wool, not fleece / towel. The added light reads the AUTHORED knit maps (the KN5's
+// txDiffuse / txNormal, already in texture/GLASS/E1_GEOMETRY/balaklava_tx*.png, at the mesh UV) instead of a flat albedo + our
+// fleece tile: knit-loop normal (the loops catch the low sun on their tops, the rows between stay dark), cavity occlusion from
+// the normal's z (deep stitches), wrapped diffuse (light scatters inside the thick yarn; still none through the cloth) and a
+// soft fuzz term at grazing view (stray fibres on the yarn surface) on top of the Charlie sheen.
+
+// perturb n0 by a tangent-space normal xy at uv (cotangent frame from screen derivatives; the mesh pass has no tangents)
+float3 eaPerturb(float3 n0, float3 posC, float2 uv, float2 nxy) {
+    float3 dp1=ddx(posC),dp2=ddy(posC);float2 du1=ddx(uv),du2=ddy(uv);
+    float3 dp2p=cross(dp2,n0),dp1p=cross(n0,dp1);
+    float3 T=dp2p*du1.x+dp1p*du2.x,B=dp2p*du1.y+dp1p*du2.y;
+    float im=rsqrt(max(max(dot(T,T),dot(B,B)),1e-20));
+    return normalize(n0+(T*nxy.x+B*nxy.y)*im);
+}
+
 float engineShadowVis(float3 posRel, float3 N, float3 L, float biasMult) {
     float3 shadowPos=gEAWorldPos>1.5 ? posRel+gCameraShiftedPosition : gEAWorldPos>.5 ? posRel+gCameraPosition : posRel;
     float3 t0=mul(float4(shadowPos,1),__inner_ksShadowMatrix0).xyz;
@@ -72,18 +87,25 @@ float4 main(PS_IN pin) {
     // E-A2: fleece normal detail + occlusion (same texture / tiling as the engine material)
     float2 dUV=pin.Tex*gEADetailScale;
     float4 pbr=gEAHasNormalDetail>.5 ? txEANormalDetail.Sample(samAnisotropic,dUV) : float4(.5,.5,1,1);
-    float3 n=n0;
-    if(gEAHasNormalDetail>.5 && gEANormalStrength>0) {
-        float3 dp1=ddx(pin.PosC),dp2=ddy(pin.PosC);float2 du1=ddx(dUV),du2=ddy(dUV);
-        float3 dp2p=cross(dp2,n0),dp1p=cross(n0,dp1);
-        float3 T=dp2p*du1.x+dp1p*du2.x,B=dp2p*du1.y+dp1p*du2.y;
-        float im=rsqrt(max(max(dot(T,T),dot(B,B)),1e-20));
-        float2 nxy=(pbr.rg*2-1)*gEANormalStrength*float2(1,gEANormalFlipY>.5 ? -1 : 1);
-        n=normalize(n0+(T*nxy.x+B*nxy.y)*im);
+    // section 185: knit base (authored maps at the mesh UV) before the optional fleece detail
+    float3 nBase=n0;float3 knitAlbedo=1;float knitOcc=1;
+    if(gEAKnit>.5) {
+        knitAlbedo=txEAKnitDiffuse.Sample(samAnisotropic,pin.Tex).rgb;
+        float3 kn=txEAKnitNormal.Sample(samAnisotropic,pin.Tex).xyz*2-1;
+        nBase=eaPerturb(n0,pin.PosC,pin.Tex,kn.xy*gEAKnitNormal*float2(1,gEAKnitFlipY>.5 ? -1 : 1));
+        // deep stitches: the authored normal tilts most at the loop flanks / row gaps -> low z = cavity
+        knitOcc=lerp(1,saturate(kn.z*kn.z),gEAKnitCavity);
     }
-    float occ=gEAHasNormalDetail>.5 ? lerp(1,pbr.b,gEAOcclusion) : 1;
+    float3 n=nBase;
+    if(gEAHasNormalDetail>.5 && gEANormalStrength>0) {
+        float2 nxy=(pbr.rg*2-1)*gEANormalStrength*float2(1,gEANormalFlipY>.5 ? -1 : 1);
+        n=eaPerturb(nBase,pin.PosC,dUV,nxy);
+    }
+    float occ=(gEAHasNormalDetail>.5 ? lerp(1,pbr.b,gEAOcclusion) : 1)*knitOcc;
     // the bent normal decides N.L at the fibre scale; the geometric one still gates the back side (no light through the cloth)
-    float nl=saturate(dot(n,L))*step(0,dot(n0,L));
+    // knit: wrapped (light scatters inside the thick yarn around the loop), w = 0 keeps the plain cosine
+    float w=gEAKnit>.5 ? gEAKnitWrap : 0;
+    float nl=saturate((dot(n,L)+w)/(1+w))*step(0,dot(n0,L));
     float vEng=engineShadowVis(pin.PosC,n0,L,gEABiasMult);
     // far occluders: the engine shadow at a point outside the helmet shell toward the sun (halo / car / track)
     float vFar=gEAFarDist>0 ? engineShadowVis(pin.PosC+L*gEAFarDist,L,L,1) : 1;
@@ -92,7 +114,7 @@ float4 main(PS_IN pin) {
 
     // cloth BRDF from the E-1 inputs: albedo = flat input x fleece detail tile (CSP txDetail multiplies the diffuse)
     float3 detail=gEAHasDetail>.5 ? txEADetail.Sample(samAnisotropic,dUV).rgb : 1;
-    float3 albedo=gEAAlbedo*detail*occ;
+    float3 albedo=gEAAlbedo*detail*knitAlbedo*occ;   // knit: authored txDiffuse x the mesh brightness (ksDiffuse)
     float nv=saturate(dot(n,V));
     float3 H=normalize(L+V);float nh=saturate(dot(n,H));
     float a=max(gEASheenRough,.05),inv=1/a;
@@ -101,6 +123,8 @@ float4 main(PS_IN pin) {
     // Neubelt, with N.V floored: the unbounded 1/(4 N.V) at the silhouette made the rim ~2x the centre (section 170)
     float Vis=1/(4*max(nl+max(nv,gEASheenNVFloor)-nl*max(nv,gEASheenNVFloor),1e-3));
     float3 brdf=albedo/3.14159265+gEASheen*D*Vis*occ;
+    // knit fuzz: stray fibres on the yarn catch the sun at grazing view (asperity-like rim, tinted by the yarn colour)
+    if(gEAKnit>.5) brdf+=gEAKnitFuzz*.25*pow(1-nv,3)*knitAlbedo*occ;
     float3 added=gEASun*nl*dv*brdf*3.14159265*gEAGain;              // x pi: the engine's ksDiffuse convention (H2a)
 
     if(gEA1Debug>2.5) return float4(albedo/max(gEAAlbedo,1e-3)*saturate(dot(n,L))*.5,1);  // 3: fibre structure (lit as if fully sunlit)

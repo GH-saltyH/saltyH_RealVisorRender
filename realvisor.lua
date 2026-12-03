@@ -1401,8 +1401,17 @@ local cfg = scriptSettings:mapConfig({
         RAIN_VISOR_LAYER_BALA_DETAIL_SCALE = 21,
         RAIN_VISOR_LAYER_BALA_DETAIL_INTENSITY = 1.0,
         RAIN_VISOR_LAYER_BALA_FLAT_ALBEDO = 0.0,
-        RAIN_VISOR_LAYER_BALA_EA1 = false,           -- E-A1 on the balaclava (flat albedo; the pass cannot read the authored txDiffuse)
-        RAIN_VISOR_LAYER_BALA_EA_ALBEDO = 0.05,
+        RAIN_VISOR_LAYER_BALA_EA1 = true,           -- E-A1 on the balaclava (section 185 tuning)
+        RAIN_VISOR_LAYER_BALA_EA_ALBEDO = 0.05,      -- flat albedo when the knit path is off
+        -- section 185: knit wool E-A1 on the balaclava (authored maps in texture/GLASS/E1_GEOMETRY)
+        RAIN_VISOR_LAYER_BALA_EA_KNIT = true,
+        RAIN_VISOR_LAYER_BALA_EA_KNIT_GAIN = 0.48,
+        RAIN_VISOR_LAYER_BALA_EA_KNIT_NORMAL = 1.57,
+        RAIN_VISOR_LAYER_BALA_EA_KNIT_FLIP_Y = false,
+        RAIN_VISOR_LAYER_BALA_EA_KNIT_CAVITY = 0.6,
+        RAIN_VISOR_LAYER_BALA_EA_KNIT_WRAP = 0.24,
+        RAIN_VISOR_LAYER_BALA_EA_KNIT_FUZZ = 0.26,
+        RAIN_VISOR_LAYER_BALA_EA_FLEECE = true,          -- fleece tile on top of the knit (tuned look)
         -- E-A0 (TRAIL_REVIEW3 section 165): engine cascade-shadow visibility debug on the housing (0 off / 1 vis / 2 cascade)
         RAIN_VISOR_LAYER_EA_DEBUG = 0,
         RAIN_VISOR_LAYER_EA_BIAS = 1.0,
