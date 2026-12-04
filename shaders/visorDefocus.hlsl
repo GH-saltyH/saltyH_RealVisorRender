@@ -81,6 +81,117 @@ float vdHash(float2 p)
     return frac((q.x + q.y) * q.z);
 }
 
+// ---- V-D EVAL (docs/RAINFX_V2_TRAIL_REVIEW3.md section 207): what a hybrid half-resolution gather could take ----
+// The same per-pixel decisions as main() below. 'own' = the smallest blur radius of what this pixel shows: the housing's own
+// CoC (near centre), the visor layer's Rv (visor seen, far centre), or the max CoC (no visor, far: only near samples blur
+// into the sharp b0 there). A pixel whose own CoC is below gVDHalfMinPx holds detail a half-res gather would lose.
+struct VDPix { float R; float Rv; float own; float excl; float key; bool early; bool visorSeen; };
+VDPix vdPixel(float2 uv)
+{
+    VDPix o;
+    float3 geo = txVDGeom.SampleLevel(samPointClamp, uv, 0).rgb;
+    float zV = geo.x;
+    bool hasVisor = zV > 1e-3;
+    float zc = vdLinearDepth(uv);
+    o.visorSeen = hasVisor && zc > zV - 0.005;
+    float nearLimit = hasVisor ? zV * gVDNearSlack + 0.01 : gVDOpenNearM;
+    bool centreNear = zc < nearLimit;
+    o.Rv = hasVisor ? vdCoC(zV) : 0.0;
+    o.R = hasVisor ? max(o.Rv, centreNear ? vdCoC(zc) : 0.0) : gVDMaxPx;
+    o.excl = o.visorSeen ? saturate(geo.y) : 0.0;
+    o.early = o.R < 0.5 || o.excl > 0.999;
+    float own = centreNear ? vdCoC(zc) : (o.visorSeen ? o.Rv : gVDMaxPx);
+    if (o.visorSeen && centreNear) own = min(own, o.Rv);
+    o.own = own;
+    // kind of the gathered terms (which layers / rules apply): neighbours of another kind make a class boundary
+    o.key = (o.visorSeen ? 4.0 : 0.0) + (centreNear ? 8.0 : 0.0);
+    return o;
+}
+// class: 0 = cheap (no blur / rim lens body), 1 = full (own CoC < gVDHalfMinPx), 2 = half-res candidate, 3 = candidate on a
+// class / kind boundary (a neighbour within gVDHalfEdgePx is full or of another kind -> stays full)
+float vdClassOf(VDPix q) { return q.early ? 0.0 : (q.own < gVDHalfMinPx ? 1.0 : 2.0); }
+float vdClassEdge(float2 uv)
+{
+    VDPix q = vdPixel(uv);
+    float c = vdClassOf(q);
+    if (c < 1.5) return c;
+    float2 d = gVDHalfEdgePx * gVDInvSize;
+    float edge = 0.0;
+    [unroll] for (int k = 0; k < 4; ++k)
+    {
+        float2 o = k == 0 ? float2(d.x, 0.0) : k == 1 ? float2(-d.x, 0.0) : k == 2 ? float2(0.0, d.y) : float2(0.0, -d.y);
+        VDPix n = vdPixel(saturate(uv + o));
+        float cn = vdClassOf(n);
+        if (abs(cn - 1.0) < 0.5 || (cn > 1.5 && abs(n.key - q.key) > 0.5)) edge = 1.0;
+    }
+    return edge > 0.5 ? 3.0 : 2.0;
+}
+float3 vdClassColour(float c)
+{
+    return c < 0.5 ? float3(0.1, 0.2, 0.8) : c < 1.5 ? float3(0.9, 0.15, 0.1) : c < 2.5 ? float3(0.15, 0.8, 0.2) : float3(0.95, 0.85, 0.1);
+}
+float vdRelDiff(float3 a, float3 b) { return max(max(abs(a.r - b.r), abs(a.g - b.g)), abs(a.b - b.b)) / (vdLum(b) + 0.02); }
+
+#if defined(VD_CLASS_STATS)
+// class shares of one block of the frame (gVDStatsSize blocks, 4 x 4 samples each): R = half candidates, G = full,
+// B = cheap, A = boundary (stays full)
+float4 main(PS_IN pin)
+{
+    float2 b = floor(pin.PosH.xy);
+    float4 r = float4(0, 0, 0, 0);
+    [loop] for (int y = 0; y < 4; ++y)
+    {
+        [loop] for (int x = 0; x < 4; ++x)
+        {
+            float2 uv = (b + (float2(x, y) + 0.5) / 4.0) / gVDStatsSize;
+            float c = vdClassEdge(uv);
+            r += c < 0.5 ? float4(0, 0, 1, 0) : c < 1.5 ? float4(0, 1, 0, 0) : c < 2.5 ? float4(1, 0, 0, 0) : float4(0, 0, 0, 1);
+        }
+    }
+    return r / 16.0;
+}
+#elif defined(VD_DIFF_STATS)
+// A/B: relative difference |cand - ref| / (lum ref + 0.02) per block (32 x 18 blocks, 8 x 8 samples each).
+// x 0..31: R = sum over housing / scene pixels (visor not seen), G = their count, B = sum over visor pixels, A = their count
+// x 32..63: R / G = samples above gVDDiffThr (housing / visor), B / A = largest difference (housing / visor)
+float4 main(PS_IN pin)
+{
+    int2 o = int2(pin.PosH.xy);
+    int seg = o.x >= 32 ? 1 : 0;
+    float2 b = float2(o.x - seg * 32, o.y);
+    float4 r = float4(0, 0, 0, 0);
+    [loop] for (int y = 0; y < 8; ++y)
+    {
+        [loop] for (int x = 0; x < 8; ++x)
+        {
+            float2 uv = (b + (float2(x, y) + 0.5) / 8.0) / float2(32.0, 18.0);
+            float3 ref = txVDRef.SampleLevel(samPointClamp, uv, 0).rgb;
+            float3 cand = txVDCand.SampleLevel(samPointClamp, uv, 0).rgb;
+            float e = vdRelDiff(cand, ref);
+            bool vis = vdPixel(uv).visorSeen;
+            if (seg == 0) r += vis ? float4(0, 0, e, 1) : float4(e, 1, 0, 0);
+            else
+            {
+                float over = e > gVDDiffThr ? 1.0 : 0.0;
+                if (vis) { r.g += over; r.a = max(r.a, e); } else { r.r += over; r.b = max(r.b, e); }
+            }
+        }
+    }
+    return r;
+}
+#elif defined(VD_DIFF_VIEW)
+// debug 8: |cand - ref| relative x gVDDiffGain (black = same; green -> yellow -> red), debug 9: the candidate itself
+float4 main(PS_IN pin)
+{
+    float2 uv = pin.PosH.xy * gVDInvSize;
+    float3 ref = txVDRef.SampleLevel(samPointClamp, uv, 0).rgb;
+    float3 cand = txVDCand.SampleLevel(samPointClamp, uv, 0).rgb;
+    if (gVDDebug > 8.5) return float4(cand, 1.0);
+    float e = saturate(vdRelDiff(cand, ref) * gVDDiffGain);
+    float3 heat = e < 0.5 ? lerp(float3(0, 0, 0), float3(0.1, 0.9, 0.2), e * 2.0) : lerp(float3(0.1, 0.9, 0.2), float3(1.0, 0.15, 0.05), e * 2.0 - 1.0);
+    return float4(lerp(vdLum(ref).xxx * 0.15, heat, e > 0.002 ? 1.0 : 0.0), 1.0);
+}
+#else
 float4 main(PS_IN pin)
 {
     float2 uv = pin.PosH.xy * gVDInvSize;
@@ -118,13 +229,16 @@ float4 main(PS_IN pin)
     else if (gVDDebug > 4.5 && gVDDebug < 5.5) { early = float4(coverC.xxx, 1.0); isEarly = true; }
     // V-D1c (section 150): what the pass USES -- the raw G-buffer is drawn without depth and also lies under the housing in
     // front of the visor; that housing shows grey, no visor black
-    else if (gVDDebug > 5.5) { early = visorSeen ? float4(saturate(zV / 0.3), saturate(geo.y), saturate(geo.z), 1.0) : float4((hasVisor ? 0.3 : 0.0).xxx, 1.0); isEarly = true; }
+    else if (gVDDebug > 5.5 && gVDDebug < 6.5) { early = visorSeen ? float4(saturate(zV / 0.3), saturate(geo.y), saturate(geo.z), 1.0) : float4((hasVisor ? 0.3 : 0.0).xxx, 1.0); isEarly = true; }
+    // V-D EVAL (section 207): hybrid class map -- blue cheap, red full (own CoC < gVDHalfMinPx), green half-res candidate,
+    // yellow candidate on a class / kind boundary (stays full)
+    else if (gVDDebug > 6.5 && gVDDebug < 7.5) { early = float4(vdClassColour(vdClassEdge(uv)), 1.0); isEarly = true; }
     if (isEarly) return early;
 
     // gather: Vogel disc of radius R; per-pixel rotation (stable, no frame noise); mip pre-blur ~ the tap spacing
     int n = clamp((int)gVDTaps, 4, 48);
     float spacing = R * 1.7725 / sqrt((float)n);      // sqrt(pi R^2 / n)
-    float lod = clamp(log2(max(spacing, 1.0)) - 0.5, 0.0, gVDMaxLod);
+    float lod = clamp(log2(max(spacing, 1.0)) - 0.5 + gVDLodBias, 0.0, gVDMaxLod);   // section 207: A/B mip bias (0 = as before)
     float rot = vdHash(pin.PosH.xy) * 6.2831853;
     float tapArea = R * R / n;                         // (pi R^2 / n) / pi
     float3 nearSum = 0.0, farSum = 0.0, diffSum = 0.0;
@@ -202,5 +316,6 @@ float4 main(PS_IN pin)
     float3 result = lerp(opaque * (1.0 - cover) + visor, c0, excl);
     return float4(max(result, 0.0), 1.0);
 }
+#endif
 
 #endif

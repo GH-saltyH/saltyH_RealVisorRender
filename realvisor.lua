@@ -1302,7 +1302,7 @@ local cfg = scriptSettings:mapConfig({
         RAIN_VISOR_LAYER_VD_FOCUS_M = 0.166,
         RAIN_VISOR_LAYER_VD_GAIN = 1.0,
         RAIN_VISOR_LAYER_VD_MAX_PX = 5,         -- CoC radius cap (render-target px)
-        RAIN_VISOR_LAYER_VD_TAPS = 24,
+        RAIN_VISOR_LAYER_VD_TAPS = 12,   -- section 209: 12 adopted (gather ~0.058 ms per tap; 24 -> 12 = -0.65..0.70 ms, look alike at real size)
         RAIN_VISOR_LAYER_VD_NEAR_SLACK = 1.5,    -- depth < visor distance x this (+1 cm) = visor content (claimed depth)
         RAIN_VISOR_LAYER_VD_OPEN_NEAR_M = 0.45,  -- section 176: no visor at the pixel -> near (housing) only within this (m)
         -- section 178: V-D per camera (ac.CameraMode / ac.DrivableCamera); the helmet camera's lens = cockpit only by default
@@ -1323,6 +1323,15 @@ local cfg = scriptSettings:mapConfig({
         RAIN_VISOR_LAYER_VD_EXCLUDE_RIM = true,  -- section 141: the INT rim lens body keeps its (far) refraction image sharp
         RAIN_VISOR_LAYER_VD_COVER = 0.25,        -- V-D0c: |S - B| / brightness at which a visor layer fully covers (0 = additive)
         RAIN_VISOR_LAYER_VD_DEBUG = 0,
+        -- V-D EVAL (TRAIL_REVIEW3 section 207): tools that judge V-D savings before they are built (all off: no cost)
+        RAIN_VISOR_LAYER_VD_EVAL_CLASS = false,  -- hybrid class shares (sampled, 2 Hz); debug 7 = class map
+        RAIN_VISOR_LAYER_VD_HALF_MIN_PX = 3.0,   -- half-res candidate: own CoC at least this (px)
+        RAIN_VISOR_LAYER_VD_HALF_EDGE_PX = 2.0,  -- class / kind boundary reach (px): candidates next to full pixels stay full
+        RAIN_VISOR_LAYER_VD_AB = false,          -- second gather (candidate) into a canvas, difference vs the frame (debug 8 / 9)
+        RAIN_VISOR_LAYER_VD_AB_TAPS = 12,        -- candidate taps
+        RAIN_VISOR_LAYER_VD_AB_LOD_BIAS = 0.0,   -- candidate mip bias
+        RAIN_VISOR_LAYER_VD_AB_THR = 0.02,       -- relative difference counted as visible
+        RAIN_VISOR_LAYER_VD_AB_GAIN = 20.0,      -- debug 8 view gain
         RAIN_VISOR_LAYER_RIM_STEP_K = 0.72,     -- R2e: step strength (0 = only the lens)
         RAIN_VISOR_LAYER_RIM_STEP_N = 1,       -- R2f: risers (connected lines parallel to the smooth edge)
         RAIN_VISOR_LAYER_RIM_RISER = 0.61,     -- R2f: riser share of each step cell
@@ -1382,7 +1391,7 @@ local cfg = scriptSettings:mapConfig({
         RAIN_VISOR_LAYER_CSP_DETAIL = 0,             -- 0 ours (fabric_fleece_pbr.dds) / 1 CSP pbr_carpet / 2 CSP pbr_fabric
         RAIN_VISOR_LAYER_CSP_BRIGHTNESS = 0.175,       -- ksDiffuse (template "Brightness")
         RAIN_VISOR_LAYER_CSP_COLOR_SOURCE = 1,       -- pbColorSource: 1 DIFFUSE_NORMALIZED (template default), 0.1 DIFFUSE
-        RAIN_VISOR_LAYER_CSP_REFLECTANCE = 0.34,      -- Velvet_v2
+        RAIN_VISOR_LAYER_CSP_REFLECTANCE = 0.57,      -- Velvet_v2 (user 2026-12-04: 0.34 -> 0.57)
         RAIN_VISOR_LAYER_CSP_SMOOTHNESS = 0.59,       -- InteriorPBRDetail
         RAIN_VISOR_LAYER_CSP_SHEEN = 1.0,            -- pbClothSheenColor (grey)
         RAIN_VISOR_LAYER_CSP_SUBSURFACE = 0.5,       -- pbClothSubsurfaceColor (warm tint x this)
@@ -1422,7 +1431,7 @@ local cfg = scriptSettings:mapConfig({
         RAIN_VISOR_LAYER_BALA_EA_FLEECE = true,          -- fleece tile on top of the knit (tuned look)
         -- section 186: L1 helmet bounce light (opening flux traced through the BVH, drawn in the E-A1 pass)
         RAIN_VISOR_LAYER_L1 = false,
-        RAIN_VISOR_LAYER_L1_GAIN = 1.0,
+        RAIN_VISOR_LAYER_L1_GAIN = 0.57,   -- user 2026-12-04
         RAIN_VISOR_LAYER_L1_CLOSURE = 0.6,      -- share of the bounced light kept inside the helmet
         RAIN_VISOR_LAYER_L1_AREA = 0.44,        -- interior receiver area (m2; fabric + balaclava + face + band + neck, KN5)
         RAIN_VISOR_LAYER_L1_RHO_MEAN = 0.11,    -- area-weighted interior albedo (multi-bounce 1 / (1 - rho f))
@@ -1462,18 +1471,18 @@ local cfg = scriptSettings:mapConfig({
         RAIN_VISOR_LAYER_SCRATCH_PREVIEW = 0,       -- 0 off / 1 S0 texture (sharp) + coat UV grid / 2 lod heatmap
         RAIN_VISOR_LAYER_SCRATCH_W_RAINFX = true,   -- wear W from RainFX2 (coat wear, tear-off reset); off = SCRATCH_W
         RAIN_VISOR_LAYER_SCRATCH_W = 0.5,
-        RAIN_VISOR_LAYER_SCRATCH_GAIN = 0.775,       -- S3 (section 110): sun gain
+        RAIN_VISOR_LAYER_SCRATCH_GAIN = 0.256,       -- S3 (section 110): sun gain (user 2026-12-04: 0.775 -> 0.256)
         RAIN_VISOR_LAYER_SCRATCH_FLOOR = 0.011,      -- S3b (section 111): runtime strength floor (baked floor 0.03 already removed the faintest grain)
         RAIN_VISOR_LAYER_SCRATCH_BETA_MIN = 15.0,   -- S3: groove wall tilt range (deg; per unit + wobble along the groove)
         RAIN_VISOR_LAYER_SCRATCH_BETA_MAX = 55.0,
-        RAIN_VISOR_LAYER_SCRATCH_DIFF = 0.15,       -- S3: rough groove scatter (white when the wall is lit; CSP N.L x txDiffuse)
+        RAIN_VISOR_LAYER_SCRATCH_DIFF = 0.39,       -- user 2026-12-04 (was 0.15). S3: rough groove scatter (white when the wall is lit; CSP N.L x txDiffuse)
         RAIN_VISOR_LAYER_SCRATCH_TRANS = 1.0,       -- S3: refracted lobe through a wall toward the eye
         RAIN_VISOR_LAYER_SCRATCH_TRANS_EXP = 60.0,  -- S3: lobe sharpness (Blinn-like exponent; widened when blurred)
         RAIN_VISOR_LAYER_SCRATCH_FRES_K = 3.0,      -- S3: coverage boost at grazing view (CSP alpha = lerp(a, 1, F))
         RAIN_VISOR_LAYER_SCRATCH_ISO = 0.30,        -- dust halo share (screen sources)
         RAIN_VISOR_LAYER_SCRATCH_VEIL = 0.019,       -- diffuse sky veil
         RAIN_VISOR_LAYER_SCRATCH_PUPIL_MM = 0.2,    -- defocus = pupil / eye-to-visor distance (angle); S3: 0.5 (the authored detail shows)
-        RAIN_VISOR_LAYER_SCRATCH_VISOR_MM = 83.0,   -- real eye-to-visor distance (full face ~40-60 mm)
+        RAIN_VISOR_LAYER_SCRATCH_VISOR_MM = 74.0,   -- user 2026-12-04 (was 83); real eye-to-visor distance (full face ~40-60 mm)
         RAIN_VISOR_LAYER_SCRATCH_IMG_GAIN = 1.0,    -- screen sources (floodlights / headlights / sun disc) through the walls (0 = off)
         RAIN_VISOR_LAYER_SCRATCH_THR = 4.0,         -- screen sources: only radiance above THR x the scene mean counts
         RAIN_VISOR_LAYER_SCRATCH_HALO_LOD = 5.0,    -- dust halo blur (scene copy mip)
@@ -12949,7 +12958,7 @@ rainDynamicSceneCopyState.visorLayerParamUI = function(editor, item)
             sl('  diffuse sky veil', 'RAIN_VISOR_LAYER_SCRATCH_VEIL', 0.0, 0.2, '%.3f')
             sl('  defocus: pupil (mm; 0 = sharp)', 'RAIN_VISOR_LAYER_SCRATCH_PUPIL_MM', 0.0, 6.0, '%.1f')
             sl('  defocus: real eye-to-visor distance (mm)', 'RAIN_VISOR_LAYER_SCRATCH_VISOR_MM', 20.0, 120.0, '%.0f')
-            ui.text(string.format('  blur angle %.2f deg', math.deg((r.RAIN_VISOR_LAYER_SCRATCH_PUPIL_MM or 0.2) / math.max(r.RAIN_VISOR_LAYER_SCRATCH_VISOR_MM or 83.0, 1))))
+            ui.text(string.format('  blur angle %.2f deg', math.deg((r.RAIN_VISOR_LAYER_SCRATCH_PUPIL_MM or 0.2) / math.max(r.RAIN_VISOR_LAYER_SCRATCH_VISOR_MM or 74.0, 1))))
             sl('  screen sources gain (floodlights / headlights; 0 = off)', 'RAIN_VISOR_LAYER_SCRATCH_IMG_GAIN', 0.0, 10.0, '%.2f')
             sl('  screen source threshold (x scene mean)', 'RAIN_VISOR_LAYER_SCRATCH_THR', 0.0, 50.0, '%.1f')
             sl('  dust halo blur (mip)', 'RAIN_VISOR_LAYER_SCRATCH_HALO_LOD', 0.0, 8.0, '%.1f')
@@ -12984,8 +12993,9 @@ rainDynamicSceneCopyState.visorLayerParamUI = function(editor, item)
             end
             ck('  exclude the INT rim lens body (section 141)', 'RAIN_VISOR_LAYER_VD_EXCLUDE_RIM')
             sl('  coverage estimate threshold (only without RainFX2 cover; 0 = additive)', 'RAIN_VISOR_LAYER_VD_COVER', 0.0, 1.0, '%.2f')
-            sl('  debug: 0 off / 1 CoC (R visor, G opaque depth, B opaque near) / 2 kept sharp: rim + haze (blue = visor) / 3 near coverage / 4 visor layer (difference x4) / 5 visor layer coverage / 6 G-buffer as used (R distance / 0.3 m, G kept, B coverage; grey = housing in front, black = no visor)', 'RAIN_VISOR_LAYER_VD_DEBUG', 0.0, 6.0, '%.0f')
+            sl('  debug: 0 off / 1 CoC (R visor, G opaque depth, B opaque near) / 2 kept sharp: rim + haze (blue = visor) / 3 near coverage / 4 visor layer (difference x4) / 5 visor layer coverage / 6 G-buffer as used (R distance / 0.3 m, G kept, B coverage; grey = housing in front, black = no visor) / 7 hybrid class map (blue cheap, red full, green half candidate, yellow boundary) / 8 A/B difference / 9 A/B candidate', 'RAIN_VISOR_LAYER_VD_DEBUG', 0.0, 9.0, '%.0f')
             ui.textWrapped('  '..(rainDynamicSceneCopyState.visorDefocus.status or 'V-D0 pending'))
+            rainDynamicSceneCopyState.vdEvalUI(ck,sl)
         end
         ui.separator()
         -- A/B (E7 review): the pre-GLASS-ORDER-1 order -- INT right after rain, EXT last; both captures before EXT
@@ -13244,17 +13254,17 @@ rainDynamicSceneCopyState.visorLayerDrawItem = function(item, ov)
     do local pv = r.RAIN_VISOR_LAYER_SCRATCH_PREVIEW; v.gLayerScratchPreview = pv == true and 1.0 or tonumber(pv) or 0.0 end
     v.gLayerScratchW = rainDynamicSceneCopyState.scratchWear()
     v.gLayerScratchSize = vec2(4096, 1024)
-    v.gLayerScratchGain = r.RAIN_VISOR_LAYER_SCRATCH_GAIN or 0.775
+    v.gLayerScratchGain = r.RAIN_VISOR_LAYER_SCRATCH_GAIN or 0.256
     v.gLayerScratchFloor = math.min(math.max(r.RAIN_VISOR_LAYER_SCRATCH_FLOOR or 0.011, 0.0), 0.9)
     v.gLayerScratchBetaMin = r.RAIN_VISOR_LAYER_SCRATCH_BETA_MIN or 15.0   -- S3 (section 110)
     v.gLayerScratchBetaMax = r.RAIN_VISOR_LAYER_SCRATCH_BETA_MAX or 55.0
-    v.gLayerScratchDiff = r.RAIN_VISOR_LAYER_SCRATCH_DIFF or 0.15
+    v.gLayerScratchDiff = r.RAIN_VISOR_LAYER_SCRATCH_DIFF or 0.39
     v.gLayerScratchTrans = r.RAIN_VISOR_LAYER_SCRATCH_TRANS or 1.0
     v.gLayerScratchTransExp = r.RAIN_VISOR_LAYER_SCRATCH_TRANS_EXP or 60.0
     v.gLayerScratchFresK = r.RAIN_VISOR_LAYER_SCRATCH_FRES_K or 3.0
     v.gLayerScratchIso = r.RAIN_VISOR_LAYER_SCRATCH_ISO or 0.30
     v.gLayerScratchVeil = r.RAIN_VISOR_LAYER_SCRATCH_VEIL or 0.019
-    v.gLayerScratchBlurRad = (r.RAIN_VISOR_LAYER_SCRATCH_PUPIL_MM or 0.2) / math.max(r.RAIN_VISOR_LAYER_SCRATCH_VISOR_MM or 83.0, 1.0)
+    v.gLayerScratchBlurRad = (r.RAIN_VISOR_LAYER_SCRATCH_PUPIL_MM or 0.2) / math.max(r.RAIN_VISOR_LAYER_SCRATCH_VISOR_MM or 74.0, 1.0)
     v.gLayerScratchImgGain = r.RAIN_VISOR_LAYER_SCRATCH_IMG_GAIN or 1.0
     v.gLayerScratchThr = r.RAIN_VISOR_LAYER_SCRATCH_THR or 4.0
     v.gLayerScratchHaloLod = r.RAIN_VISOR_LAYER_SCRATCH_HALO_LOD or 5.0
@@ -15456,6 +15466,125 @@ end
 -- rewrites the whole frame from S. If the pass cannot draw (async compile) the frame is restored from S.
 rainDynamicSceneCopyState.visorDefocus.clearShader='float4 main(PS_IN pin) { return float4(0.0, 0.0, 0.0, gVDInvSize.x * 0.0); }'
 rainDynamicSceneCopyState.visorDefocus.restoreShader='float4 main(PS_IN pin) { return float4(txVDSource.SampleLevel(samPointClamp, pin.PosH.xy * gVDInvSize, 0).rgb, 1.0); }'
+-- V-D EVAL (docs/RAINFX_V2_TRAIL_REVIEW3.md section 207): tools to judge V-D savings before building them.
+-- (1) stage timings: 'RealVisor/V-D/...' Render Stats entries (performance profiling on)
+-- (2) hybrid class shares: VD_CLASS_STATS on a 48 x 27 grid (4 x 4 samples per block), read back at 2 Hz; debug 7 = the map
+-- (3) A/B: the frame's V-D result copied (reference), the same gather with candidate settings into a canvas (candidate),
+--     relative difference per region (housing / scene vs visor) at 2 Hz; debug 8 = difference, debug 9 = candidate
+rainDynamicSceneCopyState.vdEvalCanvas = function(st,key,w,h,fmt,name)
+    if st[key] and (st[key..'W']~=w or st[key..'H']~=h) then st[key]:dispose();st[key]=nil end
+    if not st[key] then
+        st[key]=ui.ExtraCanvas(vec2(w,h),1,render.AntialiasingMode.None,fmt)
+        st[key]:setName(name);st[key..'W']=w;st[key..'H']=h
+    end
+    return st[key]
+end
+rainDynamicSceneCopyState.vdEval = function(st,p,w,h)
+    local r=cfg.RUNTIME
+    local M=rainDynamicSceneCopyState.measure
+    local mk=rainDynamicSceneCopyState.vdEvalCanvas
+    local f32=render.TextureFormat.R32G32B32A32.Float
+    local v=p.values
+    local now=os.clock()
+    if r.RAIN_VISOR_LAYER_VD_EVAL_CLASS==true and not st.clsBusy and (not st.clsT or now-st.clsT>=.5) then
+        st.clsT=now
+        local c=mk(st,'clsC',48,27,f32,'V-D eval class stats')
+        local cp=st.clsParams
+        if not cp then cp={async=true,blendMode=render.BlendMode.Opaque,shader='#define VD_CLASS_STATS 1\n'..st.shader,textures={}};st.clsParams=cp end
+        cp.values=v;cp.textures.txVDGeom=st.gb;cp.textures.txVDDepth='dynamic::depth'
+        if M('V-D/eval class stats',function() return c:updateWithShader(cp) end)~=false then
+            st.clsBusy=true
+            c:accessData(function(err,data)
+                st.clsBusy=false
+                if err or not data then st.clsErr=tostring(err or 'no data');return end
+                local t,s=rgbm(),{0,0,0,0}
+                for y=0,26 do for x=0,47 do
+                    data:colorTo(t,x,y);s[1]=s[1]+t.rgb.r;s[2]=s[2]+t.rgb.g;s[3]=s[3]+t.rgb.b;s[4]=s[4]+t.mult
+                end end
+                data:dispose()
+                local n=48*27
+                st.cls={half=s[1]/n,full=s[2]/n,cheap=s[3]/n,edge=s[4]/n,t=os.clock()};st.clsErr=nil
+            end)
+        else st.clsErr='class pass pending' end
+    end
+    if r.RAIN_VISOR_LAYER_VD_AB~=true then
+        for _,k in ipairs({'abRef','abCand'}) do if st[k] then st[k]:dispose();st[k]=nil end end
+        return
+    end
+    local hdr=render.TextureFormat.R16G16B16A16.Float
+    local ref,cand=mk(st,'abRef',w,h,hdr,'V-D eval A/B reference'),mk(st,'abCand',w,h,hdr,'V-D eval A/B candidate')
+    if M('V-D/eval A/B reference copy',function() return ref:copyFrom('dynamic::hdr') end)==false then st.abErr='reference copy failed';return end
+    local ap=st.abParams
+    if not ap then ap={async=true,blendMode=render.BlendMode.Opaque,shader=st.shader,textures={},values={}};st.abParams=ap end
+    for k,x in pairs(v) do ap.values[k]=x end
+    for k,x in pairs(p.textures) do ap.textures[k]=x end
+    ap.values.gVDDebug=0
+    ap.values.gVDTaps=math.floor((r.RAIN_VISOR_LAYER_VD_AB_TAPS or 12)+.5)
+    ap.values.gVDLodBias=r.RAIN_VISOR_LAYER_VD_AB_LOD_BIAS or 0
+    if M('V-D/eval A/B candidate gather',function() return cand:updateWithShader(ap) end)==false then st.abErr='candidate pass pending';return end
+    st.abErr=nil
+    if not st.abBusy and (not st.abT or now-st.abT>=.5) then
+        st.abT=now
+        local sc=mk(st,'abS',64,18,f32,'V-D eval A/B difference')
+        local dp=st.abDiffParams
+        if not dp then dp={async=true,blendMode=render.BlendMode.Opaque,shader='#define VD_DIFF_STATS 1\n'..st.shader,textures={}};st.abDiffParams=dp end
+        dp.values=v
+        dp.textures.txVDRef=ref;dp.textures.txVDCand=cand;dp.textures.txVDGeom=st.gb;dp.textures.txVDDepth='dynamic::depth'
+        if M('V-D/eval A/B difference stats',function() return sc:updateWithShader(dp) end)~=false then
+            st.abBusy=true
+            local cTaps,cBias=ap.values.gVDTaps,ap.values.gVDLodBias
+            sc:accessData(function(err,data)
+                st.abBusy=false
+                if err or not data then st.abErr=tostring(err or 'no data');return end
+                local t=rgbm()
+                local sH,nH,sV,nV,oH,oV,mH,mV=0,0,0,0,0,0,0,0
+                for y=0,17 do
+                    for x=0,31 do data:colorTo(t,x,y);sH,nH,sV,nV=sH+t.rgb.r,nH+t.rgb.g,sV+t.rgb.b,nV+t.mult end
+                    for x=32,63 do data:colorTo(t,x,y);oH,oV=oH+t.rgb.r,oV+t.rgb.g;mH,mV=math.max(mH,t.rgb.b),math.max(mV,t.mult) end
+                end
+                data:dispose()
+                st.ab={meanH=nH>0 and sH/nH or 0,meanV=nV>0 and sV/nV or 0,overH=nH>0 and oH/nH or 0,overV=nV>0 and oV/nV or 0,
+                    maxH=mH,maxV=mV,shareV=(nH+nV)>0 and nV/(nH+nV) or 0,taps=cTaps,bias=cBias,t=os.clock()}
+            end)
+        end
+    end
+    if v.gVDDebug==8 or v.gVDDebug==9 then   -- the frame shows the difference / the candidate (reference already copied)
+        local vp=st.abViewParams
+        if not vp then vp={async=true,blendMode=render.BlendMode.Opaque,depthMode=render.DepthMode.Off,shader='#define VD_DIFF_VIEW 1\n'..st.shader,textures={}};st.abViewParams=vp end
+        -- the shared helpers above main (vdLinearDepth / vdPixel) name txVDDepth and txVDGeom: every variant needs them bound
+        vp.values=v;vp.textures.txVDRef=ref;vp.textures.txVDCand=cand;vp.textures.txVDGeom=st.gb;vp.textures.txVDDepth='dynamic::depth'
+        render.fullscreenPass(vp)
+    end
+end
+rainDynamicSceneCopyState.vdEvalUI = function(ck,sl)
+    local r=cfg.RUNTIME;local st=rainDynamicSceneCopyState.visorDefocus
+    ui.text('  V-D evaluation (section 207; stage timings: RealVisor/V-D/* in Render Stats with performance profiling on)')
+    ck('    hybrid class shares (half-res candidates; debug 7 = class map)', 'RAIN_VISOR_LAYER_VD_EVAL_CLASS')
+    if r.RAIN_VISOR_LAYER_VD_EVAL_CLASS==true or (r.RAIN_VISOR_LAYER_VD_DEBUG or 0)>=6.5 then
+        sl('    half-res candidate: own CoC at least (px)', 'RAIN_VISOR_LAYER_VD_HALF_MIN_PX', 1.0, 5.0, '%.1f')
+        sl('    class boundary reach (px)', 'RAIN_VISOR_LAYER_VD_HALF_EDGE_PX', 1.0, 4.0, '%.1f')
+    end
+    local c=st.cls
+    if r.RAIN_VISOR_LAYER_VD_EVAL_CLASS==true and c then
+        local now=1-c.cheap
+        local hyb=c.full+c.edge+c.half/4
+        ui.textWrapped(string.format('    pixels: half candidates %.1f %% | full %.1f %% | boundary (full) %.1f %% | cheap %.1f %%  -> gather work hybrid / now = %.0f %% (upsample / composite not counted)%s',
+            c.half*100,c.full*100,c.edge*100,c.cheap*100,now>0 and 100*hyb/now or 0,st.clsErr and (' | '..st.clsErr) or ''))
+    elseif r.RAIN_VISOR_LAYER_VD_EVAL_CLASS==true then ui.text('    '..(st.clsErr or 'waiting for the first read')) end
+    ck('    A/B candidate (a second gather into a canvas: extra cost while on; debug 8 = difference, 9 = candidate)', 'RAIN_VISOR_LAYER_VD_AB')
+    if r.RAIN_VISOR_LAYER_VD_AB==true then
+        sl('    candidate taps', 'RAIN_VISOR_LAYER_VD_AB_TAPS', 4.0, 48.0, '%.0f')
+        sl('    candidate mip bias', 'RAIN_VISOR_LAYER_VD_AB_LOD_BIAS', -1.0, 2.0, '%.2f')
+        sl('    visible difference threshold (relative)', 'RAIN_VISOR_LAYER_VD_AB_THR', 0.005, 0.1, '%.3f')
+        sl('    debug 8 gain', 'RAIN_VISOR_LAYER_VD_AB_GAIN', 1.0, 100.0, '%.0f')
+        local a=st.ab
+        if a then
+            ui.textWrapped(string.format('    candidate %d taps, mip bias %.2f | housing / scene: mean %.2f %%, over threshold %.2f %%, max %.1f %% | visor (%.0f %% of samples): mean %.2f %%, over %.2f %%, max %.1f %%%s',
+                a.taps,a.bias,a.meanH*100,a.overH*100,a.maxH*100,a.shareV*100,a.meanV*100,a.overV*100,a.maxV*100,st.abErr and (' | '..st.abErr) or ''))
+        else ui.text('    '..(st.abErr or 'waiting for the first read')) end
+    end
+    if st.evalErr then ui.textColored('    eval error: '..st.evalErr,rgbm(1,.4,.3,1)) end
+end
 rainDynamicSceneCopyState.visorDefocusDraw = function(viewKey)
     local st=rainDynamicSceneCopyState.visorDefocus
     local r=cfg.RUNTIME
@@ -15486,7 +15615,8 @@ rainDynamicSceneCopyState.visorDefocusDraw = function(viewKey)
         if st.src then st.src:dispose();st.src=nil end
     else
         mk(st,'src',w,h)
-        if st.src:copyFrom('dynamic::hdr')==false or st.src:mipsUpdate()==false then st.status='V-D1a: copy pending';return end
+        if rainDynamicSceneCopyState.measure('V-D/source copy+mips',function()   -- section 207: stage timings (profiling on)
+            return st.src:copyFrom('dynamic::hdr')~=false and st.src:mipsUpdate()~=false end)==false then st.status='V-D1a: copy pending';return end
         srcTex=st.src;srcNote='S copied'
     end
     if not st.shader then
@@ -15511,7 +15641,7 @@ rainDynamicSceneCopyState.visorDefocusDraw = function(viewKey)
     v.gVDFocalPx=.5*h/math.tan(math.rad(sim.cameraFOV)*.5)
     v.gVDGain=r.RAIN_VISOR_LAYER_VD_GAIN or 1
     v.gVDMaxPx=r.RAIN_VISOR_LAYER_VD_MAX_PX or 48
-    v.gVDTaps=math.floor((r.RAIN_VISOR_LAYER_VD_TAPS or 24)+.5)
+    v.gVDTaps=math.floor((r.RAIN_VISOR_LAYER_VD_TAPS or 12)+.5)
     v.gVDNearSlack=r.RAIN_VISOR_LAYER_VD_NEAR_SLACK or 1.5
     v.gVDOpenNearM=r.RAIN_VISOR_LAYER_VD_OPEN_NEAR_M or 0.45   -- section 176
     v.gVDMaxLod=st.mips-1
@@ -15519,6 +15649,12 @@ rainDynamicSceneCopyState.visorDefocusDraw = function(viewKey)
     v.gVDRimOn=(r.RAIN_VISOR_LAYER_OPTICS~=false and r.RAIN_VISOR_LAYER_VD_EXCLUDE_RIM~=false) and 1 or 0
     v.gVDCover=r.RAIN_VISOR_LAYER_VD_COVER or 0.25
     v.gVDDebug=math.floor((r.RAIN_VISOR_LAYER_VD_DEBUG or 0)+.5)
+    v.gVDLodBias=0   -- section 207: the A/B candidate's mip bias; the frame's own pass keeps 0
+    v.gVDHalfMinPx=r.RAIN_VISOR_LAYER_VD_HALF_MIN_PX or 3
+    v.gVDHalfEdgePx=r.RAIN_VISOR_LAYER_VD_HALF_EDGE_PX or 2
+    v.gVDStatsSize=vec2(48,27)
+    v.gVDDiffThr=r.RAIN_VISOR_LAYER_VD_AB_THR or .02
+    v.gVDDiffGain=r.RAIN_VISOR_LAYER_VD_AB_GAIN or 20
     local rp=st.restoreParams
     rp.textures.txVDSource=srcTex;rp.values.gVDInvSize=v.gVDInvSize
     local function finish(status)
@@ -15527,26 +15663,28 @@ rainDynamicSceneCopyState.visorDefocusDraw = function(viewKey)
         st.status=status
     end
     -- 1. borrow the HDR target: clear, visor G-buffer (RAINFX = outer surface with the drops; INT over it: rim lens body)
-    render.fullscreenPass(st.clearParams)
-    render.setBlendMode(render.BlendMode.Opaque)
-    render.setDepthMode(render.DepthMode.Off)
-    render.setCullMode(render.CullMode.None)
-    local g=st.gParams
-    g.textures.txVDRim=appFolder..'/texture/GLASS/FX/int_rim.dds'
-    g.values.gVDRimStepTex=r.RAIN_VISOR_LAYER_RIM_STEP_TEX or .86
     local gDrawn,gErr=0,nil
-    for _,item in ipairs({{eR,0},{eI,1}}) do
-        local e=item[1]
-        if usable(e) then
-            g.mesh=e.targetMesh;g.values.gVDGRim=item[2]*v.gVDRimOn
-            e.targetMesh:setVisible(true,false)
-            local ok,res=pcall(render.mesh,g)
-            e.targetMesh:setVisible(false,false)
-            if ok and res~=false then gDrawn=gDrawn+1 elseif not ok then gErr=tostring(res) end
+    rainDynamicSceneCopyState.measure('V-D/G-buffer meshes',function()   -- section 207: stage timings
+        render.fullscreenPass(st.clearParams)
+        render.setBlendMode(render.BlendMode.Opaque)
+        render.setDepthMode(render.DepthMode.Off)
+        render.setCullMode(render.CullMode.None)
+        local g=st.gParams
+        g.textures.txVDRim=appFolder..'/texture/GLASS/FX/int_rim.dds'
+        g.values.gVDRimStepTex=r.RAIN_VISOR_LAYER_RIM_STEP_TEX or .86
+        for _,item in ipairs({{eR,0},{eI,1}}) do
+            local e=item[1]
+            if usable(e) then
+                g.mesh=e.targetMesh;g.values.gVDGRim=item[2]*v.gVDRimOn
+                e.targetMesh:setVisible(true,false)
+                local ok,res=pcall(render.mesh,g)
+                e.targetMesh:setVisible(false,false)
+                if ok and res~=false then gDrawn=gDrawn+1 elseif not ok then gErr=tostring(res) end
+            end
         end
-    end
+    end)
     -- V-D1b (section 148): real coverage (B) / surface scatter kept sharp (G) from the layers drawn after B, added
-    local nCover=rainDynamicSceneCopyState.visorLayerCoverDraw()
+    local nCover=rainDynamicSceneCopyState.measure('V-D/cover layers',rainDynamicSceneCopyState.visorLayerCoverDraw)
     local rfx2=rainDynamicSceneCopyState.rainfx2Active()
     local water='off'
     if rfx2 then
@@ -15558,13 +15696,14 @@ rainDynamicSceneCopyState.visorDefocusDraw = function(viewKey)
     render.setBlendMode(render.BlendMode.Opaque)
     render.setDepthMode(render.DepthMode.Off)
     -- V-D1f (section 157): coverage mips -- the layer is gathered from mip-prefiltered S / B, its coverage must be averaged alike
-    local gOk=gDrawn>0 and st.gb:copyFrom('dynamic::hdr')~=false and st.gb:mipsUpdate()~=false
+    local gOk=gDrawn>0 and rainDynamicSceneCopyState.measure('V-D/G-buffer copy+mips',function()
+        return st.gb:copyFrom('dynamic::hdr')~=false and st.gb:mipsUpdate()~=false end)
     -- 2. the defocus pass rewrites the whole frame; otherwise put S back
     local ok,res=false,false
     if gOk then
         p.textures.txVDSource=srcTex;p.textures.txVDBack=st.bg;p.textures.txVDGeom=st.gb
         p.textures.txVDDepth='dynamic::depth'
-        ok,res=pcall(render.fullscreenPass,p)
+        ok,res=pcall(rainDynamicSceneCopyState.measure,'V-D/gather',render.fullscreenPass,p)
     end
     if not ok or res==false then
         render.fullscreenPass(rp)
@@ -15575,6 +15714,10 @@ rainDynamicSceneCopyState.visorDefocusDraw = function(viewKey)
     end
     st.viewKey=viewKey
     st.bgReady=false   -- the next view captures its own background
+    do   -- section 207: evaluation tools (off by default); never let them break the frame
+        local okE,errE=pcall(rainDynamicSceneCopyState.vdEval,st,p,w,h)
+        st.evalErr=not okE and tostring(errE) or nil
+    end
     finish(string.format('V-D1f: drawn (%s) | G-buffer %d mesh(es), cover %d layer(s), water %s (%s) | A %.2f mm, focus %.3f m, gain %.2f, max %.0f px, %d taps, f %.0f px',
         srcNote,gDrawn,nCover,water,v.gVDCoverMode>0 and 'real coverage' or 'estimated coverage',
         v.gVDApertureMM,v.gVDFocusM,v.gVDGain,v.gVDMaxPx,v.gVDTaps,v.gVDFocalPx))
