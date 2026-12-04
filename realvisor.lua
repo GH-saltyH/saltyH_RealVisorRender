@@ -14572,6 +14572,7 @@ rainDynamicSceneCopyState.r2HousingMaskUpdate = function()
     local st=rainDynamicSceneCopyState.r2HousingMask
     local core=rainDynamicSceneCopyState.rainfx2Active and rainDynamicSceneCopyState.rainfx2Active()
     if not core or (core.p and core.p.housingMask==false) then st.ready=false;return end
+    if core.drySkipDraw and core:drySkipDraw() then return end   -- D3 (section 205): asleep, no RainFX2 draw -> the shot waits (kept)
     local sim=ac.getSim()
     if not sim or not axisRollNode then st.ready=false;return end
     local w=math.max(64,math.floor((rainDynamicSceneCopyState.mainTargetWidth or 1280)*0.5))

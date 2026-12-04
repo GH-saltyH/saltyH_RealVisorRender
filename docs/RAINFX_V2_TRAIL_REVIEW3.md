@@ -5254,3 +5254,64 @@ Q2가 "관측 = 예측"이고 Q1이 "RH가 내려온다"이면 T1만으로도 �
 - **비용:** 맑은 날 sim 0.5–1.0 ms → 0–0.002 ms. rec / msk는 잠드는 순간 한 번만 돈다(그 뒤로는 레코드를 다시 유효로 표시). Render Stats에 0.010 ms로 보인 것은 그 한 번이거나 일시정지 경로(일시정지에서는 매 프레임 recUpdate)로 보인다.
 - **붙여넣은 상태의 `[stale 1157 s]`:** 기록에는 2초 넘는 끊김이 하나(13.2 s)뿐이고, 붙여넣은 값(drops 1336)은 기록 시작 직전 상태다. 기록 전에 일시정지한 채 약 19분이 지난 것으로 보인다. 일시정지가 아니었다면 버그이므로 다시 확인한다.
 - **남은 개선 후보:** 잠든 동안 바이저 그리기(약 0.39 ms, §194)는 빈 상태를 그대로 그린다. 마른 바이저에서 이 그리기가 화면에 기여하는 것이 없는지 확인한 뒤 건너뛸 수 있다.
+
+## 204. D3 사전 검토: 잠든 동안 바이저 그리기 건너뛰기
+
+**RainFX2 그리기는 프레임마다 세 번이다** (realvisor.lua):
+
+| 호출 | 위치 | 블렌드 / 깊이 | 비용(§194) |
+|---|---|---|---|
+| 색 `draw(src, viewKey, false)` | 'pre'와 'post' 사이 | AlphaBlend | 0.39 ms (장면 소스 준비 `prepareSource` 포함) |
+| 깊이 `draw(..., true)` | 'post' 뒤 | 깊이 쓰기만 | 따로 측정 안 됨 |
+| V-D 커버 `draw(..., 'cover')` | V-D 커버리지 G-버퍼 | BlendAdd | 0.16 ms |
+
+**마른(빈) 상태에서 각 셰이더의 출력 (visor.hlsl):**
+- 색: drop 덮임 `cov` = 0, 막 `aFilm` = 0 → `a` = 0. 산란 `scat` = 막 항(0) + 공기 물보라 항(`scatterSpray` 기본 0, 물보라가 있으면 공급 > 0이라 이미 깨어 있음) + 헤이즈 항(0) = 0. 그래서 `clip(max(a, scat, microD, blurU) − 0.003)`에서 **모든 픽셀이 버려진다.**
+- 깊이: `clip(max(cov, covS) − depthCoverage 0.35)` → 모두 버려진다.
+- V-D 커버: 같은 clip 뒤에 반환하므로 모두 버려진다. BlendAdd에 더해지는 것이 없다.
+- **예외(그리기가 남는 경우):** `debug > 0`(디버그 화면은 clip을 통과), `hiSplit` / `hiImpact` 강조, PERF-6 `perfProbe`, look lab. 이때는 건너뛰지 않는다.
+
+→ 잠든 동안 세 그리기는 **화면에 아무것도 남기지 않는다.** 건너뛰어도 결과 픽셀은 같다.
+
+**그리기 외에 신경 쓸 것:**
+1. **V-D 모드:** 커버 그리기가 `true`를 돌려주면 V-D는 `gVDCoverMode = 1`(실제 커버리지)을 쓴다. 건너뛸 때도 `true`를 돌려줘야 한다. 아니면 V-D가 'pending'으로 보고 추정 모드(V-D0c)로 바뀌어 **디포커스 모습이 달라진다.** 빈 커버리지를 그린 것과 같은 결과라 `true`가 맞다.
+2. **장면 소스 (`prepareSource`):** RainFX2 전용(하우징을 지운 굴절 소스 + 밉)이다. 색 그리기 안에서만 불리므로 같이 건너뛴다. 깨어난 첫 프레임에 다시 만들어진다(그 프레임에는 아직 물이 없다).
+3. **하우징 마스크 H-mask (GeometryShot):** RainFX2 소스 전용이다. 머리 자세가 바뀔 때만 다시 찍는다. 잠든 동안 갱신을 멈추고(샷은 유지), 깨어난 뒤 자세 키 비교로 다시 찍는다.
+4. **`Glass/fallback copy+mips`:** 유리 레이어 스택도 쓰므로 그대로 둔다.
+5. **`afterBg` 카운터(§179)와 viewKey 메모:** 호출하는 쪽에서 증가하므로 영향 없다.
+
+**예상 절감 (맑은 날):** 색 0.39 + 커버 0.16 + 깊이(미측정) ≈ **0.55 ms 이상**. H-mask 재촬영도 잠든 동안 없어진다.
+
+**구현안 (D3):**
+- `R2:draw` 맨 앞: `self.asleep`이고 위 예외가 하나도 없으면 아무것도 하지 않고 `true`를 반환.
+- `r2HousingMaskUpdate`: `core.asleep`이면 그대로 반환(샷 유지).
+- 토글 `Skip the visor draw while asleep (D3)`(기본 켜짐)으로 A/B 비교.
+- **확인:** 잠든 상태에서 토글을 켜고 끄며 화면이 같은지(특히 V-D 디포커스 모습), Render Stats에서 `RainFX2 draw`, `RainFX2 draw/depth`, `Glass/V-D cover RainFX2`, `RainFX2 draw/source`가 사라지는지, 깨어날 때 첫 물이 정상으로 그려지는지.
+
+## 205. D3 구현: 잠든 동안 바이저 그리기 건너뛰기
+
+§204 구현안 그대로.
+
+- **`R2:drySkipDraw()`** (rainfx2/init.lua): 잠들어 있고, `p.drySkipDraw`가 켜져 있고, 예외(디버그 > 0, hiSplit, hiImpact, perfProbe, look lab)가 하나도 없을 때 true.
+- **`R2:draw` 맨 앞:** 위가 true면 아무것도 하지 않고 `true` 반환. 색 / 깊이 / V-D 커버 세 호출 모두 해당. 장면 소스 준비(`prepareSource`)도 색 그리기 안이라 같이 건너뛴다. V-D는 커버가 'drawn'으로 보여 측정 모드(`gVDCoverMode = 1`)를 유지한다(빈 커버리지와 같음).
+- **H-mask (realvisor.lua `r2HousingMaskUpdate`):** 같은 조건에서 바로 반환. 샷과 키는 그대로 둔다. 깨어난 프레임에는 H-mask 갱신이 simulate보다 먼저 돌아(onSceneReady 등록 순서) 아직 잠든 것으로 보고 한 프레임 이전 샷을 쓴다. 그 프레임에는 물이 거의 없고, 다음 프레임에 자세 키 비교로 다시 찍는다.
+- **UI:** 체크박스 `Skip the visor draws while asleep (D3)`(기본 켜짐). 잠듦 / 깨어남 줄에 `draws skipped n`.
+- **검사:** lupa load OK (rainfx2/init.lua, realvisor.lua). 셰이더 변경 없음.
+- **확인:** 잠든 상태에서 D3를 켜고 끄며 화면이 같은지(V-D 디포커스 모습 포함), Render Stats에서 `RainFX2 draw`, `RainFX2 draw/source`, `RainFX2 draw/depth`, `Glass/V-D cover RainFX2`가 사라지는지, 깨어날 때 첫 물이 정상으로 그려지는지. 기대 절감 ≈ 0.55 ms 이상(맑은 날).
+
+## 206. D3 게임 확인
+
+**사용자 확인 (2026-12-04):**
+
+| 상태 | Render Stats / UI |
+|---|---|
+| 잠든 상태로 시작 | `sleeps 1 / wakes 0`, draws skipped가 프레임마다 늘어남. `RainFX2 draw` 항목은 남지만 0.000(이전 0.3–0.6 ms). `draw/source` 사라짐. `draw/depth` 사라짐(0.15 ms 이상). `Glass/V-D cover RainFX2` 사라짐 |
+| intensity > 0 | `wakes 1`, draws skipped 멈춤. 그리기 패스가 돌아오고 비용도 이전 수준(0.3 ms~). 물방울이 바로 맺힘 |
+| intensity = 0 | `sleeps 2`, draws skipped 다시 늘어남, 그리기 비용 0.000 |
+
+- **절감:** 색 그리기 0.3–0.5 ms + 깊이 0.15 ms 이상. V-D 커버는 비가 오는 동안의 비용이 강도 1 % 고속 주행에서 0.18 ms, 헤비레인에서 0.4 ms였는데 잠든 동안 이것도 사라진다.
+- **화면:** RainFX2를 뺀 모든 V-D 대상(하우징·패브릭 등)의 장면이 이전과 같다. 커버를 'drawn'으로 보고해 측정 모드를 유지한 것이 맞게 동작했다.
+- **`RainFX2 draw` 항목이 0.000으로 남는 이유:** 호출하는 쪽(realvisor.lua)의 `render.measure`가 함수 호출 자체를 잰다. 함수는 맨 앞에서 반환하므로 0이다.
+- **깨어난 첫 프레임:** 첫 물방울이 그 프레임에 그려졌는지는 화면으로 구분할 수 없었다. 물방울 맺힘은 즉시 일어났다. 구조상 깨어나는 판단(simulate, onSceneReady)이 그리기(렌더 단계)보다 먼저라, 깨어난 프레임의 그리기는 건너뛰지 않는다.
+
+**D0–D3 합계 (맑은 날, 사용자 측정):** sim 0.5–1.0 ms → 0–0.002 ms, 그리기 0.45–0.65 ms 이상 → 0.

@@ -1408,8 +1408,19 @@ function R2:prepareSource(src)
 end
 
 -- src: HDR frame copy with mips taken before the glass stack (fallbackSource). Returns true if drawn.
+-- D3 (docs/RAINFX_V2_TRAIL_REVIEW3.md sections 204-205): while the simulation sleeps the state is empty and every pixel of the
+-- colour / depth / V-D cover draws is clipped (a = scat = 0, cov < depthCoverage). Skipped -- except views that draw on a
+-- dry visor (debug, review highlights, cost probe, look lab). Reported as drawn: the V-D cover then stays in its measured
+-- mode (an empty coverage), exactly as the empty draw left it.
+function R2:drySkipDraw()
+  local p = self.p
+  return self.asleep and p.drySkipDraw ~= false and (p.debug or 0) == 0 and not p.hiSplit and not p.hiImpact
+    and (p.perfProbe or 0) == 0 and not self.lookLab
+end
+
 function R2:draw(src, viewKey, depth)
   if not self:enabled() or not self.opticsReady or not self.mesh or not src then return false end
+  if self:drySkipDraw() then self.drySkipped = (self.drySkipped or 0) + 1; return true end
   -- rev20 crash guard (rev19 review: camera passing through an AI car, then its interior in view
   -- -> 4/4 game crashes). Extra views with another render-target size (car mirrors / windscreen
   -- passes) reached this draw before the frame's main view was tracked, and prepareSource then
@@ -1590,8 +1601,11 @@ function R2:ui()
     if ui.checkbox('Sleep when dry (D2: skip the simulation while the visor is dry; wakes on any supply)##rfx2sleep', self.p.drySleep ~= false) then
       self.p.drySleep = self.p.drySleep == false
     end
+    if ui.checkbox('Skip the visor draws while asleep (D3: colour, depth, V-D cover, H-mask; the empty state draws nothing)##rfx2d3', self.p.drySkipDraw ~= false) then
+      self.p.drySkipDraw = self.p.drySkipDraw == false
+    end
     if d.sleeps or d.wakes then
-      ui.text(string.format('  sleeps %d | wakes %d%s', d.sleeps or 0, d.wakes or 0,
+      ui.text(string.format('  sleeps %d | wakes %d | draws skipped %d%s', d.sleeps or 0, d.wakes or 0, self.drySkipped or 0,
         d.wakeReason and string.format(' (last: %s, %.0f s ago)', d.wakeReason, os.clock() - (d.wakeT or os.clock())) or ''))
     end
     if self.dryLogging then
