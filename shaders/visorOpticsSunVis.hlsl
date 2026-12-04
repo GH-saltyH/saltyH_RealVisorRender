@@ -56,6 +56,30 @@ float h2SunRay(float3 localPoint,float3 localNormal,float3 worldDirection) {
     }
     return 1;
 }
+// section 222: screen-space shadow ray for the FAR occluders (halo, chassis, anything on screen), per texel. The old
+// external scalar tested one point (the eye's line of sight to the sun, the engine-shadow probe at the helmet pose origin)
+// and switched the whole reflected interior when a thin halo pillar crossed it. March the sun ray of THIS point, project
+// each sample into the current view, occluded where the scene depth lies just in front of the sample (thickness slab),
+// skipping the helmet itself (nearer than gH2SSNearSkip: the BVH above handles it). Off-screen samples: no information.
+float h2ScreenShadow(float3 worldPoint,float3 L,float jitter) {
+    float lit=1;
+    [loop]for(int i=0;i<12;i++) {
+        float f=(i+jitter)/12;float t=gH2SSStart+(gH2SSRange-gH2SSStart)*f*f;
+        float3 rel=worldPoint+L*t-gH2CamPos;
+        float vz=dot(rel,gH2CamLook);if(vz<=.05)continue;
+        float2 ndc=float2(dot(rel,gH2CamSide)/(vz*gH2TanX),dot(rel,gH2CamUp)/(vz*gH2TanY));
+        if(any(abs(ndc)>1))continue;
+        float sd=txOptSceneDepth.SampleLevel(samPointClamp,float2(.5+.5*ndc.x,.5-.5*ndc.y),0).r;
+        if(gOptDepthReversed>.5)sd=1-sd;
+        if(sd>.99999)continue;
+        float z=gOptDepthNear*gOptDepthFar/max(gOptDepthFar-sd*(gOptDepthFar-gOptDepthNear),1e-7);
+        if(z<gH2SSNearSkip)continue;
+        // soft edge over the slab: in front of the sample by 0..thickness
+        float d=vz-z;
+        lit=min(lit,1-saturate(d/.01)*saturate((gH2SSThickness-d)/.02));
+    }
+    return lit;
+}
 float4 main(PS_IN pin) {
     float4 hit=txFillHit.SampleLevel(samPointClamp,pin.Tex,0);
     if(hit.a<.5)return 0;
@@ -65,7 +89,8 @@ float4 main(PS_IN pin) {
     // (+15 % margin) keeps its history instead of tracing (a = 0 if it has none: the first visible frame traces fresh)
     float3 toHit=mul(float4(hit.xyz,1),gOptPose).xyz-gH2CamPos;
     float cz=dot(toHit,gH2CamLook);
-    if(cz<=0 || abs(dot(toHit,gH2CamSide))>cz*gH2TanX*1.15 || abs(dot(toHit,gH2CamUp))>cz*gH2TanY*1.15)
+    // section 220: gH2NoCull = the reflection bake (its hits are seen in the visor, not in the camera frustum)
+    if(gH2NoCull<.5 && (cz<=0 || abs(dot(toHit,gH2CamSide))>cz*gH2TanX*1.15 || abs(dot(toHit,gH2CamUp))>cz*gH2TanY*1.15))
         return float4(previous.r,previous.a>.5?previous.g:surface.z,0,previous.a);
     float3 n=optUnOct(surface.rg);   // helmet local, faces the eye
     float3 L=normalize(gH2LightWorld);
@@ -81,6 +106,8 @@ float4 main(PS_IN pin) {
             d=normalize(L+(tA*cos(angle)+tB*sin(angle))*radius);
         }
         visibility=h2SunRay(hit.xyz,n,d);
+        if(gH2ScreenShadow>.5 && visibility>0)
+            visibility*=h2ScreenShadow(mul(float4(hit.xyz,1),gOptPose).xyz,d,h2Hash(pin.Tex*1733+gH2Frame*.37));
     }
     // history only from the same surface (the sampled bake texel can change with the buffer size / a rebake)
     bool same=previous.a>.5 && abs(previous.g-surface.z)<max(.004,surface.z*.03);

@@ -28,10 +28,18 @@ float3 optWorldVector(float3 v,float4x4 inverseWorld) {
 // eye sits inside the head: two-sided, a ray toward the chin hit the face mesh from inside first, the fabric behind lost its
 // bake texel (E-A1 / H1 discarded it) while the screen, culled, showed that fabric unlit.
 static bool optCullBack=false;
+// R-1' (TRAIL_REVIEW3 section 215): eye-relative origins. A track-scale world origin (~1 km) rounds to ~0.06 mm, which is
+// as large as the sub-millimetre pupil / neighbour offsets of the lens bake. With optRelative the caller passes origin
+// RELATIVE to optBase (the eye, world): the large part is transformed once per draw (a rounding common to every ray = a
+// rigid sub-0.1 mm shift of the helmet), the small part keeps its precision.
+static bool optRelative=false;
+static float3 optBase=0;
 bool optMesh(float3 records,float4x4 inverseWorld,
     float3 origin,float3 direction,inout float best,out float2 uv,out float3 normal,
     out float3 tangent,out float3 bitangent,out bool complete) {
-    float3 o=mul(float4(origin,1),inverseWorld).xyz,d=mul(float4(direction,0),inverseWorld).xyz;
+    float3 o=optRelative ? mul(float4(origin,0),inverseWorld).xyz+mul(float4(optBase,1),inverseWorld).xyz
+                         : mul(float4(origin,1),inverseWorld).xyz;
+    float3 d=mul(float4(direction,0),inverseWorld).xyz;
     int nodeBase=(int)records.x,triBase=(int)records.y,normalBase=(int)records.z;
     int node=0,total=(int)optRecord(txOptGeometry,nodeBase+1).w;bool found=false;uv=0;normal=0;tangent=0;bitangent=0;
     [loop]for(int iteration=0;iteration<65536 && node<total;iteration++) {

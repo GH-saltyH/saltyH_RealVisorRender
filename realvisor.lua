@@ -1243,10 +1243,46 @@ local cfg = scriptSettings:mapConfig({
         RAIN_VISOR_OPTICS_TINT_B = 1,
         RAIN_VISOR_OPTICS_AMBIENT = 0.15,
         RAIN_VISOR_OPTICS_REFLECTION_GAIN = 1,
-        RAIN_VISOR_OPTICS_REFLECTION_BLUR = 0,
         RAIN_VISOR_OPTICS_DOUBLE_GAIN = 1,
         RAIN_VISOR_OPTICS_THICKNESS = 0.003,
-        RAIN_VISOR_OPTICS_PUPIL = 0.004,
+        -- R-0 / R-1' (TRAIL_REVIEW3 section 215): miss classes, pupil-bundle eye lens, auto pupil, composite after V-D
+        RAIN_VISOR_OPTICS_CLASS_RANGE = 0.4,
+        RAIN_VISOR_OPTICS_PUPIL_AUTO = true,
+        RAIN_VISOR_OPTICS_PUPIL_MM = 3.0,
+        RAIN_VISOR_OPTICS_PUPIL_MIN_MM = 2.0,
+        RAIN_VISOR_OPTICS_PUPIL_MAX_MM = 7.0,
+        RAIN_VISOR_OPTICS_PUPIL_LUM_SCALE = 200,
+        RAIN_VISOR_OPTICS_PUPIL_TAU_CONSTRICT = 0.3,
+        RAIN_VISOR_OPTICS_PUPIL_TAU_DILATE = 3.0,
+        RAIN_VISOR_OPTICS_LENS_SCALE = 1.0,
+        RAIN_VISOR_OPTICS_LENS_FOCUS_M = 0.0,
+        RAIN_VISOR_OPTICS_FRAME_BACK_DARK = true,   -- section 218
+        RAIN_VISOR_OPTICS_REFL_SUN = true,          -- section 220: BVH sun on the reflected interior
+        RAIN_VISOR_OPTICS_BOUNCE_ENTRY_K = 4.0,
+        RAIN_VISOR_OPTICS_SUN_NEAR_SKIP = 0.35,
+        RAIN_VISOR_OPTICS_SS_SHADOW = true,         -- section 222: per-texel screen-space shadow ray for the reflection
+        RAIN_VISOR_OPTICS_SS_RANGE = 2.0,
+        RAIN_VISOR_OPTICS_SS_THICKNESS = 0.15,
+        RAIN_VISOR_OPTICS_REFL_TRACK_SHADOW = false,
+        -- R-2' visor layer stack (TRAIL_REVIEW3 section 226): 1 clear, 2 light smoke, 3 dark smoke, 4 iridium blue,
+        -- 5 iridium gold, 6 user RGB
+        RAIN_VISOR_OPTICS_STACK_PRESET = 1,
+        RAIN_VISOR_OPTICS_STACK_PC_N = 1.586,
+        RAIN_VISOR_OPTICS_STACK_PC_T = 0.98,
+        RAIN_VISOR_OPTICS_STACK_TINT_R = 0.5,
+        RAIN_VISOR_OPTICS_STACK_TINT_G = 0.5,
+        RAIN_VISOR_OPTICS_STACK_TINT_B = 0.5,
+        RAIN_VISOR_OPTICS_STACK_MIRROR = 0,
+        RAIN_VISOR_OPTICS_STACK_MIRROR_R = 0.2,
+        RAIN_VISOR_OPTICS_STACK_MIRROR_G = 0.2,
+        RAIN_VISOR_OPTICS_STACK_MIRROR_B = 0.2,
+        RAIN_VISOR_OPTICS_STACK_MIRROR_IN = 0.06,
+        RAIN_VISOR_OPTICS_STACK_TRANSMIT = true,  -- section 223: one-point camera raycast, off for the reflection     -- section 221: helmet occlusion is per texel (BVH), not the screen sun test
+        RAIN_VISOR_OPTICS_FRAME_BACK_ALBEDO = 0.03,
+        RAIN_VISOR_OPTICS_LENS_ROUGH_PX = 1.0,
+        RAIN_VISOR_OPTICS_LENS_TAPS = 24,
+        RAIN_VISOR_OPTICS_LENS_SMOOTH_PX = 32,      -- section 216
+        RAIN_VISOR_OPTICS_DEPTH_TOLERANCE = 0.004,  -- section 216
         RAIN_VISOR_OPTICS_GHOST_GAIN = 1,
         RAIN_VISOR_OPTICS_GHOST_SHIFT = 18,
         RAIN_VISOR_OPTICS_GHOST_MIP = 2,
@@ -14938,6 +14974,7 @@ rainDynamicSceneCopyState.cachedOptics = dofile(appFolder..'/visor_optics.lua')(
     folder=appFolder,runtime=cfg.RUNTIME,captureUpdate=rainDynamicSceneCopyState.captureUpdate,
     editor=function(name) return rainDynamicSceneCopyState.e1SourceEditor(name) end,
     nativeOcclusion=function(p) rainDynamicSceneCopyState.nativeGlass:bind(p,'Opt',true) end,
+    measure=function(...) return rainDynamicSceneCopyState.measure(...) end,   -- section 210: E7 split (profiling only)
     pose=function() return axisRollNode and axisRollNode:getWorldTransformationRaw() end,
     localFrame=function() return rainDynamicSceneCopyState.opticsLocalFrame() end,
     localTransform=function(ref) return ref:getTransformationRaw() end,
@@ -15368,7 +15405,9 @@ rainDynamicSceneCopyState.visorSceneStack = function(phase)
             render.setBlendMode(render.BlendMode.BlendPremultiplied)
             render.setDepthMode(render.DepthMode.ReadOnly)
             if not (phase == 'post' and not vl.opticsReady and item.kind == 3 and r.RAIN_VISOR_LAYER_OPTICS) then
-                if rainDynamicSceneCopyState.visorLayerDrawItem(item, sov)==false then drawReady=false end
+                -- section 210: per-item time of the 'post' layers (profiling only)
+                if (phase == 'post' and st.measure('Glass/post item '..tostring(item.mesh),rainDynamicSceneCopyState.visorLayerDrawItem,item,sov)
+                    or phase ~= 'post' and rainDynamicSceneCopyState.visorLayerDrawItem(item, sov))==false then drawReady=false end
                 if phase == 'post' and itemVisible(item) then   -- section 179: something drawn after the V-D background
                     local vd = rainDynamicSceneCopyState.visorDefocus
                     vd.afterBg = (vd.afterBg or 0) + 1
@@ -15768,6 +15807,9 @@ rainDynamicSceneCopyState.glassFallback = function()
             -- V-D0 (section 142): last, after every visor layer and both depth writes
             local okV,errV=pcall(st.measure,'Glass/V-D defocus',st.visorDefocusDraw,viewKey)
             if not okV then st.visorDefocus.status='V-D0 error: '..tostring(errV) end
+            -- R-1' (TRAIL_REVIEW3 section 215): E7 reflection composite after V-D (additive, the eye lens of its own)
+            local okE,errE=pcall(st.cachedOptics.drawDeferred,st.cachedOptics)
+            if not okE then st.cachedOptics.error='Optics composite (after V-D): '..tostring(errE) end
         end)
         if not ok then st.visorLayer.err='Glass fallback: '..tostring(err) end
     end
@@ -16873,6 +16915,10 @@ float4 main(PS_IN pin)
     if sceneStackOk then
         local okV,errV=pcall(rainDynamicSceneCopyState.measure,'Glass/V-D defocus',rainDynamicSceneCopyState.visorDefocusDraw,drawViewKey)
         if not okV then rainDynamicSceneCopyState.visorDefocus.status='V-D0 error: '..tostring(errV) end
+        -- R-1' (TRAIL_REVIEW3 section 215): E7 reflection composite after V-D
+        local co=rainDynamicSceneCopyState.cachedOptics
+        local okE,errE=pcall(co.drawDeferred,co)
+        if not okE then co.error='Optics composite (after V-D): '..tostring(errE) end
     end
     if cfg.RUNTIME.RAIN_DYNAMIC_DROP_DRAW_AT_SMOKE_DEBUG
         and dynamicDrawn

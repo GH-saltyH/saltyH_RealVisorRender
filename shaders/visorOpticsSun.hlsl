@@ -7,15 +7,22 @@ float4 main(PS_IN pin) {
         if(expected>1e-5)visibility=saturate(dot(max(measured,0),float3(.2126,.7152,.0722))/expected);
     }
     if(gOptSunOnScreen>.5) {
+        // section 221: only FAR occluders (car, halo, track) count. The helmet itself (brow / housing / visor band, within
+        // gOptSunNearSkip of the eye) is the BVH's job per texel (H2a); counting it here made the whole interior go dark
+        // whenever the sun sat behind the brow on screen -- a gaze-dependent on/off for every lit point at once.
         float sky=0;
         [unroll]for(int y=-2;y<=2;y++)[unroll]for(int x=-2;x<=2;x++) {
             float depth=txOptDepth.SampleLevel(samPointClamp,gOptSunUV+float2(x,y)*gOptInvTarget,0).r;
             if(gOptReversedDepth>.5)depth=1-depth;
-            sky+=depth>.99999?1:0;
+            float z=gOptDepthNear*gOptDepthFar/max(gOptDepthFar-depth*(gOptDepthFar-gOptDepthNear),1e-7);
+            sky+=(depth>.99999 || z<gOptSunNearSkip)?1:0;
         }
         visibility*=sky/25;
     }
-    float previous=txOptPrevious.SampleLevel(samPointClamp,float2(.5,.5),0).r;
-    visibility=lerp(previous,visibility,gOptSunBlend);
-    return float4(visibility,visibility,visibility,1);
+    float4 previous=txOptPrevious.SampleLevel(samPointClamp,float2(.5,.5),0);
+    visibility=lerp(previous.r,visibility,gOptSunBlend);
+    // section 222: G = the track raycast alone (large static occluders: grandstand, bridge). The reflected interior takes
+    // its on-screen / car occluders per texel (visorOpticsSunVis screen-space ray), not from this one-point scalar.
+    float track=lerp(previous.g,gOptExternalShadow,gOptSunBlend);
+    return float4(visibility,track,visibility,1);
 }
