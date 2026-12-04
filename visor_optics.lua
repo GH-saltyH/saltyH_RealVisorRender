@@ -39,7 +39,7 @@ return function(d)
     end
     function st:disposeBake()
         self.statsGeneration=(self.statsGeneration or 0)+1;self.statsPending=false
-        for _,name in ipairs({'hit','surface','material','glass','shA','shB','aoA','aoB','radiance','dirHit','dirSurface','shDA','shDB','aoDA','aoDB','sunVisA','sunVisB','lens','lensBlur','lensS1','lensS2','reflSunA','reflSunB'}) do
+        for _,name in ipairs({'hit','surface','material','glass','shA','shB','aoA','aoB','radiance','dirHit','dirSurface','shDA','shDB','aoDA','aoDB','sunVisA','sunVisB','lens','lensBlur','lensS1','lensS2','reflSunA','reflSunB','exterior'}) do
             if self[name] then self[name]:dispose();self[name]=nil end
         end
         self.ready=false;self.step=0;self.key=nil;self.completedKey=nil;self.stats=nil
@@ -141,7 +141,7 @@ return function(d)
         local key={d.profileKey(),r.MODEL_PATH,d.modelHash(),vectorKey(neutralEye),vectorKey(look),
             vectorKey(up),q(sim.cameraFOV),tostring(d.width()),tostring(d.height()),
             q(sim.cameraClipNear or .0035),
-            tostring(r.RAIN_VISOR_OPTICS_WIDTH),'triangle-tangent-v7-back-face',q(r.RAIN_VISOR_OPTICS_MATERIAL_NORMAL),
+            tostring(r.RAIN_VISOR_OPTICS_WIDTH),'triangle-tangent-v8-exit-t',q(r.RAIN_VISOR_OPTICS_MATERIAL_NORMAL),
             q(r.RAIN_VISOR_OPTICS_BAND_TRANSMISSION),q(r.RAIN_VISOR_OPTICS_GLASS_TRANSMISSION),q(r.RAIN_VISOR_OPTICS_TRACE_RANGE),
             q(r.RAIN_VISOR_OPTICS_CLASS_RANGE or .4)}
         local labels=wantLabels and {'Profile','Model path','Model hash','Local eye','Local look','Local up','Camera FOV','Target width','Target height',
@@ -394,12 +394,27 @@ return function(d)
         self.lensBlurParams=self.lensBlurParams or {async=true,blendMode=render.BlendMode.Opaque,shader=shader('visorOpticsLensBlur'),textures={},values={}}
         local p=self.lensBlurParams
         p.textures.txOptLens=self.lensCov;p.textures.txOptPupil=self.pupilA;p.textures.txOptRadiance=self.radiance
+        p.textures.txOptHit=self.hit   -- section 227: exterior weight in the alpha
         p.values.gOptLensScale=r.RAIN_VISOR_OPTICS_LENS_SCALE or 1
         p.values.gOptLensRoughPx=r.RAIN_VISOR_OPTICS_LENS_ROUGH_PX or 1
         p.values.gOptLensTaps=r.RAIN_VISOR_OPTICS_LENS_TAPS or 16
         p.values.gOptLensInvSize=vec2(1/self.w,1/self.h)
         p.values.gOptRadianceMaxMip=(self.mips or 1)-1
         if not ready(self.lensBlur:updateSceneWithShader(p)) then return false end
+    end
+    -- R-3 (sections 227-228): exterior radiance per bake texel (escape direction -> CSP reflection cubemap). Its own pass:
+    -- the composite's user textures reach t13 = the template's cubemap slot (silent compile failure when sampled there).
+    function st:updateExterior(pose)
+        if r.RAIN_VISOR_OPTICS_EXTERIOR==false or not self.ready then self.exteriorReady=false;return end
+        self.exterior=self.exterior or canvas(self.w,self.h,1)
+        self.exteriorParams=self.exteriorParams or {async=true,blendMode=render.BlendMode.Opaque,shader=shader('visorOpticsExterior'),textures={},values={}}
+        local p=self.exteriorParams
+        p.textures.txOptGlass=self.glass
+        p.values.gOptPose=pose;p.values.gOptBakeProjectionInverse=self.projection:inverse()
+        p.values.gOptBakeViewInverse=self.view:inverse();p.values.gOptBakePoseInverse=self.bakePose:inverse()
+        p.values.gOptExteriorMip=r.RAIN_VISOR_OPTICS_EXTERIOR_MIP or 0
+        if not ready(self.exterior:updateSceneWithShader(p)) then self.exteriorReady=false;return false end
+        self.exteriorReady=true
     end
     -- section 220: H2a sun visibility of the REFLECTION bake (same shader as the direct fill, no frustum cull). Reduced
     -- buffer (H2_SUN_SCALE of the bake) with MIPs (the top MIP = mean visibility for the indirect entry term).
@@ -478,6 +493,15 @@ return function(d)
         e.targetMesh:setVisible(visible,false)
         render.setBlendMode(render.BlendMode.BlendPremultiplied);render.setDepthMode(render.DepthMode.ReadOnly)
         if not ok then self.error='Optics composite (after V-D): '..tostring(result) end
+        -- section 228: an async shader that never compiles returns false forever and drew NOTHING without a word (the
+        -- R-3 t13 register clash). Report it after ~2 s of consecutive misses.
+        if ok and result==false then
+            self.compositeMisses=(self.compositeMisses or 0)+1
+            if self.compositeMisses==120 then
+                self.error='Optics composite shader not ready for 120 frames (compile failure? see CSP log)'
+                ac.log('RealVisor: '..self.error)
+            end
+        elseif ok then self.compositeMisses=0 end
     end
     -- H1 / C1 (TRAIL_REVIEW3 section 114): direct-view bake of the interior (first hit from the eye + opening SH / AO),
     -- change-only like the reflection bake: 2 trace steps + 32 SH + 8 AO, after the reflection bake is complete.
@@ -1386,6 +1410,7 @@ return function(d)
                 self.lensBlurDone=ok
                 if ok then self.lensWait=nil end
             end
+            if M('Glass/E7/exterior (R-3)',self.updateExterior,self,pose)==false then self.exteriorReady=false end   -- section 228
             if self.statsRequested and not self.statsPending then self:readStats(scene,maxMip,localLight) end
         end
         local stackOk=stack.update()~=false and stack.lut~=nil   -- section 226
@@ -1397,7 +1422,8 @@ return function(d)
             txOptGlass=self.ready and self.glass or false,txOptSH=self.ready and self.shA or false,
             txOptAO=self.ready and self.aoA or false,txOptRadiance=self.ready and self.radiance or false,
             txOptLens=self:lensActive() and self.lensCov or false,txOptSceneDepth='dynamic::depth',txOptLensBlur=self:lensActive() and self.lensBlur or false,
-            txOptPupil=self:lensActive() and self.pupilA or false,txOptStack=stackOk and stack.lut or false}
+            txOptPupil=self:lensActive() and self.pupilA or false,txOptStack=stackOk and stack.lut or false,
+            txOptExterior=self.exteriorReady and self.exterior or false}   -- section 228
         local target=render.getRenderTargetSize();local h=d.height();local tan=math.tan(math.rad(sim.cameraFOV)*.5)
         local delta=self.ready and inverse:transformPoint(sim.cameraPosition)-self.eyeLocal or vec3()
         local cameraDelta=self.ready and self.view:transformVector(self.bakePose:transformVector(delta)) or vec3()
@@ -1422,7 +1448,10 @@ return function(d)
             gOptDepthNear=sim.cameraClipNear or .0035,gOptDepthFar=sim.cameraClipFar or 30000,
             gOptDepthReversed=r.RAIN_DYNAMIC_SHOT_TONE_FRAME_DEPTH_REVERSED and 1 or 0,
             gOptDepthTolerance=r.RAIN_VISOR_OPTICS_DEPTH_TOLERANCE or .004,
-            gOptDebugOverlay=r.RAIN_VISOR_OPTICS_DEBUG_OVERLAY and 1 or 0,gOptStackOn=stackOk and 1 or 0}
+            gOptDebugOverlay=r.RAIN_VISOR_OPTICS_DEBUG_OVERLAY and 1 or 0,gOptStackOn=stackOk and 1 or 0,
+            -- R-3 (section 227): exterior seen by the reflected rays that leave the helmet
+            gOptExteriorOn=(r.RAIN_VISOR_OPTICS_EXTERIOR~=false and self.exteriorReady) and 1 or 0,
+            gOptExteriorGain=r.RAIN_VISOR_OPTICS_EXTERIOR_GAIN or 1}
         if d.nativeOcclusion then d.nativeOcclusion(p) end
         -- R-1' (section 215): always drawn by st:drawDeferred after V-D (section 219: the in-stack draw is retired)
         -- section 226: coat on -> one multiply draw of the transmitted scene before the reflection
@@ -1472,7 +1501,7 @@ return function(d)
         end
         for _,s in ipairs({
             {'Tier: 0 off / 1 interior / 2 + ghosts','TIER',0,2,'%.0f'},
-            {'Debug mode','DEBUG',0,28,'%.0f'},
+            {'Debug mode','DEBUG',0,30,'%.0f'},
             {'Effect debug display gain (17)','DEBUG_GAIN',1,20,'%.1f'},
             {'Final + debug effect gain','EFFECT_GAIN',0,20,'%.2f'},
             {'Bright source / scene mean threshold','BRIGHT_RELATIVE',1,10,'%.2f'},
@@ -1504,14 +1533,15 @@ return function(d)
         ui.separator();ui.text("R-1' eye lens (reflection only; TRAIL_REVIEW3 section 215)")
         for _,item in ipairs({{'Reflection sun: BVH shadow ray per texel (off = old SH x opening cone; section 220)','REFL_SUN'},
             {'  + screen-space shadow ray (halo / chassis; section 222)','SS_SHADOW'},
-            {'  + track raycast shadow (camera point; section 223)','REFL_TRACK_SHADOW'},{'Auto pupil (Moon-Spencer)','PUPIL_AUTO'},{'Frame back face = dark shell inside (section 218)','FRAME_BACK_DARK'}}) do
+            {'  + track raycast shadow (camera point; section 223)','REFL_TRACK_SHADOW'},{'Auto pupil (Moon-Spencer)','PUPIL_AUTO'},{'Frame back face = dark shell inside (section 218)','FRAME_BACK_DARK'},
+            {'R-3 exterior through the escaping reflected rays (cubemap; section 227)','EXTERIOR'}}) do
             local key='RAIN_VISOR_OPTICS_'..item[2];local on=r[key]~=false
             if ui.checkbox(item[1],on) then r[key]=not on;changed=true end
         end
         for _,s in ipairs({{'  manual pupil','PUPIL_MM',1,8,'%.1f mm',3},{'  min pupil','PUPIL_MIN_MM',1,8,'%.1f mm',2},
             {'  max pupil','PUPIL_MAX_MM',1,9,'%.1f mm',7},{'  luminance scale (game -> cd/m2)','PUPIL_LUM_SCALE',1,5000,'%.0f',200},
             {'  constriction time','PUPIL_TAU_CONSTRICT',.05,2,'%.2f s',.3},{'  dilation time','PUPIL_TAU_DILATE',.2,20,'%.1f s',3},
-            {'  lens blur scale','LENS_SCALE',0,3,'%.2f',1},{'  reflection focus (0 = infinity; re-bakes)','LENS_FOCUS_M',0,1,'%.3f m',0},{'  shell inside albedo','FRAME_BACK_ALBEDO',0,.3,'%.3f',.03},{'  bounce entry (mean traced sun x k)','BOUNCE_ENTRY_K',0,16,'%.1f',4},{'  external sun: ignore occluders nearer than','SUN_NEAR_SKIP',0,1,'%.2f m',.35},
+            {'  lens blur scale','LENS_SCALE',0,3,'%.2f',1},{'  reflection focus (0 = infinity; re-bakes)','LENS_FOCUS_M',0,1,'%.3f m',0},{'  shell inside albedo','FRAME_BACK_ALBEDO',0,.3,'%.3f',.03},{'  bounce entry (mean traced sun x k)','BOUNCE_ENTRY_K',0,16,'%.1f',4},{'  exterior gain','EXTERIOR_GAIN',0,4,'%.2f',1},{'  exterior cubemap mip','EXTERIOR_MIP',0,6,'%.1f',0},{'  external sun: ignore occluders nearer than','SUN_NEAR_SKIP',0,1,'%.2f m',.35},
             {'  screen shadow ray length','SS_RANGE',.3,6,'%.1f m',2},{'  screen shadow thickness','SS_THICKNESS',.02,.6,'%.2f m',.15},{'  roughness floor','LENS_ROUGH_PX',1,16,'%.1f px',1},
             {'  blur taps','LENS_TAPS',4,48,'%.0f',24},{'  lens smoothing (sigma)','LENS_SMOOTH_PX',1,96,'%.0f px',32},
             {'  housing depth tolerance','DEPTH_TOLERANCE',.001,.02,'%.3f m',.004},{'  miss classify range','CLASS_RANGE',.1,1,'%.2f m',.4}}) do

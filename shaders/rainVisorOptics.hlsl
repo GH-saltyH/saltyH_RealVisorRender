@@ -174,7 +174,7 @@ float4 main(PS_IN pin) {
     }
     float2 nXY=float2(dot(n,gOptCameraSide),-dot(n,gOptCameraUp));
     float eyeDistance=max(length(pin.PosC),.01);
-    float3 result=0;float2 bakeUV=screenUV;float4 hit=0;
+    float3 result=0,exterior=0;float2 bakeUV=screenUV;float4 hit=0;
     // section 223: no return inside the nested branch (fxc X4000 'potentially uninitialized'); decided here, returned below
     float4 early=0;bool earlyOut=false;
     if(gOptInteriorReady>.5 && gOptTier>.5) {
@@ -205,10 +205,26 @@ float4 main(PS_IN pin) {
             float2 shift=nXY*gOptThickness/max(virtualDistance*cosine,.01)*gOptProjectionScale;
             // R-1' (section 215): the eye's own lens -- elliptic pupil-bundle blur, already applied in bake space. Section 219:
             // the only reflection model; the legacy MIP blur is gone, nothing is drawn until the lens chain is ready.
-            float3 reflection=0,doubleImage=0;
+            float3 reflection=0,doubleImage=0;float exteriorW=0;
             if(gOptLensOn>.5) {
-                reflection=txOptLensBlur.SampleLevel(samLinearClamp,reflectionUV,0).rgb;
+                float4 lens=txOptLensBlur.SampleLevel(samLinearClamp,reflectionUV,0);
+                reflection=lens.rgb;exteriorW=lens.a;
                 doubleImage=txOptLensBlur.SampleLevel(samLinearClamp,reflectionUV+shift,0).rgb;
+            }
+            // R-3 (section 227): a reflected ray that leaves the helmet sees the far exterior, not blurred (the eye is focused
+            // there); the blurred weight (lens alpha) holds the exit T and lets the defocused near interior cover it.
+            // Section 228: the cubemap is sampled in bake space (visorOpticsExterior.hlsl) -- this shader's 14+ user textures
+            // occupy t13 = the template's cubemap slot, so it must never touch txReflectionCubemap. Through the glass (-1) it
+            // also crossed the visor body once: x T(active) / T(clear) of the stack (the bake's T is the clear crossing).
+            if(gOptExteriorOn>.5 && exteriorW>1e-4) {
+                float3 env=max(txOptExterior.SampleLevel(samLinearClamp,reflectionUV,0).rgb,0);
+                float3 tint=1;
+                if(gOptStackOn>.5 && hit.a>-1.5) {
+                    tint=saturate(txOptStack.SampleLevel(samLinearClamp,float2(lutX,2.5/8),0).rgb
+                        /max(txOptStack.SampleLevel(samLinearClamp,float2(lutX,6.5/8),0).rgb,1e-3));
+                }
+                exterior=env*tint*exteriorW*gOptExteriorGain;
+                result+=exterior*(stackR1+stackG*gOptDoubleGain);
             }
             // R-2' (section 226): first surface R1 + everything behind it G (the second-surface double image, shifted by the
             // thickness), both from the layer stack. Legacy (no LUT yet): Schlick F0 .04 and the old F^2 double image.
@@ -277,6 +293,9 @@ float4 main(PS_IN pin) {
         // section 226 debug 28: the stack LUT over the screen (x = cos 0..1; rows R1, G, T active, -, R1, G, T clear) x 4
         if(mode==28)debug=txOptStack.SampleLevel(samPointClamp,screenUV,0).rgb*4;
         if(mode==23)debug=(txOptPupil.Load(int3(0,0,0)).r/8).xxx;
+        // section 227: 29 = the exterior radiance reaching the eye side (before R1 / G), 30 = the blurred exterior weight
+        if(mode==29)return float4(max(exterior,0),1);
+        if(mode==30)debug=txOptLensBlur.SampleLevel(samLinearClamp,bakeUV,0).aaa;
         // Unit diagnostic colours must use the scene's HDR energy before
         // game exposure, as in the existing E1 geometry diagnostics.
         float3 average=optHDR(float2(.5,.5),gOptSceneMaxMip);

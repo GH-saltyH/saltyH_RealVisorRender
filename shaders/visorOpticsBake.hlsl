@@ -3,6 +3,8 @@
 // Hit.a < 0 = miss (every consumer tests a < .5): -1 leaves through the visor glass (crosses GLASS_EXT_FX), -2 leaves through
 // the opening (no visor crossing), -3 would hit the interior beyond gOptRange (range limit), -4 incomplete traversal.
 // Hit.xyz of a miss = its escape direction in helmet space (R-3 reads it).
+// R-3 (section 227): -1 carries the exit crossing, a = -1 - .2 (1 - T), T = glass / printed band transmission at the exit
+// point (T = 1 - 5 (-1 - a)); every class test is a threshold (> -1.5), so the class stays readable.
 float4 optMissClass(float3 origin,float3 ray) {
     float3 localRay=normalize(mul(float4(ray,0),gOptPoseInverse).xyz);
     float distance=gOptClassRange;float2 uv;float3 n,t,b;bool complete;
@@ -11,7 +13,7 @@ float4 optMissClass(float3 origin,float3 ray) {
     if(id>0)return float4(localRay,-3);
     float bandDistance=gOptClassRange;
     if(gOptBandVisible>.5 && optMesh(gOptBandRecords,gOptBandInverse,origin,ray,bandDistance,uv,n,t,b,complete))
-        return float4(localRay,-1);
+        return float4(localRay,-1-.2*(1-saturate(lerp(gOptGlassTransmission,gOptBandTransmission,saturate(optRepeat(txOptBandDiffuse,uv).a)))));
     return float4(localRay,-2);
 }
 // section 217: the trace knows only the interior meshes, so a reflected ray could pass through the visor itself (wrap or
