@@ -379,6 +379,7 @@ local function sceneValuesImpl(self, v)
   v.gR2LadderMinMM = p.ladderMinMM
   v.gR2LadderMaxMM = p.ladderMaxMM
   v.gR2EvapDiff, v.gR2EvapConv = self.evapDiff or 0, self.evapConv or 0   -- rev48-F5 drop evaporation (fineBudget)
+  v.gR2FilmEvapMMs = p.filmEvap ~= false and (self.evapFilm or 0) * (p.filmEvapK or 1) or 0   -- FE1 film evaporation
   v.gR2MinRadiusMM = p.minRadiusMM
   v.gR2MaxRadiusMM = p.maxRadiusMM
   v.gR2Spill = p.filmSpill == false and 0 or 1   -- R1 overflow -> film
@@ -633,6 +634,8 @@ function R2:ensureResources()
   self.Mc = canvas(32, 8, 1, render.TextureFormat.R8G8B8A8.UNorm, 'RainFX2 metrics')
   self.passAudit = newPass(self, self.src.audit, 'audit', true)   -- E3 mass audit (haze in the claims slot)
   self.AUc = canvas(160, 8, 1, f32, 'RainFX2 mass audit')   -- E3 (x < 96) + E4 tails (96..159)
+  self.passDry = newPass(self, self.src.dryany, 'dryany', true)   -- D0 dry probe (haze in the claims slot)
+  self.DRc = canvas(96, 8, 1, f32, 'RainFX2 dry probe')   -- D0 residue (x < 32) + D1 volume / evaporation (32..95)
   self.passSizes = newPass(self, self.src.sizes, 'sizes')
   self.Hc = canvas(10, 16, 1, render.TextureFormat.R8G8B8A8.UNorm, 'RainFX2 size histogram')
   self.passMerge = newPass(self, self.src.merge, 'merge')
@@ -776,6 +779,10 @@ function R2:fineBudget(sim)
   local hm = 0.57 * 0.6 ^ 0.4 * D * math.sqrt(a / nu) + 0.005                          -- + natural convection floor
   self.evapDiff = 4 * D * drho / 1000 * 1e6          -- mm^2/s: dV/dt = evapDiff r (mm^3/s, r in mm)
   self.evapConv = (hm - 0.005) * drho / 1000 * 1000   -- mm/s on the wetted area (forced part; still-air part = evapDiff)
+  -- FE1 (docs/RAINFX_V2_TRAIL_REVIEW3.md section 200): a flat film loses water over its whole area at the full mass-transfer
+  -- coefficient (forced + the natural-convection floor 0.005 m/s); D1 log: a 0.0198 mm film below the wet threshold stayed
+  -- forever without it (20 um dries in ~25-40 s at speed, ~7 min standing)
+  self.evapFilm = hm * drho / 1000 * 1000             -- mm/s of film depth
   self.fineRH, self.fineT = RH, T
 end
 
@@ -933,18 +940,12 @@ function R2:simulate(sim)
   if not self:ensureResources() or not self:ensureMesh() then return end
   if self.clearRequest then   -- M-REF: empty visor for repeatable replay segments (clear, no resource churn)
     self.clearRequest = false
-    local z = rgbm(0, 0, 0, 0)
-    for _, k in ipairs({ 'S', 'F', 'LM', 'HZ' }) do
-      for _, c in ipairs(self[k] or {}) do c:clear(z) end
-    end
-    for _, k in ipairs({ 'C', 'PR', 'REC', 'MSK', 'HZM', 'SK', 'BG', 'TT' }) do
-      if self[k] then self[k]:clear(z) end
-    end
-    self.recValid, self.mskValid, self.hzmValid = false, false, false
+    self:clearState()
   end
   -- rev23 look lab (docs/RAINFX_V2_DROP_PIPELINE_PLAN.md step 1): static reference-distributed
   -- drop set, physics / births / film / haze / scatter / wobble / defocus off. Works while paused.
   if self.lookLab then
+    self:dryWake('look lab')   -- D2: the lab seeds drops; leaving it must not leave a sleeping, seeded visor
     if self.labRequest or not self.labSeeded then
       self.labRequest = false
       local ps = self.passSeed
@@ -970,6 +971,8 @@ function R2:simulate(sim)
   dt = math.min(dt, 1 / 20) * (self.timeScale or 1)   -- rev9: slow motion for physics review
   self.wobbleT = ((self.wobbleT or 0) + dt) % 600
   self:updateInputs(sim)
+  self:drySupply()
+  if self:drySleepStep() then return end   -- D2 (section 202): dry visor -> the simulation sleeps (CPU inputs keep running)
   -- Substeps: enough that the fastest expected drop (2 mm, forces aligned) stays in the
   -- gather window; faster than that it is speed-limited (r2Predict), not deleted.
   local P = self.physics
@@ -1150,6 +1153,7 @@ function R2:simulate(sim)
   end
   self:metricsUpdate(sim)
   self:auditUpdate()
+  self:dryUpdate()
   self:recUpdate()
   self.opticsReady = true
   self.status = 'running'
@@ -1563,6 +1567,37 @@ end
 function R2:ui()
   local s = self.store
   ui.text('RainFX v2 (cell-gather): ' .. (self.err and 'ERROR' or self.status))
+  if s.enabled and not self.err and self.ready then   -- D0 (section 196): dry / wet decision, measurement only
+    local d = self.dry or {}
+    local dry = self:dryStatus()
+    ui.textColored(dry, dry:find('Dry probe: DRY', 1, true) and rgbm(0.5, 1, 0.5, 1) or rgbm(1, 0.85, 0.4, 1))
+    if d.reads then
+      ui.text(string.format('  residue: drops %d | field water max %.2e mm | haze max %.2e mm | mobile %s | wetting memory max %.3f | supply: %s',
+        d.nDrops or 0, d.waterMaxMM or 0, d.hazeMaxMM or 0, d.mobile and 'yes' or 'no', d.memMax or 0, d.supplyParts or '-'))
+      -- D0b: what drives drop evaporation (F5): a 1 mm drop loses evapDiff mm^3/s in still air; RH near 1 stops it
+      ui.text(string.format('  evaporation: air %.1f C, RH %.3f | still-air %.2e mm3/s per mm radius, airflow %.2e mm/s | film (FE1) %s',
+        self.fineT or 0, self.fineRH or 0, self.evapDiff or 0, self.evapConv or 0,
+        self.p.filmEvap == false and 'off' or string.format('%.2e mm/s', (self.evapFilm or 0) * (self.p.filmEvapK or 1))))
+      local tD = d.tDryMax or 0   -- D1: drop volume, the F5 prediction against the observed change, time to dry the largest drop
+      ui.text(string.format('  drops: volume %.4f mm3, moving %d, largest r %.3f mm (F5 dries it in %s) | evap predicted %.2e, observed %s mm3/s',
+        d.dropVol or 0, d.nMove or 0, d.rMax or 0, tD >= 1e7 and 'never' or string.format('%.0f s', tD), d.evapPred or 0,
+        d.dVolObs and string.format('%.2e%s', -d.dVolObs, d.dVolClean and '' or ' (supply / motion)') or '-'))
+    end
+    if ui.checkbox('Record dry log CSV (D1: every probe read, ~2 Hz; for long post-rain runs)##rfx2drylog', self.dryLogging or false) then self:dryLogToggle() end
+    if ui.checkbox('Film evaporation (FE1: film / sheet loses water like a wetted area; off = before section 200)##rfx2fe1', self.p.filmEvap ~= false) then
+      self.p.filmEvap = self.p.filmEvap == false
+    end
+    if ui.checkbox('Sleep when dry (D2: skip the simulation while the visor is dry; wakes on any supply)##rfx2sleep', self.p.drySleep ~= false) then
+      self.p.drySleep = self.p.drySleep == false
+    end
+    if d.sleeps or d.wakes then
+      ui.text(string.format('  sleeps %d | wakes %d%s', d.sleeps or 0, d.wakes or 0,
+        d.wakeReason and string.format(' (last: %s, %.0f s ago)', d.wakeReason, os.clock() - (d.wakeT or os.clock())) or ''))
+    end
+    if self.dryLogging then
+      ui.text(string.format('  -> %s (%d rows)', self.dryLogPath or '?', self.dryLogRows or 0))
+    end
+  end
   if self.err then
     -- rev36: any v2 error turns v2 off (enabled() = false) and the legacy RainFX comes back while
     -- the checkbox stays on. Show the error in full and allow a retry.
@@ -1990,6 +2025,224 @@ function R2:auditUpdate()
   end)
 end
 
+-- D0 DRY DECISION (docs/RAINFX_V2_TRAIL_REVIEW3.md sections 195-196). MEASUREMENT ONLY: nothing is skipped yet. The visor
+-- would count as dry (the simulation could sleep) only when ALL hold:
+--   1. supply: rain flux, road / car spray (x sprayK), splash, rain haze and impact rate all exactly 0 for dryFrames frames
+--   2. residue: the probe (dryany.hlsl, 32 x 8 blocks, every ~0.5 s) sees no drop, field water < dryEpsWaterMM, haze water
+--      < dryEpsHazeMM, no mobile film body -- on two reads in a row (>= 0.5 s apart)
+--   3. no test / measurement mode (look lab, ladder, metrics / recording, audit, rain / road overrides, frozen rain, slow motion)
+-- Wetting memory (field G) holds no water: shown, not a condition.
+function R2:drySupply()
+  local st, d = self.stats or {}, self.dry or {}
+  self.dry = d
+  local sup = (st.fluxMMs or 0) + (st.sprayMMs or 0) + (st.splashMMs or 0) + (st.hazeMMs or 0)
+  d.supply = sup
+  d.supplyParts = string.format('rain %.2e  spray %.2e  splash %.2e  haze %.2e  impacts %.2e', st.fluxMMs or 0,
+    st.sprayMMs or 0, st.splashMMs or 0, st.hazeMMs or 0, st.impactRate or 0)
+  if sup > 0 or (st.impactRate or 0) > 0 then d.supplyZero = 0 else d.supplyZero = (d.supplyZero or 0) + 1 end
+end
+
+-- Empty every simulation state (Clear visor water, D2 sleep entry). No resource churn.
+function R2:clearState()
+  local z = rgbm(0, 0, 0, 0)
+  for _, k in ipairs({ 'S', 'F', 'LM', 'HZ' }) do
+    for _, c in ipairs(self[k] or {}) do c:clear(z) end
+  end
+  for _, k in ipairs({ 'C', 'PR', 'REC', 'MSK', 'HZM', 'SK', 'BG', 'TT' }) do
+    if self[k] then self[k]:clear(z) end
+  end
+  self.recValid, self.mskValid, self.hzmValid = false, false, false
+end
+
+-- D0 rule: supply zero for dryFrames frames + two clean probe reads (the last one fresh: <= 1.5 s, not from before a pause)
+-- + no test / measurement mode.
+function R2:dryDecision()
+  local d = self.dry
+  if not d or self.p.dryProbe == false then return false end
+  return (d.supplyZero or 0) >= (self.p.dryFrames or 60) and (d.residueDry or 0) >= 2
+    and d.readT ~= nil and os.clock() - d.readT <= 1.5 and #self:dryModes() == 0
+end
+
+-- D2 DRY SLEEP (docs/RAINFX_V2_TRAIL_REVIEW3.md section 202). On the D0 decision the state is emptied (the residue is
+-- already below eps: tail-trace R, wetting memory go to 0 at once) and the GPU simulation stops; updateInputs (supply)
+-- keeps running every frame. Wakes in the same frame on any supply / impact, a test or measurement mode, the look lab,
+-- or the sleep / probe toggle; after waking the full rule must be met again (two fresh clean reads) before it sleeps.
+-- The visor draw is untouched (it draws the empty state).
+function R2:dryWake(reason)
+  if not self.asleep then return end
+  local d = self.dry or {}
+  self.dry = d
+  self.asleep = false
+  d.residueDry, d.supplyZero = 0, 0
+  d.wakes, d.wakeReason, d.wakeT = (d.wakes or 0) + 1, reason, os.clock()
+end
+
+function R2:drySleepStep()
+  local d = self.dry or {}
+  self.dry = d
+  local want = self.p.drySleep ~= false and self.p.dryProbe ~= false
+  if self.asleep then
+    local st = self.stats or {}
+    local m = self:dryModes()
+    local why = not want and 'sleep off' or (d.supply or 0) > 0 and 'supply' or (st.impactRate or 0) > 0 and 'impacts'
+      or #m > 0 and ('mode: ' .. table.concat(m, ', ')) or nil
+    if why then self:dryWake(why); return false end
+    d.sleepFrames = (d.sleepFrames or 0) + 1
+    -- PERF-9: simulate() marks the records stale every frame; the empty state has not changed since the entry recUpdate, so
+    -- they still hold (no rec / msk pass per sleeping frame, and the visor keeps its record path)
+    self.recValid = self.recS ~= nil and self.recS == self.S[self.si]
+    self.status = 'asleep (dry visor: simulation skipped)'
+    if self.dryLogging and (not d.logT or os.clock() - d.logT >= 0.5) then d.logT = os.clock(); self:dryLogWrite() end
+    return true
+  end
+  if not (want and self:dryDecision()) then return false end
+  self:clearState()
+  self:recUpdate()   -- the visor reads the (empty) records
+  self.asleep = true
+  d.sleeps, d.sleepT, d.sleepFrames = (d.sleeps or 0) + 1, os.clock(), 0
+  d.nDrops, d.waterMaxMM, d.hazeMaxMM, d.memMax, d.mobile, d.wetBlocks = 0, 0, 0, 0, false, 0
+  d.dropVol, d.rMax, d.nMove, d.filmVol, d.sumR, d.sumR2, d.evapPred, d.dVolObs, d.tDryMax = 0, 0, 0, 0, 0, 0, 0, nil, 0
+  self.status = 'asleep (dry visor: simulation skipped)'
+  return true
+end
+
+function R2:dryModes()
+  local s, p, m = self.store, self.p, {}
+  if self.lookLab then m[#m + 1] = 'look lab' end
+  if self.recording then m[#m + 1] = 'recording' end   -- D0b (section 197): the metrics readout alone only reads the state
+  if p.audit then m[#m + 1] = 'audit' end
+  if s.intensityFix then m[#m + 1] = 'rain override' end
+  if s.roadFix then m[#m + 1] = 'road override' end
+  if s.freezeRain then m[#m + 1] = 'frozen rain' end
+  if (self.timeScale or 1) ~= 1 then m[#m + 1] = 'slow motion' end
+  if self.ladderRequest or self.clearRequest then m[#m + 1] = 'seed/clear request' end
+  return m
+end
+
+function R2:dryUpdate()
+  if self.p.dryProbe == false or self.dryBusy or not self.passDry then return end
+  local now = os.clock()
+  if self.dryT and now - self.dryT < 0.5 then return end
+  self.dryT = now
+  local pd = self.passDry
+  pd.textures.txR2State = self.S[self.si]
+  pd.textures.txR2Field = self.F[self.fi]
+  pd.textures.txR2Haze = self.HZ and self.HZ[self.hi] or false
+  sceneValues(self, pd.values)
+  if not run(self.DRc, pd) then self.dryErr = 'pass not run'; return end
+  self.dryBusy = true
+  local tmp = rgbm()
+  self.DRc:accessData(function(err, data)
+    self.dryBusy = false
+    local d = self.dry or {}
+    self.dry = d
+    if err or not data then self.dryErr = tostring(err or 'no data'); d.residueDry = 0; return end
+    local nDrops, wMax, hMax, mMax, mob, wetBlocks = 0, 0, 0, 0, false, 0
+    local p = self.p
+    local eW, eH = p.dryEpsWaterMM or 1e-4, p.dryEpsHazeMM or 1e-6
+    local vol, rMax, nMove, filmVol, sumR, sumR2 = 0, 0, 0, 0, 0, 0
+    for y = 0, 7 do
+      for x = 0, 31 do
+        data:colorTo(tmp, x, y)
+        local a = tmp.mult
+        if a >= 1.5 then mob = true; a = a - 2 end
+        nDrops = nDrops + tmp.rgb.r
+        wMax, hMax, mMax = math.max(wMax, tmp.rgb.g), math.max(hMax, tmp.rgb.b), math.max(mMax, a)
+        if tmp.rgb.r > 0 or tmp.rgb.g >= eW or tmp.rgb.b >= eH then wetBlocks = wetBlocks + 1 end
+      end
+      for x = 32, 63 do   -- D1: drop volume, largest radius, moving drops, film volume
+        data:colorTo(tmp, x, y)
+        vol, rMax, nMove, filmVol = vol + tmp.rgb.r, math.max(rMax, tmp.rgb.g), nMove + tmp.rgb.b, filmVol + tmp.mult
+      end
+      for x = 64, 95 do   -- D1: sums of r and r^2 for the F5 evaporation law
+        data:colorTo(tmp, x, y)
+        sumR, sumR2 = sumR + tmp.rgb.r, sumR2 + tmp.rgb.g
+      end
+    end
+    data:dispose()
+    local tRead = os.clock()
+    d.nDrops, d.waterMaxMM, d.hazeMaxMM, d.memMax, d.mobile, d.wetBlocks = nDrops, wMax, hMax, mMax, mob, wetBlocks
+    -- D1 (section 198): observed drop-volume change vs the F5 prediction. The observed rate is valid only while nothing was
+    -- supplied over the whole interval (supply-zero frames cover it) and no drop moved (moving drops leave trails / merge).
+    local a, c = self.evapDiff or 0, (self.evapConv or 0) * math.pi
+    d.evapPred = a * sumR + c * sumR2                                  -- mm^3/s the F5 law removes from the drops now
+    if d.readT and tRead > d.readT and d.dropVol then d.dVolObs = (vol - d.dropVol) / (tRead - d.readT) else d.dVolObs = nil end
+    d.dVolClean = d.dVolObs ~= nil and (d.supplyZero or 0) >= 60 * (tRead - (d.readT or tRead)) and nMove == 0 and (d.nMove or 0) == 0
+    d.dropVol, d.rMax, d.nMove, d.filmVol, d.sumR, d.sumR2 = vol, rMax, nMove, filmVol, sumR, sumR2
+    -- time for the largest drop to dry by F5 alone: V = k r^3, dV/dt = -(a r + c r^2) -> t = 3k int_0^R r / (a + c r) dr
+    local k = self.p.shapeK or 1
+    if rMax <= 0 then d.tDryMax = 0
+    elseif a <= 0 and c <= 0 then d.tDryMax = math.huge
+    elseif c * rMax < 1e-3 * a then d.tDryMax = 3 * k * rMax * rMax / (2 * a)
+    else d.tDryMax = 3 * k * (rMax / c - a / (c * c) * math.log(1 + c * rMax / math.max(a, 1e-30))) end
+    d.reads, d.readT, self.dryErr = (d.reads or 0) + 1, tRead, nil
+    local clean = nDrops == 0 and wMax < eW and hMax < eH and not mob
+    d.residueDry = clean and (d.residueDry or 0) + 1 or 0
+    if not clean then d.wetT = now end
+    if self.dryLogging then self:dryLogWrite() end
+  end)
+end
+
+-- D1 DRY LOG (section 198): one CSV row per probe read (~2 Hz) for long post-rain runs. It is not a blocking mode: the
+-- decision column shows what the sleep rule would do while it records.
+local DRYLOG_HEADER = 'clock,simTimeS,replay,replayFrame,weatherType,rainIntensity,rainWetness,rainWater,airT,airRH,cspAirT,' ..
+  'evapDiff,evapConv,aeroU,carKmh,windKmh,fluxMMs,sprayMMs,splashMMs,hazeMMs,impactRate,supplyZeroFrames,' ..
+  'nDrops,nMoving,dropVolMM3,rMaxMM,sumRMM,sumR2MM2,evapPredMM3s,dVolObsMM3s,dVolClean,tDryMaxS,' ..
+  'waterMaxMM,filmVolMM3,hazeMaxMM,memMax,mobile,wetBlocks,residueDry,dry,modes,sceneTag,asleep,sleeps,wakes\n'
+function R2:dryLogWrite()
+  local s, st, d = ac.getSim(), self.stats or {}, self.dry or {}
+  local m = self:dryModes()
+  local dry = self:dryDecision()
+  local line = string.format('%.2f,%.3f,%d,%d,%d,%.4f,%.4f,%.4f,%.2f,%.4f,%.2f,%.4e,%.4e,%.2f,%.1f,%.1f,%.4e,%.4e,%.4e,%.4e,%.4e,%d,' ..
+    '%d,%d,%.5f,%.4f,%.4f,%.5f,%.4e,%s,%d,%.1f,%.4e,%.5f,%.4e,%.4f,%d,%d,%d,%d,%s,%d,%d,%d,%d\n',
+    os.clock(), (s.time or 0) / 1000, s.isReplayActive and 1 or 0, s.replayCurrentFrame or -1, s.weatherType or -1,
+    s.rainIntensity or 0, s.rainWetness or 0, s.rainWater or 0, self.fineT or 0, self.fineRH or 0, self.cspT or -99,
+    self.evapDiff or 0, self.evapConv or 0, self.aeroU or 0, (st.carSpeed or 0) * 3.6, s.windSpeedKmh or 0,
+    st.fluxMMs or 0, st.sprayMMs or 0, st.splashMMs or 0, st.hazeMMs or 0, st.impactRate or 0, d.supplyZero or 0,
+    d.nDrops or 0, d.nMove or 0, d.dropVol or 0, d.rMax or 0, d.sumR or 0, d.sumR2 or 0, d.evapPred or 0,
+    d.dVolObs and string.format('%.4e', d.dVolObs) or '', d.dVolClean and 1 or 0, math.min(d.tDryMax or 0, 1e7),
+    d.waterMaxMM or 0, d.filmVol or 0, d.hazeMaxMM or 0, d.memMax or 0, d.mobile and 1 or 0, d.wetBlocks or 0,
+    d.residueDry or 0, (dry or self.asleep) and 1 or 0, table.concat(m, '+'), self.sceneTag or 0, self.asleep and 1 or 0,
+    d.sleeps or 0, d.wakes or 0)
+  local ok = pcall(function()
+    local f = io.open(self.dryLogPath, 'a')
+    if f then f:write(line); f:close() end
+  end)
+  if ok then self.dryLogRows = (self.dryLogRows or 0) + 1 else self.dryErr = 'dry log write failed' end
+end
+
+function R2:dryLogToggle()
+  self.dryLogging = not self.dryLogging
+  if self.dryLogging then
+    self.dryLogPath = self.ctx.folder .. '/rainfx2_drylog_' .. os.date('%Y%m%d_%H%M%S') .. '.csv'
+    self.dryLogRows = 0
+    pcall(function() local f = io.open(self.dryLogPath, 'w'); if f then f:write(DRYLOG_HEADER); f:close() end end)
+  end
+end
+
+-- One line for the UI: the decision, and every reason it is not dry.
+function R2:dryStatus()
+  local d = self.dry
+  if self.p.dryProbe == false then return 'Dry probe: off' end
+  if self.asleep and d then   -- D2
+    return string.format('Dry probe: DRY, ASLEEP %.0f s (%d frames skipped; wakes on supply / mode)%s', os.clock() - (d.sleepT or os.clock()),
+      d.sleepFrames or 0, self.status == 'paused' and '  [paused]' or '')
+  end
+  if not d or not d.reads then return 'Dry probe: waiting for the first read' .. (self.dryErr and (' | ' .. self.dryErr) or '') end
+  local why = {}
+  local nF = self.p.dryFrames or 60
+  if (d.supplyZero or 0) < nF then why[#why + 1] = string.format('supply (%d/%d frames at 0)', d.supplyZero or 0, nF) end
+  if (d.residueDry or 0) < 2 then why[#why + 1] = string.format('residue (%d/2 clean reads, %d wet blocks)', d.residueDry or 0, d.wetBlocks or 0) end
+  local m = self:dryModes()
+  if #m > 0 then why[#why + 1] = 'mode: ' .. table.concat(m, ', ') end
+  local verdict = #why == 0 and (self.p.drySleep == false and 'DRY (would sleep; sleep off)' or 'DRY (sleeping next frame)')
+    or ('WET: ' .. table.concat(why, ' | '))
+  if d.readT and os.clock() - d.readT > 1.5 then   -- D0b: paused / visor hidden -> no simulation, no probe: last values held
+    verdict = verdict .. string.format('  [stale %.0f s: simulation not running]', os.clock() - d.readT)
+  end
+  return 'Dry probe: ' .. verdict
+end
+
 function R2:metricsUpdate(sim)
   if not (self.store.metrics or self.recording) or self.metricsBusy then return end
   local now = os.clock()
@@ -2279,7 +2532,7 @@ return function(ctx)
   local common = tgs and readFile(dir .. 'common.hlsl') and (tgs .. '\n' .. readFile(dir .. 'common.hlsl')) or nil
   local cand = tgs and readFile(dir .. 'cand.hlsl') and (tgs .. '\n' .. readFile(dir .. 'cand.hlsl')) or nil   -- PERF-9: candidate code shared by visor and rec
   local src = {}
-  for _, name in ipairs({ 'hazenuc', 'wmalias', 'haze', 'cells', 'predict', 'field', 'visor', 'source', 'claim', 'merge', 'seed', 'metrics', 'sizes', 'filmcoef', 'film', 'filmany', 'audit', 'lam', 'big', 'tailtex', 'rec', 'msk', 'hzm', 'hzv', 'wm' }) do
+  for _, name in ipairs({ 'hazenuc', 'wmalias', 'haze', 'cells', 'predict', 'field', 'visor', 'source', 'claim', 'merge', 'seed', 'metrics', 'sizes', 'filmcoef', 'film', 'filmany', 'audit', 'dryany', 'lam', 'big', 'tailtex', 'rec', 'msk', 'hzm', 'hzv', 'wm' }) do
     src[name] = readFile(dir .. name .. '.hlsl')
     if not src[name] or not common or not cand then
       self.err = 'Missing shader: rainfx2/shaders/' .. name .. '.hlsl'
@@ -2302,7 +2555,8 @@ return function(ctx)
       filmcoef = common .. '\n' .. src.filmcoef,
       film = common .. '\n' .. src.film,   -- FILM S2-1
       filmany = common .. '\n' .. src.filmany,   -- F4b film gate
-      audit = common .. '\n' .. src.hazenuc .. '\n' .. src.audit,       -- E3 mass audit (+ E4: r2HazePhiAround)
+      audit = common .. '\n' .. src.hazenuc .. '\n' .. src.audit,
+      dryany = common .. '\n' .. src.dryany,   -- D0 dry probe (measurement only)       -- E3 mass audit (+ E4: r2HazePhiAround)
       lam = common .. '\n' .. src.lam,
       big = common .. '\n' .. src.big,
       tailtex = common .. '\n' .. src.tailtex,   -- B2 tail raster

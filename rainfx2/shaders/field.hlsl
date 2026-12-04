@@ -174,6 +174,10 @@ float4 main(PS_IN pin) {
     if (gR2FilmOn < 0.5) W *= exp(-gR2Dt * gR2FilmDrain);       // S2: no constant loss (drainage = transport off the visor)
     // rev21: drops sweeping through THIN water take it with them (S2: film >= wet is the drop's to join, not to collect)
     if (W * gR2FilmMaxMM < gR2FilmWetMM) W *= 1.0 - coverM * gR2FilmCollect;   // W1u: drops do not wipe a wet layer   // rev22: pinned drops do not drain the film; W1g: nor a sheet
+    // FE1 (docs/RAINFX_V2_TRAIL_REVIEW3.md section 200): the film evaporates over its area (Lua fineBudget: mass-transfer
+    // coefficient x vapour deficit, same law as the drops' wetted-area term of F5). D1 log: below gR2FilmWetMM the film neither
+    // moves nor takes supply, so without this a 0.0198 mm layer stayed forever after the rain.
+    W = max(W - gR2FilmEvapMMs * gR2Dt / gR2FilmMaxMM, 0.0);
     float aOut = exposureRaw + 2.0 * mobOut;                        // A = exposure (debug view 2) + 2 x F5 body mobile
     return float4(saturate(T), saturate(M), saturate(W), aOut);
 }
