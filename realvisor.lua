@@ -1221,26 +1221,14 @@ local cfg = scriptSettings:mapConfig({
         RAIN_VISOR_OPTICS_TIER = 2,
         RAIN_VISOR_OPTICS_DEBUG = 0,
         RAIN_VISOR_OPTICS_WIDTH = 512,
-        RAIN_VISOR_OPTICS_NATIVE_SOURCE = true,
-        RAIN_VISOR_OPTICS_SOURCE_AUTO_FIT = true,
         RAIN_VISOR_OPTICS_DEBUG_OVERLAY = false,
         RAIN_VISOR_OPTICS_DEBUG_GAIN = 1,
         RAIN_VISOR_OPTICS_EFFECT_GAIN = 4,
         RAIN_VISOR_OPTICS_BRIGHT_RELATIVE = 4,
         RAIN_VISOR_OPTICS_AMBIENT_AO = 0.85,
-        RAIN_VISOR_OPTICS_SOURCE_WIDTH = 1536,
-        RAIN_VISOR_OPTICS_SOURCE_OFFSET = 0.025,
-        RAIN_VISOR_OPTICS_SOURCE_HEIGHT = 0,
-        RAIN_VISOR_OPTICS_SOURCE_PITCH = 0,
-        RAIN_VISOR_OPTICS_SOURCE_FOV = 120,
         RAIN_VISOR_OPTICS_TRACE_RANGE = 1.5,
-        RAIN_VISOR_OPTICS_NORMAL = 1,
         RAIN_VISOR_OPTICS_MATERIAL_NORMAL = 1,
         RAIN_VISOR_OPTICS_BAND_TRANSMISSION = 0.05,
-        RAIN_VISOR_OPTICS_GLASS_TRANSMISSION = 0.85,
-        RAIN_VISOR_OPTICS_TINT_R = 1,
-        RAIN_VISOR_OPTICS_TINT_G = 1,
-        RAIN_VISOR_OPTICS_TINT_B = 1,
         RAIN_VISOR_OPTICS_AMBIENT = 0.15,
         RAIN_VISOR_OPTICS_REFLECTION_GAIN = 1,
         RAIN_VISOR_OPTICS_DOUBLE_GAIN = 1,
@@ -1257,7 +1245,6 @@ local cfg = scriptSettings:mapConfig({
         RAIN_VISOR_OPTICS_LENS_SCALE = 1.0,
         RAIN_VISOR_OPTICS_LENS_FOCUS_M = 0.0,
         RAIN_VISOR_OPTICS_FRAME_BACK_DARK = true,   -- section 218
-        RAIN_VISOR_OPTICS_REFL_SUN = true,          -- section 220: BVH sun on the reflected interior
         RAIN_VISOR_OPTICS_BOUNCE_ENTRY_K = 4.0,
         RAIN_VISOR_OPTICS_SUN_NEAR_SKIP = 0.35,
         RAIN_VISOR_OPTICS_SS_SHADOW = true,         -- section 222: per-texel screen-space shadow ray for the reflection
@@ -1424,9 +1411,6 @@ local cfg = scriptSettings:mapConfig({
         -- (A/B against H2b; the engine draws them completely, H1 / H2 skip them)
         RAIN_VISOR_LAYER_CSP_CLOTH = true,
         -- D-N0 (TRAIL_REVIEW3 section 137): engine YEBIS DOF on the cockpit view via ac.grabCamera (test only)
-        RAIN_VISOR_DN0_DOF = false,
-        RAIN_VISOR_DN0_FACTOR = 1.0,
-        RAIN_VISOR_DN0_DISTANCE = 30.0,
         RAIN_VISOR_LAYER_CSP_DETAIL = 0,             -- 0 ours (fabric_fleece_pbr.dds) / 1 CSP pbr_carpet / 2 CSP pbr_fabric
         RAIN_VISOR_LAYER_CSP_BRIGHTNESS = 0.175,       -- ksDiffuse (template "Brightness")
         RAIN_VISOR_LAYER_CSP_COLOR_SOURCE = 1,       -- pbColorSource: 1 DIFFUSE_NORMALIZED (template default), 0.1 DIFFUSE
@@ -13448,15 +13432,13 @@ rainDynamicSceneCopyState.nativeCapturePrepare = function()
     local r=cfg.RUNTIME
     for kind,st in pairs(rainDynamicSceneCopyState.nativeCaptureModel) do
         if st.root then
-            local enabled=(r.RAIN_VISOR_LAYER_NATIVE_HOUSING or kind=='opticsSource') and st.owner==visor
+            local enabled=r.RAIN_VISOR_LAYER_NATIVE_HOUSING and st.owner==visor
                 and (kind=='source' and not r.RAIN_VISOR_OPTICS_ENABLED and r.RAIN_VISOR_LAYER_E1_SOURCE_MODE~=2
                         and (r.RAIN_VISOR_LAYER_E1_SOURCE_PREVIEW or r.RAIN_VISOR_LAYER_E1_PRIMARY)
                     or kind=='housing' and r.RAIN_VISOR_LAYER_NATIVE_SCENE_PASS
                         and r.RAIN_VISOR_SCENE_STACK and r.RAIN_VISOR_LAYER
                     or kind=='occluder' and r.RAIN_VISOR_LAYER_NATIVE_SHELL_SHADOW and (st.count or 0)>0
-                    or kind=='opticsProbe' and r.RAIN_VISOR_OPTICS_ENABLED
-                    or kind=='opticsSource' and r.RAIN_VISOR_OPTICS_ENABLED and r.RAIN_VISOR_OPTICS_NATIVE_SOURCE
-                        and r.RAIN_VISOR_OPTICS_TIER>=1)
+                    or kind=='opticsProbe' and r.RAIN_VISOR_OPTICS_ENABLED)
             st.root:setVisible(enabled or false,false)
             if kind~='occluder' then (st.all or st.root:findMeshes('*')):setVisible(false,false) end
             if enabled then
@@ -14994,21 +14976,6 @@ rainDynamicSceneCopyState.cachedOptics = dofile(appFolder..'/visor_optics.lua')(
     modelHash=function() return rainDynamicSceneCopyState.e1Geometry.expectedHash end,
     recheck=function() rainDynamicSceneCopyState.e1Geometry.dataModel=nil end,
     probeEnsure=function() return rainDynamicSceneCopyState.opticsProbeEnsure() end,
-    sourceEnsure=function()
-        local refs=rainDynamicSceneCopyState.nativeCaptureRefs(true,'opticsSource')
-        local source=rainDynamicSceneCopyState.nativeCaptureModel.opticsSource
-        return refs,source and source.root,source and source.prepared,source and source.captureKey
-    end,
-    sourceDepthDraw=function(st)
-        local metric=st.sourceMetricState
-        if not metric then
-            metric={items=rainDynamicSceneCopyState.visorLayerDefs().housing}
-            for _,actor in ipairs(rainDynamicSceneCopyState.e1ReflectionActors()) do metric.items[#metric.items+1]=actor end
-            st.sourceMetricState=metric
-        end
-        metric.view=st.sourceView
-        return rainDynamicSceneCopyState.e1SourceDepthDraw(metric)
-    end,
     probeUpdate=function(shot,refs,origin,look,up,fov)
         return rainDynamicSceneCopyState.nativeCaptureUpdate(shot,refs,origin,look,up,fov)
     end,
@@ -15042,14 +15009,11 @@ render.onSceneReady(function()
     local optics=rainDynamicSceneCopyState.cachedOptics
     if not cfg.RUNTIME.RAIN_VISOR_OPTICS_ENABLED then
         if optics.mask or optics.hit then optics:dispose() end
-        if optics.dofCam then pcall(function() optics.dofCam:dispose() end);optics.dofCam=nil end   -- section 137
         return
     end
     optics.pending=false
     -- E-1 (TRAIL_REVIEW3 section 131): CSP cloth shader on the fabric / balaclava -- material only, so it runs before the
     -- idle return below (the A/B toggle must also restore while the INT glass is hidden)
-    local okD,errD=pcall(optics.updateDofTest,optics)   -- D-N0 (section 137)
-    if not okD then optics.dofStatus='D-N0 error: '..tostring(errD) end
     local okC,errC=pcall(optics.updateCspCloth,optics)
     if not okC then optics.cspError=tostring(errC) end
     -- PERF-8: bake / probe / native source feed only optics:draw, which returns before drawing for exactly this
@@ -15058,7 +15022,7 @@ render.onSceneReady(function()
     if not ed or not ed.targetMesh or #ed.targetMesh~=1 or ed.visible==false then optics.idle=true;return end
     optics.idle=false
     local m=rainDynamicSceneCopyState.measure   -- PERF-6 probe (same helper as 'Native glass mask')
-    local ok,err=pcall(function() m('E7/bake',optics.updateBake,optics);m('E7/probe',optics.updateExternalProbe,optics);m('E7/native source',optics.updateNativeSource,optics) end)   -- PERF-13: measure adds CPU to the profile table
+    local ok,err=pcall(function() m('E7/bake',optics.updateBake,optics);m('E7/probe',optics.updateExternalProbe,optics) end)   -- PERF-13: measure adds CPU to the profile table
     -- H2a (TRAIL_REVIEW3 section 122): housing sun visibility; its own pcall so a failure leaves the engine sun restored
     local okS,errS=pcall(m,'E7/H2 sun visibility',optics.updateSunVis,optics)
     if not okS then pcall(optics.restoreNativeSun,optics);optics.sunVisStatus='H2 sun error: '..tostring(errS) end

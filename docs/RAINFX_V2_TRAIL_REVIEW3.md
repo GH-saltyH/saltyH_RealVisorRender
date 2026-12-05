@@ -6281,3 +6281,40 @@ R-0(미적중 분류 진단) → R-1(V-D 뒤 가산 층 + 먼 초점 렌즈) + R
   - 정면뷰: 외부 반사 영역이 없다. 레퍼런스(정면에서 외부 반사가 보이지 않음)와 괴리가 없다.
   - EXTERIOR_MIP은 0으로 정했고 기본값으로 반영했다.
   - 화면 장면 샘플로 선명하게 하는 R-3b는 진행하지 않기로 했다(사용자 결정).
+
+## 229. E7 UI 정리: 레거시 토글 제거, 스택으로 통합, 이름 바로잡기
+
+- **점검:** E7 UI 컨트롤 약 60개를 Lua 사용처와 셰이더 사용처까지 추적했다.
+  - 연결이 끊긴 컨트롤은 없었다.
+  - 이름이 틀린 것, 레거시 비교용, 무관한 실험, 스택과 겹치는 것을 정리했다(사용자 결정: 1–3 전부).
+- **1. 이름 / 설명:**
+  - `EFFECT_GAIN` → "Ghost effect multiplier (x ghost gain; tier 2)". 실제로 고스트에만 곱해진다.
+  - `DEBUG_GAIN` / `DEBUG_OVERLAY` → 고스트 debug(17) 전용으로 표기.
+  - `SUN_BOUNCE` / `BOUNCE_BASE`: "Fallback" → 항상 쓰이는 간접광 항으로 표기.
+  - debug 목록을 실제 구현과 맞췄다: 11·14를 빼고 26·29·30을 넣었고, 나머지 번호는 미사용이라고 적었다.
+  - Lua가 넘기지만 셰이더가 쓰지 않던 값 `gOptNormalStrength`, 합성의 `gOptGhostThreshold`를 제거했다.
+- **2. 레거시 / 무관:**
+  - **`REFL_SUN` 토글 제거:** BVH 반사 해가 항상 켜진다.
+    - 옛 SH × 개구부 원뿔 게이트는 첫 추적 전 몇 프레임의 대체로만 남는다.
+    - debug 26: 흰색 = 추적, 빨강 = 대체 사용 중.
+  - **D-N0 YEBIS DOF 실험(§137) 제거:** 카메라 잡기 코드, UI, 기본값 3개.
+  - **debug 11 제거:** debug 27과 중복이었다.
+- **3. 판단 항목:**
+  - **Native HDR source 제거:** 실내를 별도 카메라로 찍어 지역 조명을 더하던 경로다.
+    - 제거 범위: `updateNativeSource`, `opticsSource` 캡처 모델 준비, `sourceEnsure` / `sourceDepthDraw`, 조명 셰이더의 4탭 보정 블록, UI 7개, debug 14, 진단의 coverage 줄.
+    - 야간 / 지역 조명은 다음 단계에서 새로 설계한다.
+    - 합성의 native **차폐 마스크**(`gOptNativeOn`, `d.nativeOcclusion`)는 다른 기능이라 그대로다.
+  - **`TINT_R/G/B` → 스택:** 실내 조명의 gOptTint = 스택의 T(현재) / T(투명), 정상 입사 RGB(`visor_stack.lua` `tintRatio`). 투명이면 1이다.
+  - **`GLASS_TRANSMISSION` → 스택:** 추적 패스(굽기, SH, 해 가시도, L1 산란)의 유리 교차 T = 투명 스택의 정상 입사 T 평균(`clearT`, 기본 PC 0.884).
+    - 프리셋을 바꿔도 다시 굽지 않는다. PC 굴절률 / 투과를 바꾸면 다시 굽는다(캐시 키).
+    - 사용자 값 0.82 → 0.884: 유리를 지나는 실내광이 조금 밝아진다.
+  - 인쇄 밴드 투과(`BAND_TRANSMISSION`)는 스택 밖의 인쇄층이라 유지한다.
+- **기본값 제거:** NATIVE_SOURCE, SOURCE_* 6개, GLASS_TRANSMISSION, TINT_R/G/B, REFL_SUN, 쓰이지 않던 `RAIN_VISOR_OPTICS_NORMAL`, DN0_* 3개.
+  - ini에 남은 옛 키는 읽히지 않으므로 무해하다.
+- **남긴 것(유효):**
+  - 기본: Enable, Tier, Debug, Bake width, Trace range, Material normal, Band transmission.
+  - 반사 합성: Ambient(AO), 간접광 2개, Reflection / Double gain, Thickness, Shadow probe calibration, 고스트 4개.
+  - R-1′ 블록, SS / track 해, 프레임 안쪽면, R-3 외부, R-2′ 스택.
+- 검증: Lua(lupa) / HLSL(CSP 레지스터 배치 하네스: 합성 / 투과 / 조명) 통과. 게임 확인 전.
+  - 캐시 키가 바뀌어 한 번 다시 굽는다.
+- **게임 확인(사용자):** 정리 후에도 반사가 이전처럼 나온다. UI 목록을 항목별로 대조하지는 않았다.

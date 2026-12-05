@@ -36,7 +36,10 @@ float4 main(PS_IN pin) {
     // section 220: the reflected interior is lit like the interior seen directly (H2a): one BVH shadow ray per texel of a
     // reduced copy of the reflection bake (visorOpticsSunVis.hlsl, glass / band transmission included), x the same external
     // (car / track) scalar. The old gate -- L1 SH aperture x a smoothstep cone around the fixed helmet forward axis -- cut
-    // the reflected sun at head angles where the BVH still lets it in. It stays only as the fallback before the first trace.
+    // the reflected sun at head angles where the BVH still lets it in. Section 229: no toggle any more; the old gate is
+    // only the fallback for the frames before the first trace is ready.
+    // gOptTint (section 229) = the visor stack's T(active) / T(clear) at normal incidence (RGB): light that reaches the
+    // interior through a tinted / coated visor; 1 for the clear visor (replaces the old TINT_R/G/B sliders).
     float oldGate=aperture*openingSun;
     float traced=0,entry=openingSun;
     if(gOptReflSunOn>.5) {
@@ -88,51 +91,15 @@ float4 main(PS_IN pin) {
     float3 bounce=gOptSun*gOptBounce*(gOptReflSunOn>.5?externalTrack:external)*entry
         *lerp(saturate(gOptBounceBase)*openFraction,1,aperture)*gOptTint;
     float3 radiance=material.rgb*(ambient+direct+bounce)+highlight;
-    float coverage=0;
-    if(gOptNativeReady>.5 && !shellInside) {
-        // Subtract in helmet space before rotating. Subtraction of large
-        // track-space positions loses millimetres and breaks the depth test.
-        float3 relative=mul(float4(hit.xyz-gOptSourceOriginLocal,0),gOptPose).xyz;
-        float3 sourcePoint=mul(float4(relative,0),gOptSourceView).xyz;
-        float4 clipPosition=mul(float4(sourcePoint,1),gOptSourceProjection);
-        if(clipPosition.w>0) {
-            float2 uv=clipPosition.xy/clipPosition.w*float2(.5,-.5)+.5;
-            if(all(uv>=0) && all(uv<=1)) {
-                // Validate each colour tap against its own ID and depth.
-                // Linear colour sampling with only a nearest depth test leaks
-                // foreground colours along silhouettes and produces cracks.
-                uint width,height;txOptNativeDepth.GetDimensions(width,height);
-                float2 size=float2(width,height),grid=uv*size-.5,base=floor(grid),blend=frac(grid);
-                float tolerance=clamp(2*fwidth(abs(sourcePoint.z)),.001,.005);
-                float3 measured=0;
-                [unroll]for(int y=0;y<2;y++)[unroll]for(int x=0;x<2;x++) {
-                    int2 pixel=clamp((int2)base+int2(x,y),int2(0,0),(int2)size-1);
-                    float4 metric=txOptNativeDepth.Load(int3(pixel,0));
-                    float4 native=txOptNative.Load(int3(pixel,0));
-                    float weight=(x==0?1-blend.x:blend.x)*(y==0?1-blend.y:blend.y);
-                    float confidence=1-smoothstep(tolerance*.5,tolerance,abs(metric.r-abs(sourcePoint.z)));
-                    if(metric.a<=.5 || abs(metric.g-hit.a)>=.25 || native.a<=.5)confidence=0;
-                    coverage+=weight*confidence;
-                    measured+=max(native.rgb,0)*weight*confidence;
-                }
-                float edge=min(min(uv.x,uv.y),min(1-uv.x,1-uv.y));
-                float edgeFade=smoothstep(0,.015,edge);
-                measured*=edgeFade;coverage*=edgeFade;
-                // A finite capture supplements lighting, never replaces the
-                // complete BVH image. Rejected/black taps cannot erase it.
-                // Remove the overlapping analytic direct estimate so accepted
-                // native lighting is not counted twice. Keep ambient fill.
-                float3 analyticDirect=material.rgb*(direct+bounce)+highlight;
-                radiance+=max(measured*gOptTint-analyticDirect*coverage,0);
-            }
-        }
-    }
+    // section 229: the native HDR source (a second camera capture of the interior added as local light) is removed;
+    // night / local lighting is a later stage. Radiance alpha stays 0.
     if((int)gOptDebug==15)radiance=material.rgb*ambient;
-    // section 220 debug 26: sun gate, red = old (SH x opening cone), green+blue = BVH traced; white = both, cyan = traced only
-    if((int)gOptDebug==26)return float4(oldGate*external,traced*externalTrack,traced*externalTrack,coverage);
+    // section 220 debug 26: the reflected interior's sun gate (BVH traced x track raycast when on); section 229: the old
+    // SH x opening cone gate is only the fallback before the first trace (red = fallback active)
+    if((int)gOptDebug==26)return float4(gOptReflSunOn>.5?sunVis.xxx:float3(sunVis,0,0),0);
     // section 217: seen through the visor (Hit.a = id + .2 (1 - T)): attenuated by the glass / printed band crossing
     radiance*=saturate(1-5*frac(hit.a));
-    return float4(radiance,coverage);
+    return float4(radiance,0);
 }
 #else
 float3 optHDR(float2 uv,float mip) {
@@ -257,10 +224,8 @@ float4 main(PS_IN pin) {
         // Radiance is already HDR. Compressing it here causes a second
         // tonemap in the game and hides even bright reflected surfaces.
         if(mode==10 || mode==26)return float4(max(txOptRadiance.SampleLevel(samLinearClamp,bakeUV,0).rgb,0),1);
-        if(mode==11)debug=sunVis.xxx;
         if(mode==12)return float4(max(interior,0),1);
         if(mode==13)return float4(max(result-interior,0),1);
-        if(mode==14)debug=txOptRadiance.SampleLevel(samPointClamp,bakeUV,0).aaa;
         if(mode==15)return float4(max(txOptRadiance.SampleLevel(samLinearClamp,bakeUV,0).rgb,0),1);
         if(mode==17)return float4(max(ghostResult,0)*gOptDebugGain,gOptDebugOverlay>.5?0:1);
         if(mode==19)return float4(optBright(screenUV,0),1);

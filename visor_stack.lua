@@ -64,6 +64,15 @@ return function(d)
         end
         return out
     end
+    -- section 229: replaces GLASS_TRANSMISSION (trace passes: one crossing of the CLEAR visor, scalar, so a preset change
+    -- never rebakes) and TINT_R/G/B (interior lighting: T(active) / T(clear) at normal incidence, RGB)
+    function M.clearT()
+        local t=M.normal(false).t;return (t[1]+t[2]+t[3])/3
+    end
+    function M.tintRatio()
+        local a,c=M.normal(M.coated()).t,M.normal(false).t
+        return rgb(a[1]/math.max(c[1],1e-3),a[2]/math.max(c[2],1e-3),a[3]/math.max(c[3],1e-3))
+    end
     local function key()
         local p=preset();local parts={M.presetIndex(),r[K..'PC_N'] or 1.586,r[K..'PC_T'] or .98}
         for _,v in ipairs({p.tint,p.mirrorOut,p.mirrorIn}) do

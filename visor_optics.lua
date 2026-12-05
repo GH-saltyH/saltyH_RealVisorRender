@@ -50,16 +50,14 @@ return function(d)
         self.reflSunReady=false;self.reflSunLight=nil   -- section 220
     end
     function st:dispose()
-        -- section 137: a grabbed camera that is no longer updated would freeze the view -> always release it here
-        if self.dofCam then pcall(function() self.dofCam:dispose() end);self.dofCam=nil end
         self:restoreAllCsp()   -- section 131
         self:restoreNativeSun()
         self:disposeBake()
         self.statsGeneration=(self.statsGeneration or 0)+1;self.statsPending=false;self.statsRequested=false
-        for _,name in ipairs({'bright','sunA','sunB','probeShot','probeExpected','statsCanvas','sourceShot','sourceDepth','pupilA','pupilB','pupilRead'}) do
+        for _,name in ipairs({'bright','sunA','sunB','probeShot','probeExpected','statsCanvas','pupilA','pupilB','pupilRead'}) do
             if self[name] then self[name]:dispose();self[name]=nil end
         end
-        self.sunReady=false;self.probeReady=false;self.probeOwner=nil;self.sourceReady=false
+        self.sunReady=false;self.probeReady=false;self.probeOwner=nil
     end
     -- H2a (TRAIL_REVIEW3 section 122): the native sun terms of the fill meshes are zeroed at runtime while our pass draws the
     -- sun with BVH visibility. Every property READ of this module returns the authored value, so the cache key, the bake
@@ -93,10 +91,9 @@ return function(d)
         p.values.gOptBandVisible=band.visible~=false and 1 or 0
         local records=assert(materials.band.records,'Rebuild optics assets: missing band offsets')
         p.values.gOptBandRecords=vec3(records[1],records[2],records[3])
-        p.values.gOptNormalStrength=0 -- cached reflection uses the geometric INT normal
         p.values.gOptMaterialNormal=r.RAIN_VISOR_OPTICS_MATERIAL_NORMAL
         p.values.gOptBandTransmission=r.RAIN_VISOR_OPTICS_BAND_TRANSMISSION
-        p.values.gOptGlassTransmission=r.RAIN_VISOR_OPTICS_GLASS_TRANSMISSION
+        p.values.gOptGlassTransmission=stack.clearT()   -- section 229: the clear visor stack (was GLASS_TRANSMISSION)
     end
     local function bindBake(p,pose,pass,id)
         bindScene(p,pose)
@@ -142,7 +139,7 @@ return function(d)
             vectorKey(up),q(sim.cameraFOV),tostring(d.width()),tostring(d.height()),
             q(sim.cameraClipNear or .0035),
             tostring(r.RAIN_VISOR_OPTICS_WIDTH),'triangle-tangent-v8-exit-t',q(r.RAIN_VISOR_OPTICS_MATERIAL_NORMAL),
-            q(r.RAIN_VISOR_OPTICS_BAND_TRANSMISSION),q(r.RAIN_VISOR_OPTICS_GLASS_TRANSMISSION),q(r.RAIN_VISOR_OPTICS_TRACE_RANGE),
+            q(r.RAIN_VISOR_OPTICS_BAND_TRANSMISSION),q(stack.clearT()),q(r.RAIN_VISOR_OPTICS_TRACE_RANGE),
             q(r.RAIN_VISOR_OPTICS_CLASS_RANGE or .4)}
         local labels=wantLabels and {'Profile','Model path','Model hash','Local eye','Local look','Local up','Camera FOV','Target width','Target height',
             'Near clip','Bake width','Visor normal','Material normal','Band transmission','Glass transmission','Trace range','Miss classify range'} or nil
@@ -419,7 +416,7 @@ return function(d)
     -- section 220: H2a sun visibility of the REFLECTION bake (same shader as the direct fill, no frustum cull). Reduced
     -- buffer (H2_SUN_SCALE of the bake) with MIPs (the top MIP = mean visibility for the indirect entry term).
     function st:updateReflSun(pose)
-        if r.RAIN_VISOR_OPTICS_REFL_SUN==false or not self.ready then self.reflSunReady=false;return end
+        if not self.ready then self.reflSunReady=false;return end   -- section 229: always on (no legacy toggle)
         local sim=ac.getSim()
         local light=(-sim.lightDirection):normalize()
         local localLight=pose:inverse():transformVector(light):normalize()
@@ -651,33 +648,6 @@ return function(d)
         return table.concat(lines,'\n'),detail,inputSet
     end
     -- D-N0 (TRAIL_REVIEW3 section 137): engine (YEBIS) depth of field on the cockpit view, as a no-shader test of the
-    -- near-field defocus (section 136). The cockpit camera API of this build has no DOF control; ac.grabCamera() does
-    -- (dofFactor / dofDistance, "requires YEBIS"). The grabbed camera copies the original transform / FOV / exposure every
-    -- frame, and cameraRestoreThreshold above ownShare keeps the original camera mode for the rendering logic.
-    function st:updateDofTest()
-        local want=r.RAIN_VISOR_DN0_DOF==true
-        local c=self.dofCam
-        if not want then
-            if c then pcall(function() c:dispose() end);self.dofCam=nil end
-            self.dofStatus='D-N0 engine DOF: off'
-            return
-        end
-        if not c or not c:active() then
-            local cam,err=ac.grabCamera('RealVisor D-N0 near-field DOF test (TRAIL_REVIEW3 section 137)')
-            self.dofCam=cam;c=cam
-            if not cam then self.dofStatus='D-N0: camera not available: '..tostring(err);return end
-        end
-        c.ownShare=1
-        c.cameraRestoreThreshold=1.5
-        c.transform:set(c.transformOriginal)
-        c.fov=c.fovOriginal
-        c.exposure=c.exposureOriginal
-        c.dofFactor=r.RAIN_VISOR_DN0_FACTOR or 1
-        c.dofDistance=r.RAIN_VISOR_DN0_DISTANCE or 30
-        local sim=ac.getSim()
-        self.dofStatus=string.format('D-N0 engine DOF: grabbed | applied factor %.2f, focus %.1f m (sim reports factor %.2f, focus %.1f)',
-            c.dofFactor,c.dofDistance,sim.cameraDOFFactor or -1,sim.cameraDOFFocus or -1)
-    end
     function st:restoreAllCsp()
         for _,id in ipairs(CSP_IDS) do self:restoreCspCloth(names[id]) end
     end
@@ -1283,59 +1253,6 @@ return function(d)
         if self.probeReady then self.shadowStatus='Native engine-shadow scalar probe (32x32, 10 Hz)' end
         return light,side
     end
-    function st:updateNativeSource()
-        self.sourceReady=false
-        self.sourceStatus='Native HDR source disabled (no capture cost)'
-        if not (r.RAIN_VISOR_OPTICS_ENABLED and r.RAIN_VISOR_OPTICS_TIER>=1
-            and r.RAIN_VISOR_OPTICS_NATIVE_SOURCE and d.sourceEnsure) then return end
-        local refs,owner,prepared,members=d.sourceEnsure()
-        if not refs or not prepared then self.sourceStatus='Native source waiting for engine preparation';return end
-        local width=math.max(256,math.min(4096,math.floor(r.RAIN_VISOR_OPTICS_SOURCE_WIDTH+.5)))
-        local height=math.floor(width*2/3+.5)
-        if self.sourceShot and (self.sourceOwner~=owner or self.sourceWidth~=width or self.sourceMembers~=members) then
-            self.sourceShot:dispose();self.sourceDepth:dispose();self.sourceShot=nil;self.sourceDepth=nil
-        end
-        if not self.sourceShot then
-            self.sourceShot=ac.GeometryShot(refs,vec2(width,height),1,true,render.AntialiasingMode.None,
-                render.TextureFormat.R16G16B16A16.Float)
-            self.sourceShot:setOriginalLighting(true);self.sourceShot:setShadersType(render.ShadersType.Main)
-            self.sourceShot:setOpaqueAlphaFix(true);self.sourceShot:setTransparentPass(true)
-            self.sourceDepth=ac.GeometryShot({opaque=function() self.sourceDepthPending=d.sourceDepthDraw(self)==false end},vec2(width,height),1,true,
-                render.AntialiasingMode.None,render.TextureFormat.R32G32B32A32.Float)
-            for _,shot in ipairs({self.sourceShot,self.sourceDepth}) do
-                shot:setSky(false);shot:setParticles(false);shot:setClearColor(rgbm(0,0,0,0));shot:setClippingPlanes(.001,2)
-            end
-            self.sourceWidth=width;self.sourceOwner=owner;self.sourceMembers=members
-        end
-        local pose=d.pose();if not pose then return end
-        local sim=ac.getSim();local eye=d.localFrame and d.localFrame() or pose:inverse():transformPoint(sim.cameraPosition)
-        local pitch=math.rad(r.RAIN_VISOR_OPTICS_SOURCE_PITCH)
-        local anchor=eye
-        if r.RAIN_VISOR_OPTICS_SOURCE_AUTO_FIT and materials.face.bounds then
-            local bounds=materials.face.bounds
-            local center=vec3((bounds[1]+bounds[4])*.5,(bounds[2]+bounds[5])*.5,(bounds[3]+bounds[6])*.5)
-            local face=d.editor('DRIVER_FACE')
-            if face and face.targetMesh and #face.targetMesh==1 then
-                -- Use the actual face transform; model vertex Y is not the
-                -- canonical player's eye height. Put the source in front of
-                -- the face and look backwards through the visor opening.
-                anchor=pose:inverse():transformPoint(face.targetMesh:getWorldTransformationRaw():transformPoint(center))
-                anchor=anchor+vec3(0,0,.18)
-            end
-        end
-        local originLocal=anchor+vec3(0,r.RAIN_VISOR_OPTICS_SOURCE_HEIGHT,r.RAIN_VISOR_OPTICS_SOURCE_OFFSET)
-        local origin=pose:transformPoint(originLocal)
-        local look=pose:transformVector(vec3(0,-math.sin(pitch),-math.cos(pitch))):normalize()
-        local up=pose:transformVector(vec3(0,math.cos(pitch),-math.sin(pitch))):normalize()
-        if not ready(d.probeUpdate(self.sourceShot,refs,origin,look,up,r.RAIN_VISOR_OPTICS_SOURCE_FOV)) then return false end
-        self.sourceView=self.sourceShot:viewMatrix():clone();self.sourceProjection=self.sourceShot:projectionMatrix():clone()
-        self.sourceOrigin=origin:clone();self.sourceOriginLocal=originLocal:clone()
-        self.sourceDepthPending=false
-        if not ready((d.captureUpdate or function(shot,...) return shot:update(...) end)(self.sourceDepth,origin,look,up,r.RAIN_VISOR_OPTICS_SOURCE_FOV))
-            or not ready(not self.sourceDepthPending) then return false end
-        self.sourceReady=true
-        self.sourceStatus=string.format('Native HDR source %dx%d: supplemental light, four-tap depth/ID confidence; BVH image retained',width,height)
-    end
     function st:updateBright(scene,maxMip)
         local w,h=math.max(1,math.floor(d.width()/2)),math.max(1,math.floor(d.height()/2))
         local mips=math.floor(math.log(math.max(w,h))/math.log(2))+1
@@ -1371,14 +1288,13 @@ return function(d)
             or inverse:transformVector(sim.cameraLook):normalize()
         local worldUp=inverse:transformVector(vec3(0,1,0)):normalize()
         local sun=rgb(sim.lightColor.r,sim.lightColor.g,sim.lightColor.b)
-        local tint=rgb(r.RAIN_VISOR_OPTICS_TINT_R,r.RAIN_VISOR_OPTICS_TINT_G,r.RAIN_VISOR_OPTICS_TINT_B)
+        local tint=stack.tintRatio()   -- section 229: visor stack T(active) / T(clear) (was TINT_R/G/B)
         if self.ready and r.RAIN_VISOR_OPTICS_TIER>=1 then
             if M('Glass/E7/reflection sun (BVH)',self.updateReflSun,self,pose)==false then self.reflSunReady=false end   -- section 220
             self.lighting=self.lighting or {async=true,blendMode=render.BlendMode.Opaque,shader='#define OPT_LIGHTING 1\n'..shader('rainVisorOptics'),textures={},values={}}
             local p=self.lighting;p.textures={txOptHit=self.hit,txOptSurface=self.surface,txOptMaterial=self.material,
                 txOptSH=self.shA,txOptAO=self.aoA,txOptSunVisibility=self.sunA,txOptScene=scene,txOptGlass=self.glass,
-                txOptReflSun=self.reflSunReady and self.reflSunA or false,   -- section 220
-                txOptNative=self.sourceReady and self.sourceShot or false,txOptNativeDepth=self.sourceReady and self.sourceDepth or false}
+                txOptReflSun=self.reflSunReady and self.reflSunA or false,}   -- section 220
             p.values={gOptLocalLight=localLight,gOptSun=sun,gOptTint=tint,gOptPose=pose,
                 gOptOpeningLocal=opening,gOptWorldUpLocal=worldUp,
                 gOptOpeningCosLo=r.RAIN_VISOR_LAYER_SHADOW_COS_LO or -.05,
@@ -1394,8 +1310,6 @@ return function(d)
                 gOptReflTrackShadow=r.RAIN_VISOR_OPTICS_REFL_TRACK_SHADOW==true and 1 or 0,   -- section 223
                 gOptFrameBackOn=r.RAIN_VISOR_OPTICS_FRAME_BACK_DARK~=false and 1 or 0,   -- section 218
                 gOptFrameBackAlbedo=r.RAIN_VISOR_OPTICS_FRAME_BACK_ALBEDO or .03,
-                gOptNativeReady=self.sourceReady and 1 or 0,gOptSourceView=self.sourceView or pose,
-                gOptSourceProjection=self.sourceProjection or pose,gOptSourceOriginLocal=self.sourceOriginLocal or vec3(),
                 gOptDebug=r.RAIN_VISOR_OPTICS_DEBUG}
             if M('Glass/E7/radiance',function()
                 if not ready(self.radiance:updateSceneWithShader(p)) then return false end;if not ready(self.radiance:mipsUpdate()) then return false end
@@ -1434,11 +1348,11 @@ return function(d)
             gOptInvTarget=vec2(1/target.x,1/target.y),gOptProjectionScale=vec2(.5/tan/(d.width()/h),.5/tan),
             gOptCameraSide=side,gOptCameraUp=sim.cameraUp,gOptLightWorld=light,gOptLocalLight=localLight,
             gOptSun=sun,gOptTier=r.RAIN_VISOR_OPTICS_TIER,gOptInteriorReady=self.ready and 1 or 0,
-            gOptNormalStrength=0,gOptSceneMaxMip=maxMip,gOptRadianceMaxMip=(self.mips or 1)-1,
+            gOptSceneMaxMip=maxMip,gOptRadianceMaxMip=(self.mips or 1)-1,
             gOptBakeScale=target.x/(self.w or 512),
             gOptThickness=r.RAIN_VISOR_OPTICS_THICKNESS,gOptReflectionGain=r.RAIN_VISOR_OPTICS_REFLECTION_GAIN,
             gOptDoubleGain=r.RAIN_VISOR_OPTICS_DOUBLE_GAIN,gOptGhostShift=r.RAIN_VISOR_OPTICS_GHOST_SHIFT,
-            gOptGhostMip=r.RAIN_VISOR_OPTICS_GHOST_MIP,gOptGhostThreshold=r.RAIN_VISOR_OPTICS_GHOST_THRESHOLD,
+            gOptGhostMip=r.RAIN_VISOR_OPTICS_GHOST_MIP,
             gOptGhostGain=r.RAIN_VISOR_OPTICS_GHOST_GAIN,gOptDebug=r.RAIN_VISOR_OPTICS_DEBUG,
             gOptEffectGain=r.RAIN_VISOR_OPTICS_EFFECT_GAIN,gOptDebugGain=r.RAIN_VISOR_OPTICS_DEBUG_GAIN,
             gOptBrightMaxMip=self.brightMaxMip,
@@ -1491,33 +1405,23 @@ return function(d)
             if not r.RAIN_VISOR_OPTICS_ENABLED then self:dispose() end
         end
         if not r.RAIN_VISOR_OPTICS_ENABLED then if changed then d.dirty() end;return end
-        if ui.checkbox('Native HDR interior source (local lights)',r.RAIN_VISOR_OPTICS_NATIVE_SOURCE) then
-            r.RAIN_VISOR_OPTICS_NATIVE_SOURCE=not r.RAIN_VISOR_OPTICS_NATIVE_SOURCE;changed=true
-        end
-        for _,item in ipairs({{'Fit native source to face','SOURCE_AUTO_FIT'},
-            {'Effect debug over scene (17)','DEBUG_OVERLAY'}}) do
+        for _,item in ipairs({{'Ghost debug over scene (17)','DEBUG_OVERLAY'}}) do
             local key='RAIN_VISOR_OPTICS_'..item[2]
             if ui.checkbox(item[1],r[key]) then r[key]=not r[key];changed=true end
         end
         for _,s in ipairs({
             {'Tier: 0 off / 1 interior / 2 + ghosts','TIER',0,2,'%.0f'},
             {'Debug mode','DEBUG',0,30,'%.0f'},
-            {'Effect debug display gain (17)','DEBUG_GAIN',1,20,'%.1f'},
-            {'Final + debug effect gain','EFFECT_GAIN',0,20,'%.2f'},
+            {'Ghost debug display gain (17)','DEBUG_GAIN',1,20,'%.1f'},
+            {'Ghost effect multiplier (x ghost gain; tier 2)','EFFECT_GAIN',0,20,'%.2f'},
             {'Bright source / scene mean threshold','BRIGHT_RELATIVE',1,10,'%.2f'},
             {'Bake width','WIDTH',128,4096,'%.0f px'}, {'Trace range','TRACE_RANGE',.1,3,'%.2f m'},
             {'Material normal influence (estimated lighting)','MATERIAL_NORMAL',0,2,'%.2f'},
-            {'Native source width','SOURCE_WIDTH',256,4096,'%.0f px'},
-            {'Native source offset','SOURCE_OFFSET',0,.15,'%.3f m'},
-            {'Native source height','SOURCE_HEIGHT',-.1,.1,'%.3f m'},
-            {'Native source pitch','SOURCE_PITCH',-45,45,'%.1f deg'},
-            {'Native source FOV','SOURCE_FOV',60,150,'%.1f deg'},
-            {'Band transmission','BAND_TRANSMISSION',0,1,'%.2f'}, {'Glass transmission','GLASS_TRANSMISSION',0,1,'%.2f'},
-            {'Tint red','TINT_R',0,1,'%.2f'},{'Tint green','TINT_G',0,1,'%.2f'},{'Tint blue','TINT_B',0,1,'%.2f'},
+            {'Printed band transmission (glass: visor stack)','BAND_TRANSMISSION',0,1,'%.2f'},
             {'Interior ambient fill (AO weighted)','AMBIENT',0,2,'%.2f'}, {'Reflection gain','REFLECTION_GAIN',0,10,'%.2f'},
             {'Ambient AO weighting','AMBIENT_AO',0,1,'%.2f'},
-            {'Fallback interior sun bounce','RAIN_VISOR_LAYER_SUN_BOUNCE',0,1,'%.2f'},
-            {'Fallback indirect sun base','RAIN_VISOR_LAYER_BOUNCE_BASE',0,1,'%.2f'},
+            {'Interior sun bounce (indirect)','RAIN_VISOR_LAYER_SUN_BOUNCE',0,1,'%.2f'},
+            {'Indirect sun base (shaded, open hemisphere)','RAIN_VISOR_LAYER_BOUNCE_BASE',0,1,'%.2f'},
             {'Internal double-image gain','DOUBLE_GAIN',0,5,'%.2f'},
             {'Visor thickness','THICKNESS',0,.010,'%.4f m'},
             {'External ghost gain','GHOST_GAIN',0,5,'%.2f'},
@@ -1531,8 +1435,7 @@ return function(d)
         end
         -- R-1' (section 215): eye lens (pupil bundle) for the reflection, auto pupil, composite after V-D
         ui.separator();ui.text("R-1' eye lens (reflection only; TRAIL_REVIEW3 section 215)")
-        for _,item in ipairs({{'Reflection sun: BVH shadow ray per texel (off = old SH x opening cone; section 220)','REFL_SUN'},
-            {'  + screen-space shadow ray (halo / chassis; section 222)','SS_SHADOW'},
+        for _,item in ipairs({{'Reflection sun (BVH per texel) + screen-space shadow ray (halo / chassis; section 222)','SS_SHADOW'},
             {'  + track raycast shadow (camera point; section 223)','REFL_TRACK_SHADOW'},{'Auto pupil (Moon-Spencer)','PUPIL_AUTO'},{'Frame back face = dark shell inside (section 218)','FRAME_BACK_DARK'},
             {'R-3 exterior through the escaping reflected rays (cubemap; section 227)','EXTERIOR'}}) do
             local key='RAIN_VISOR_OPTICS_'..item[2];local on=r[key]~=false
@@ -1557,7 +1460,7 @@ return function(d)
         ui.text('  lens: '..(self:lensActive() and 'active' or ('waiting: '..(self.lensWait or (self.ready and 'lens bake' or 'reflection bake')))))
         ui.sameLine()
         if ui.button('Rebuild lens') then self.lensReady=false;self.lensCov=nil;self.lensBlurDone=false end
-        ui.textWrapped('Debug: 0 final / 1 IDs / 2 AO / 3 SH / 10 HDR radiance / 11 sun visibility / 12 HDR reflection / 13 HDR ghosts / 14 native source coverage / 15 ambient fill / 17 ghosts / 19 extracted bright sources / 20 misses: glass orange, opening cyan, range red, incomplete magenta, hits grey, hits seen through the visor blue (darker = lower transmission) / 21 lens blur size (major px / 64) / 22 lens direction (hue) + anisotropy / 23 pupil (mm / 8) / 24 composite rejection: red housing depth, yellow outside bake, magenta glass distance mismatch, green valid / 25 hit face: yellow frame front, red frame back, purple other back / 28 stack LUT (x4) / 26 reflection sun gate: red old, cyan traced, white both / 27 global external sun: R full, G track raycast (scratch / dust: COAT layer S1)')
+        ui.textWrapped('Debug: 0 final / 1 IDs / 2 AO / 3 SH / 10 HDR radiance / 12 HDR reflection / 13 HDR ghosts / 15 ambient fill / 17 ghosts / 19 extracted bright sources / 20 misses: glass orange, opening cyan, range red, incomplete magenta, hits grey, hits seen through the visor blue (darker = lower transmission) / 21 lens blur size (major px / 64) / 22 lens direction (hue) + anisotropy / 23 pupil (mm / 8) / 24 composite rejection: red housing depth, yellow outside bake, magenta glass distance mismatch, green valid / 25 hit face: yellow frame front, red frame back, purple other back / 26 reflected sun gate (white traced, red = fallback before the first trace) / 27 global external sun: R full, G track raycast / 28 stack LUT (x4) / 29 exterior radiance / 30 exterior weight. Other numbers are unused.')
         ui.textWrapped('Cached E1 uses geometric INT normals. Ghosts require tier 2. Zero reflection, double-image and Final effect gains bypass the additional draw. Scratch / dust moved to the COAT layer (S1).')
         if self.w then
             ui.text(string.format('Actual bake: %dx%d | %d MIPs | buffers ~%.0f MiB',self.w,self.h,self.mips,
@@ -1568,20 +1471,6 @@ return function(d)
         -- shown in each of them, texture keys only on their own mesh
         ui.separator()
         ui.textWrapped('Housing lighting (H1 / H2a / E-A) and housing materials (E-1 fabric, balaclava, H2b): KN5 tab -> "Click to Edit" on E1BAND / E1FABRIC / KN5BALA.')
-        ui.separator();ui.text('D-N0 engine DOF test (near-field defocus without a shader; TRAIL_REVIEW3 section 137)')
-        if ui.checkbox('D-N0: YEBIS depth of field on the cockpit view (grabs the camera, copies its pose)',r.RAIN_VISOR_DN0_DOF==true) then
-            r.RAIN_VISOR_DN0_DOF=r.RAIN_VISOR_DN0_DOF~=true;changed=true
-        end
-        for _,s in ipairs({{'  DOF factor','DN0_FACTOR',0,4,'%.2f'},{'  focus distance','DN0_DISTANCE',.2,200,'%.1f m'}}) do
-            local key='RAIN_VISOR_'..s[2]
-            local value,edit=ui.slider(s[1],r[key] or 0,s[3],s[4],s[5])
-            if edit then r[key]=value;changed=true end
-        end
-        ui.textWrapped('  '..(self.dofStatus or 'D-N0 engine DOF: off'))
-        ui.textWrapped(self.sourceStatus or 'Native source pending')
-        if self.sourceReady and self.sourceShot then
-            ui.text('Native source colour (unprojected)');ui.image(self.sourceShot,vec2(256,171))
-        end
         if ui.button('Rebake cached optics') then
             self:disposeBake();self.pendingKey=nil;self.pendingParts=nil;self.completedKey=nil
             if d.recheck then d.recheck() end
@@ -1599,7 +1488,6 @@ return function(d)
             ui.text(string.format('Sampled hit %.1f%% | AO %.3f | SH %.3f | external sun %.3f',s[1]*100,s[2],s[3],s[4]))
             ui.text(string.format('HDR mean: scene %.3f | hit radiance %.3f',s[5],s[6]))
             ui.text(string.format('Hit radiance MIP 1 / 2 / 4: %.3f / %.3f / %.3f',s[7],s[8],s[9]))
-            ui.text(string.format('Native source coverage on sampled hits: %.1f%%',s[10]*100))
         end
         if changed then d.dirty() end
     end
