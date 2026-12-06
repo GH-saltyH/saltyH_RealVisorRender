@@ -8,9 +8,11 @@ float4 main(PS_IN pin) {
     float3 c=0;float wsum=0;
     [unroll]for(int y=0;y<3;y++)[unroll]for(int x=0;x<3;x++) {
         float w=(x==1?2:1)*(y==1?2:1);
-        c+=max(txOptScene.SampleLevel(samLinearClamp,float2(.25+.25*x,.25+.25*y),lod).rgb,0)*w;wsum+=w;
+        float3 t=txOptScene.SampleLevel(samLinearClamp,float2(.25+.25*x,.25+.25*y),lod).rgb;
+        // section 247: a block holding an inf / NaN texel (fp16 lamp overflow at night) is left out
+        if((asuint(dot(t,1))&0x7f800000)!=0x7f800000){c+=max(t,0)*w;wsum+=w;}
     }
-    float lumGame=dot(c/wsum,float3(.2126,.7152,.0722));
+    float lumGame=dot(c/max(wsum,1e-4),float3(.2126,.7152,.0722));
     float L=max(lumGame*gOptPupilLumScale,1e-4);
     float target=clamp(4.9-3*tanh(.4*log10(L)),gOptPupilMin,max(gOptPupilMax,gOptPupilMin));
     if(gOptPupilAuto<.5)target=gOptPupilManual;

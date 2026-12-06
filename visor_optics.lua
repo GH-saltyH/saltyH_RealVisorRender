@@ -78,7 +78,7 @@ return function(d)
         self:restoreNativeSun()
         self:disposeBake()
         self.statsGeneration=(self.statsGeneration or 0)+1;self.statsPending=false;self.statsRequested=false
-        for _,name in ipairs({'bright','sunA','sunB','probeShot','probeExpected','statsCanvas','pupilA','pupilB','pupilRead'}) do
+        for _,name in ipairs({'sunA','sunB','probeShot','probeExpected','statsCanvas','pupilA','pupilB','pupilRead'}) do
             if self[name] then self[name]:dispose();self[name]=nil end
         end
         self.sunReady=false;self.probeReady=false;self.probeOwner=nil
@@ -1393,7 +1393,9 @@ return function(d)
         local side=sim.cameraUp:clone():cross(sim.cameraLook):normalize()
         local z=light:dot(sim.cameraLook);local tan=math.tan(math.rad(sim.cameraFOV)*.5)
         local aspect=d.width()/math.max(d.height(),1)
-        local sunUV=vec2(.5+light:dot(side)/math.max(z,.0001)/tan/aspect*.5,
+        -- section 250c: side (= up x look) points to screen LEFT -> minus (was mirrored: the screen sun depth test looked at the
+        -- mirror point of the sun)
+        local sunUV=vec2(.5-light:dot(side)/math.max(z,.0001)/tan/aspect*.5,
             .5-light:dot(sim.cameraUp)/math.max(z,.0001)/tan*.5)
         local onScreen=z>0 and sunUV.x>0 and sunUV.x<1 and sunUV.y>0 and sunUV.y<1
         local now=os.clock()
@@ -1420,27 +1422,125 @@ return function(d)
         if self.probeReady then self.shadowStatus='Native engine-shadow scalar probe (32x32, 10 Hz)' end
         return light,side
     end
-    function st:updateBright(scene,maxMip)
-        local w,h=math.max(1,math.floor(d.width()/2)),math.max(1,math.floor(d.height()/2))
-        local mips=math.floor(math.log(math.max(w,h))/math.log(2))+1
-        if self.bright and (self.brightW~=w or self.brightH~=h) then self.bright:dispose();self.bright=nil end
-        self.bright=self.bright or canvas(w,h,mips)
-        self.brightW=w;self.brightH=h
-        self.brightMaxMip=mips-1
-        if not ready(self.bright:updateSceneWithShader({async=true,blendMode=render.BlendMode.Opaque,shader=shader('visorOpticsBright'),
-            textures={txOptScene=scene,txOptAverage=scene},values={gOptSceneMaxMip=maxMip,
-                gOptBrightInvSource=vec2(1/d.width(),1/d.height()),
-                gOptBrightThreshold=r.RAIN_VISOR_OPTICS_GHOST_THRESHOLD,gOptBrightRelative=r.RAIN_VISOR_OPTICS_BRIGHT_RELATIVE}})) then return false end
-        if not ready(self.bright:mipsUpdate()) then return false end
-    end
     function st:needsComposite()
         if not r.RAIN_VISOR_OPTICS_ENABLED then return false end
         if r.RAIN_VISOR_OPTICS_DEBUG>0 then return true end
         local interior=r.RAIN_VISOR_OPTICS_TIER>=1 and
             (r.RAIN_VISOR_OPTICS_REFLECTION_GAIN>0 or r.RAIN_VISOR_OPTICS_DOUBLE_GAIN>0)
         -- legacy dust / smudge / scratch glare removed (TRAIL_REVIEW3 section 107): only ghosts remain here
-        local glare=r.RAIN_VISOR_OPTICS_EFFECT_GAIN>0 and r.RAIN_VISOR_OPTICS_TIER>=2 and r.RAIN_VISOR_OPTICS_GHOST_GAIN>0
+        local glare=r.RAIN_VISOR_OPTICS_GHOST~=false and r.RAIN_VISOR_OPTICS_GHOST_GAIN>0   -- section 245
         return interior or glare
+    end
+    -- section 250c (G-3d'): lamp REGIONS for the ghost. Section 250 drew a gaussian per [LIGHT_n] point, but those are
+    -- illumination points (often no visible fixture), and the visible lamps of a track are night-emissive MATERIALS
+    -- (Yas Marina: focos_altos / bajos / gradas_luces in [MATERIAL_ADJUSTMENT_n] with ksEmissive). Now the CPU projects
+    -- known lamp boxes to screen rectangles and the shader takes the ghost source from the real scene HDR only inside
+    -- them: the lamp's own image (rows of bulbs, glare, occlusion) without picking emitters by brightness elsewhere.
+    -- Boxes: meshes of ksEmissive material adjustments + LIGHT_SERIES meshes / materials (getStaticAABB per mesh),
+    -- [LIGHT_n] points (+-0.4 m), other cars' headlights (front of the body AABB).
+    local GHOST_LAMPS=16
+    local function iniNumbers(v)
+        if type(v)=='table' then v=table.concat(v,',') end
+        local t={};for x in tostring(v or ''):gmatch('[-+]?%d*%.?%d+[eE]?[-+]?%d*') do local n=tonumber(x);if n then t[#t+1]=n end end
+        return t
+    end
+    local function iniText(v) if type(v)=='table' then return table.concat(v,',') end return tostring(v or '') end
+    local function iniNames(v)
+        local t={};for raw in iniText(v):gmatch('[^,]+') do local x=raw:match('^%s*(.-)%s*$');if x~='' then t[#t+1]=x end end;return t
+    end
+    function st:ghostLampBoxes()
+        if self.lampBoxes then return self.lampBoxes end
+        local boxes={};self.lampBoxes=boxes
+        local ok,ini=pcall(ac.INIConfig.trackConfig)
+        if not ok or not ini or not ini.sections then self.ghostLampStatus='Track config: not readable';return boxes end
+        local counts={emissive=0,series=0,points=0}
+        local function addMeshes(filter,w,always,kind)
+            local okF,refs=pcall(ac.findMeshes,filter);if not okF or not refs then return end
+            for i=1,refs:size() do
+                local okA,mn,mx=pcall(function() local m=refs:at(i);return m:getStaticAABB() end)
+                if okA and mn and mx and mx.x>=mn.x then
+                    boxes[#boxes+1]={mn=mn:clone(),mx=mx:clone(),w=w,always=always};counts[kind]=counts[kind]+1
+                end
+            end
+        end
+        for name,sec in pairs(ini.sections) do
+            local always=iniText(sec.CONDITION):upper():find('ALWAYS',1,true)~=nil
+            if (iniNumbers(sec.ACTIVE)[1] or 1)~=0 then
+                if name:match('^MATERIAL_ADJUSTMENT_') then
+                    for k=0,9 do
+                        if iniText(sec['KEY_'..k]):lower()=='ksemissive' then
+                            local v=iniNumbers(sec['VALUE_'..k]);local w=#v>=3 and (.2126*v[1]+.7152*v[2]+.0722*v[3])*(v[4] or 1) or 1
+                            for _,m in ipairs(iniNames(sec.MATERIALS)) do addMeshes('material:'..m,w,always,'emissive') end
+                            for _,m in ipairs(iniNames(sec.MESHES)) do addMeshes(m,w,always,'emissive') end
+                            break
+                        end
+                    end
+                elseif name:match('^LIGHT_SERIES_') then
+                    local c=iniNumbers(sec.COLOR);local w=#c>=3 and (.2126*c[1]+.7152*c[2]+.0722*c[3])*(c[4] or 1) or 1
+                    for _,m in ipairs(iniNames(sec.MESHES)) do addMeshes(m,w,always,'series') end
+                    for _,m in ipairs(iniNames(sec.MATERIALS)) do addMeshes('material:'..m,w,always,'series') end
+                elseif name:match('^LIGHT_%d+$') then
+                    local p=iniNumbers(sec.POSITION)
+                    if #p>=3 then
+                        local c=iniNumbers(sec.COLOR);local w=#c>=3 and (.2126*c[1]+.7152*c[2]+.0722*c[3])*(c[4] or 1) or 1
+                        boxes[#boxes+1]={mn=vec3(p[1]-.4,p[2]-.4,p[3]-.4),mx=vec3(p[1]+.4,p[2]+.4,p[3]+.4),w=w,always=always}
+                        counts.points=counts.points+1
+                    end
+                end
+            end
+        end
+        self.ghostLampStatus=string.format('Lamp boxes: %d emissive meshes, %d series meshes, %d [LIGHT_n]',counts.emissive,counts.series,counts.points)
+        return boxes
+    end
+    -- screen UV of a camera-relative point; gOptCameraSide (= up x look) points to screen LEFT (section 250c: the debug-34
+    -- rings were mirrored about the vertical centre line against the ghosts, which use world directions only)
+    local function screenUV(rx,ry,rz,side,up,look,tanX,tanY)
+        local z=rx*look.x+ry*look.y+rz*look.z;if z<=.05 then return nil end
+        return .5-(rx*side.x+ry*side.y+rz*side.z)/z/tanX*.5,.5-(rx*up.x+ry*up.y+rz*up.z)/z/tanY*.5,z
+    end
+    function st:ghostLampValues(v,sim)
+        local boxes=self:ghostLampBoxes()
+        local cam,look,up=sim.cameraPosition,sim.cameraLook,sim.cameraUp
+        local side=up:clone():cross(look):normalize()
+        local tanY=math.tan(math.rad(sim.cameraFOV)*.5);local tanX=tanY*d.width()/math.max(d.height(),1)
+        local night=self:nightWeight()
+        local cand=self.lampCand or {};self.lampCand=cand;local n=0
+        local pad=.004
+        local function add(mn,mx,w)
+            if w<=0 then return end
+            local u0,v0,u1,v1,zMin=1e9,1e9,-1e9,-1e9,1e9
+            for c=0,7 do
+                local x=(c%2==0) and mn.x or mx.x;local y=(math.floor(c/2)%2==0) and mn.y or mx.y;local z=(c<4) and mn.z or mx.z
+                local u,vv,zz=screenUV(x-cam.x,y-cam.y,z-cam.z,side,up,look,tanX,tanY)
+                if not u then return end   -- a corner behind the camera: skip (rare for lamps ahead)
+                u0,v0,u1,v1,zMin=math.min(u0,u),math.min(v0,vv),math.max(u1,u),math.max(v1,vv),math.min(zMin,zz)
+            end
+            if u1<0 or v1<0 or u0>1 or v0>1 then return end
+            n=n+1;local c=cand[n] or {};cand[n]=c
+            c.u0,c.v0,c.u1,c.v1=math.max(u0-pad,0),math.max(v0-pad,0),math.min(u1+pad,1),math.min(v1+pad,1)
+            c.w=w;c.e=w/(zMin*zMin)
+        end
+        for i=1,#boxes do local b=boxes[i];add(b.mn,b.mx,b.always and 1 or night) end
+        if (r.RAIN_VISOR_OPTICS_GHOST_HEADLIGHT or 40)>0 then
+            for i=1,(sim.carsCount or 1)-1 do
+                local car=ac.getCar(i)
+                if car and car.headlightsActive and car.isActive~=false then
+                    local cnt,size=car.aabbCenter,car.aabbSize
+                    local f=car.bodyTransform:transformPoint(vec3(cnt.x,cnt.y,cnt.z+size.z*.5))
+                    local hw=vec3(size.x*.5,size.y*.3,size.x*.5)
+                    -- only when the front faces the camera
+                    if car.look:dot(cam-f)>0 then add(f-hw,f+hw,1) end
+                end
+            end
+        end
+        for i=n+1,#cand do cand[i]=nil end
+        table.sort(cand,function(a,b) return a.e>b.e end)
+        for k=0,GHOST_LAMPS-1 do
+            local c=cand[k+1]
+            v['gOptLR'..k]=c and vec4(c.u0,c.v0,c.u1,c.v1) or vec4(0,0,0,0)
+            v['gOptLW'..k]=c and vec4(c.w,0,0,1) or vec4(0,0,0,0)
+        end
+        self.ghostLampFrame=string.format('on screen %d (top %d sent), night %.2f',n,math.min(n,GHOST_LAMPS),night)
     end
     function st:draw(scene,maxMip)
         if not self:needsComposite() then return end
@@ -1448,7 +1548,6 @@ return function(d)
         local e=d.editor('GLASS_INT_FX');if not e or not e.targetMesh or #e.targetMesh~=1 or e.visible==false then return end
         -- section 210: profiling-only split of the E7 composite (bright / radiance / draw; d.measure = st.measure)
         local M=d.measure or function(_,f,...) return f(...) end
-        if M('Glass/E7/bright',self.updateBright,self,scene,maxMip)==false then return false end
         local light,side=self:updateSun(sim);if light==false then return false end;local inverse=pose:inverse()
         local localLight=inverse:transformVector(light):normalize()
         local opening=self.bakeLook and self.bakePose:inverse():transformVector(self.bakeLook):normalize()
@@ -1562,7 +1661,7 @@ return function(d)
         self.composite=self.composite or {async=true,transform='original',shader='#define OPT_LIGHTING 0\n'..shader('rainVisorOptics'),textures={},values={}}
         local p=self.composite;p.mesh=e.targetMesh
         p.textures={txOptScene=scene,txOptSunVisibility=self.sunA,
-            txOptBright=self.bright,
+
             txOptHit=self.ready and self.hit or false,txOptSurface=self.ready and self.surface or false,
             txOptGlass=self.ready and self.glass or false,txOptSH=self.ready and self.shA or false,
             txOptAO=self.ready and self.aoA or false,txOptRadiance=self.ready and self.radiance or false,
@@ -1582,21 +1681,29 @@ return function(d)
             gOptSceneMaxMip=maxMip,gOptRadianceMaxMip=(self.mips or 1)-1,
             gOptBakeScale=target.x/(self.w or 512),
             gOptThickness=r.RAIN_VISOR_OPTICS_THICKNESS,gOptReflectionGain=r.RAIN_VISOR_OPTICS_REFLECTION_GAIN,
-            gOptDoubleGain=r.RAIN_VISOR_OPTICS_DOUBLE_GAIN,gOptGhostShift=r.RAIN_VISOR_OPTICS_GHOST_SHIFT,
-            gOptGhostMip=r.RAIN_VISOR_OPTICS_GHOST_MIP,
-            gOptGhostGain=r.RAIN_VISOR_OPTICS_GHOST_GAIN,gOptDebug=r.RAIN_VISOR_OPTICS_DEBUG,
-            gOptEffectGain=r.RAIN_VISOR_OPTICS_EFFECT_GAIN,gOptDebugGain=r.RAIN_VISOR_OPTICS_DEBUG_GAIN,
-            gOptBrightMaxMip=self.brightMaxMip,
+            gOptDoubleGain=r.RAIN_VISOR_OPTICS_DOUBLE_GAIN,
+            -- G-2 (section 245): physical external ghost (stack R1 x G, curvature x thickness separation)
+            gOptGhostOn=r.RAIN_VISOR_OPTICS_GHOST~=false and 1 or 0,gOptGhostGain=r.RAIN_VISOR_OPTICS_GHOST_GAIN,
+            gOptGhostGeometry=r.RAIN_VISOR_OPTICS_GHOST_GEOMETRY or 1,
+            gOptGhostSunBlur=r.RAIN_VISOR_OPTICS_GHOST_SUN_BLUR or .5,   -- section 249: analytic sun ghost
+            gOptGhostLightBlur=r.RAIN_VISOR_OPTICS_GHOST_LIGHT_BLUR or 1,   -- section 250c: lamp ghost = scene mip (defocus)
+            gOptGhostLightGain=r.RAIN_VISOR_OPTICS_GHOST_LIGHT_GAIN or 200,
+            gOptGhostLightThreshold=r.RAIN_VISOR_OPTICS_GHOST_LIGHT_THRESHOLD or 2,
+            gOptPCN=r.RAIN_VISOR_OPTICS_STACK_PC_N or 1.586,
+            gOptDebug=r.RAIN_VISOR_OPTICS_DEBUG,
+
             gOptLensOn=self:lensActive() and self.lensBlur and 1 or 0,gOptLensScale=r.RAIN_VISOR_OPTICS_LENS_SCALE or 1,
             -- section 216: housing rejection by scene depth when drawn after V-D (hardware depth test off there)
             gOptDepthTestOn=1,gOptCameraLook=sim.cameraLook,
             gOptDepthNear=sim.cameraClipNear or .0035,gOptDepthFar=sim.cameraClipFar or 30000,
             gOptDepthReversed=r.RAIN_DYNAMIC_SHOT_TONE_FRAME_DEPTH_REVERSED and 1 or 0,
             gOptDepthTolerance=r.RAIN_VISOR_OPTICS_DEPTH_TOLERANCE or .004,
-            gOptDebugOverlay=r.RAIN_VISOR_OPTICS_DEBUG_OVERLAY and 1 or 0,gOptStackOn=stackOk and 1 or 0,
+            gOptStackOn=stackOk and 1 or 0,
             -- R-3 (section 227): exterior seen by the reflected rays that leave the helmet
             gOptExteriorOn=(r.RAIN_VISOR_OPTICS_EXTERIOR~=false and self.exteriorReady) and 1 or 0,
             gOptExteriorGain=r.RAIN_VISOR_OPTICS_EXTERIOR_GAIN or 1}
+        if r.RAIN_VISOR_OPTICS_GHOST~=false then self:ghostLampValues(p.values,sim)   -- section 250c
+        else for k=0,GHOST_LAMPS-1 do p.values['gOptLR'..k]=vec4(0,0,0,0);p.values['gOptLW'..k]=vec4(0,0,0,0) end end
         if d.nativeOcclusion then d.nativeOcclusion(p) end
         -- R-1' (section 215): always drawn by st:drawDeferred after V-D (section 219: the in-stack draw is retired)
         -- section 226: coat on -> one multiply draw of the transmitted scene before the reflection
@@ -1610,7 +1717,7 @@ return function(d)
         self.draws=self.draws+1;self.drawTier=r.RAIN_VISOR_OPTICS_TIER
     end
     function st:readStats(scene,maxMip,localLight)
-        self.statsCanvas=self.statsCanvas or canvas(10,1,1,render.TextureFormat.R32.Float)
+        self.statsCanvas=self.statsCanvas or canvas(15,1,1,render.TextureFormat.R32.Float)   -- section 247c: 10-14 ghost knee
         if not ready(self.statsCanvas:updateSceneWithShader({async=true,blendMode=render.BlendMode.Opaque,shader=shader('visorOpticsStats'),textures={
             txOptHit=self.hit,txOptAO=self.aoA,txOptSH=self.shA,txOptSunVisibility=self.sunA,
             txOptScene=scene,txOptRadiance=self.radiance},values={gOptSceneMaxMip=maxMip,gOptLocalLight=localLight,
@@ -1623,7 +1730,7 @@ return function(d)
             if err then self.statsError=err;if data then data:dispose() end;return end
             if not data then self.statsError='No diagnostics data returned';return end
             if key==self.key then
-                self.stats={};for i=0,9 do self.stats[i+1]=data:floatValue(i,0) end
+                self.stats={};for i=0,14 do self.stats[i+1]=data:floatValue(i,0) end
             end
             data:dispose()
         end)
@@ -1636,16 +1743,13 @@ return function(d)
             if not r.RAIN_VISOR_OPTICS_ENABLED then self:dispose() end
         end
         if not r.RAIN_VISOR_OPTICS_ENABLED then if changed then d.dirty() end;return end
-        for _,item in ipairs({{'Ghost debug over scene (17)','DEBUG_OVERLAY'}}) do
+        for _,item in ipairs({{'External ghost: visor double internal reflection (physical; section 245)','GHOST'}}) do
             local key='RAIN_VISOR_OPTICS_'..item[2]
             if ui.checkbox(item[1],r[key]) then r[key]=not r[key];changed=true end
         end
         for _,s in ipairs({
-            {'Tier: 0 off / 1 interior / 2 + ghosts','TIER',0,2,'%.0f'},
-            {'Debug mode','DEBUG',0,33,'%.0f'},
-            {'Ghost debug display gain (17)','DEBUG_GAIN',1,20,'%.1f'},
-            {'Ghost effect multiplier (x ghost gain; tier 2)','EFFECT_GAIN',0,20,'%.2f'},
-            {'Bright source / scene mean threshold','BRIGHT_RELATIVE',1,10,'%.2f'},
+            {'Tier: 0 off / 1 interior reflection','TIER',0,1,'%.0f'},
+            {'Debug mode','DEBUG',0,34,'%.0f'},
             {'Bake width','WIDTH',128,4096,'%.0f px'}, {'Trace range','TRACE_RANGE',.1,3,'%.2f m'},
             {'Material normal influence (estimated lighting)','MATERIAL_NORMAL',0,2,'%.2f'},
             {'Printed band transmission (glass: visor stack)','BAND_TRANSMISSION',0,1,'%.2f'},
@@ -1655,9 +1759,13 @@ return function(d)
             {'Indirect sun base (shaded, open hemisphere)','RAIN_VISOR_LAYER_BOUNCE_BASE',0,1,'%.2f'},
             {'Internal double-image gain','DOUBLE_GAIN',0,5,'%.2f'},
             {'Visor thickness','THICKNESS',0,.010,'%.4f m'},
-            {'External ghost gain','GHOST_GAIN',0,5,'%.2f'},
-            {'Ghost shift','GHOST_SHIFT',0,100,'%.1f px'}, {'Ghost blur MIP','GHOST_MIP',0,8,'%.2f'},
-            {'Bright source HDR threshold','GHOST_THRESHOLD',0,100,'%.2f'},
+            {'External ghost gain (1 = physical: stack R1 x G)','GHOST_GAIN',0,5,'%.2f'},
+            {'External ghost separation (1 = thickness x curvature; negative flips)','GHOST_GEOMETRY',-3,3,'%.2f'},
+            {'  sun ghost spread (deg radius; sun disc 0.27; section 249)','GHOST_SUN_BLUR',.27,3,'%.2f'},
+            {'  lamp ghost gain (night exposure compensation; track [LIGHT_n] + headlights; section 250b)','GHOST_LIGHT_GAIN',0,2000,'%.0f'},
+            {'  lamp ghost blur (scene MIP of the lamp image; section 250c)','GHOST_LIGHT_BLUR',0,4,'%.2f'},
+            {'  lamp pixel threshold (x frame mean; only brighter pixels inside lamp boxes)','GHOST_LIGHT_THRESHOLD',0,500,'%.0f'},
+            {'  other cars headlights as lamp boxes (0 = off)','GHOST_HEADLIGHT',0,1,'%.0f'},
             {'Shadow probe calibration','SHADOW_PROBE_GAIN',.1,4,'%.2f'},
             {'  probe world shadow knee (fallback; probe below this = full shade; section 231b)','WORLD_SHADOW_KNEE',.05,1,'%.2f'},
             {'  world shadow lookup offset toward the sun (m; section 231e)','WORLD_SHADOW_SKIP',.1,2,'%.2f'},
@@ -1702,8 +1810,8 @@ return function(d)
         ui.text('  lens: '..(self:lensActive() and 'active' or ('waiting: '..(self.lensWait or (self.ready and 'lens bake' or 'reflection bake')))))
         ui.sameLine()
         if ui.button('Rebuild lens') then self.lensReady=false;self.lensCov=nil;self.lensBlurDone=false end
-        ui.textWrapped('Debug: 0 final / 1 IDs / 2 AO / 3 SH / 10 HDR radiance / 12 HDR reflection / 13 HDR ghosts / 15 ambient fill / 17 ghosts / 19 extracted bright sources / 20 misses: glass orange, opening cyan, range red, incomplete magenta, hits grey, hits seen through the visor blue (darker = lower transmission) / 21 lens blur size (major px / 64) / 22 lens direction (hue) + anisotropy / 23 pupil (mm / 8) / 24 composite rejection: red housing depth, yellow outside bake, magenta glass distance mismatch, green valid / 25 hit face: yellow frame front, red frame back, purple other back / 26 reflected sun: R final, G helmet / near (BVH x SS ray), B world shadow (map, or probe) / 27 global external sun: R full, G track raycast / 28 stack LUT (x4) / 29 exterior radiance / 30 exterior weight / 31 world shadow cascade (0 red, 1 green, 2 blue, 3 yellow, none grey; dark = shadow) / 32 frame / band environment gloss x4 (section 238) / 33 reflection contrast over the background (white = 10 %, red = above; section 241). Other numbers are unused.')
-        ui.textWrapped('Cached E1 uses geometric INT normals. Ghosts require tier 2. Zero reflection, double-image and Final effect gains bypass the additional draw. Scratch / dust moved to the COAT layer (S1).')
+        ui.textWrapped('Debug: 0 final / 1 IDs / 2 AO / 3 SH / 10 HDR radiance / 12 HDR reflection / 13 HDR ghosts + exterior / 15 ambient fill / 17 external ghost x100 / 18 ghost separation (R px / 64, G ratio x100) / 20 misses: glass orange, opening cyan, range red, incomplete magenta, hits grey, hits seen through the visor blue (darker = lower transmission) / 21 lens blur size (major px / 64) / 22 lens direction (hue) + anisotropy / 23 pupil (mm / 8) / 24 composite rejection: red housing depth, yellow outside bake, magenta glass distance mismatch, green valid / 25 hit face: yellow frame front, red frame back, purple other back / 26 reflected sun: R final, G helmet / near (BVH x SS ray), B world shadow (map, or probe) / 27 global external sun: R full, G track raycast / 28 stack LUT (x4) / 29 exterior radiance / 30 exterior weight / 31 world shadow cascade (0 red, 1 green, 2 blue, 3 yellow, none grey; dark = shadow) / 32 frame / band environment gloss x4 (section 238) / 33 reflection contrast over the background (white = 10 %, red = above; section 241) / 34 lamp ghost boxes: green outlines = lamp regions sent to the shader, over the ghost x100 (section 250c). Other numbers are unused.')
+        ui.textWrapped('Cached E1 uses geometric INT normals. Ghosts: own toggle (section 245). Zero reflection, double-image and Final effect gains bypass the additional draw. Scratch / dust moved to the COAT layer (S1).')
         if self.w then
             ui.text(string.format('Actual bake: %dx%d | %d MIPs | buffers ~%.0f MiB',self.w,self.h,self.mips,
                 self.w*self.h*(36+32+8*4/3)/1048576))
@@ -1720,6 +1828,7 @@ return function(d)
         ui.textWrapped(self.error or self.status)
         ui.text(string.format('Bake starts: %d | completed: %d | progress: %d/44',self.bakes,self.completedBakes,self.step))
         ui.text(string.format('Composite draws: %d | last tier: %s',self.draws,tostring(self.drawTier or '-')))
+        if self.ghostLampStatus then ui.text(self.ghostLampStatus..(self.ghostLampFrame and (' | '..self.ghostLampFrame) or '')) end   -- section 250
         ui.textWrapped('Last cache change: '..(self.lastInvalidation or 'None'))
         ui.textWrapped(self.shadowStatus or 'Sun visibility pending')
         if self.ready and ui.button('Read lighting diagnostics') then self.statsRequested=true end
@@ -1730,6 +1839,12 @@ return function(d)
             ui.text(string.format('Sampled hit %.1f%% | AO %.3f | SH %.3f | external sun %.3f',s[1]*100,s[2],s[3],s[4]))
             ui.text(string.format('HDR mean: scene %.3f | hit radiance %.3f',s[5],s[6]))
             ui.text(string.format('Hit radiance MIP 1 / 2 / 4: %.3f / %.3f / %.3f',s[7],s[8],s[9]))
+            if s[11] then   -- section 247c
+                local key=s[12] or 0
+                ui.text(string.format('Scene: mean %.4g | robust %.4g | log key %.4g | brightest block %.4g',s[5],s[11],key,s[13] or 0))
+                ui.text(string.format('Scene: centre px %.4g (%.2fx key) | bad blocks %d/16',
+                    s[14] or 0,(s[14] or 0)/math.max(key,1e-6),math.floor((s[15] or 0)+.5)))
+            end
         end
         if changed then d.dirty() end
     end

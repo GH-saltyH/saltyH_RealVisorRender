@@ -1218,13 +1218,9 @@ local cfg = scriptSettings:mapConfig({
         RAIN_VISOR_LAYER_E1_COLOUR_TOLERANCE = 0.0055, -- source metric-depth agreement, metres
         RAIN_VISOR_LAYER_OPTICS = true, -- E2/E3 prototype, inner glass only
         RAIN_VISOR_OPTICS_ENABLED = true,
-        RAIN_VISOR_OPTICS_TIER = 2,
+        RAIN_VISOR_OPTICS_TIER = 1,
         RAIN_VISOR_OPTICS_DEBUG = 0,
         RAIN_VISOR_OPTICS_WIDTH = 1536,
-        RAIN_VISOR_OPTICS_DEBUG_OVERLAY = false,
-        RAIN_VISOR_OPTICS_DEBUG_GAIN = 1,
-        RAIN_VISOR_OPTICS_EFFECT_GAIN = 1,
-        RAIN_VISOR_OPTICS_BRIGHT_RELATIVE = 1,
         RAIN_VISOR_OPTICS_AMBIENT_AO = 0.48,
         RAIN_VISOR_OPTICS_TRACE_RANGE = 0.33,
         RAIN_VISOR_OPTICS_MATERIAL_NORMAL = 1,
@@ -1252,7 +1248,7 @@ local cfg = scriptSettings:mapConfig({
         RAIN_VISOR_OPTICS_PUPIL_LUM_SCALE = 300,
         RAIN_VISOR_OPTICS_PUPIL_TAU_CONSTRICT = 0.3,
         RAIN_VISOR_OPTICS_PUPIL_TAU_DILATE = 3.0,
-        RAIN_VISOR_OPTICS_LENS_SCALE = 0.41,
+        RAIN_VISOR_OPTICS_LENS_SCALE = 0.8,
         RAIN_VISOR_OPTICS_LENS_FOCUS_M = 0.106,
         RAIN_VISOR_OPTICS_FRAME_BACK_DARK = true,   -- section 218
         RAIN_VISOR_OPTICS_BOUNCE_ENTRY_K = 4.0,
@@ -1288,10 +1284,14 @@ local cfg = scriptSettings:mapConfig({
         RAIN_VISOR_OPTICS_LENS_TAPS = 24,
         RAIN_VISOR_OPTICS_LENS_SMOOTH_PX = 32,      -- section 216
         RAIN_VISOR_OPTICS_DEPTH_TOLERANCE = 0.004,  -- section 216
-        RAIN_VISOR_OPTICS_GHOST_GAIN = 1,
-        RAIN_VISOR_OPTICS_GHOST_SHIFT = 18,
-        RAIN_VISOR_OPTICS_GHOST_MIP = 2,
-        RAIN_VISOR_OPTICS_GHOST_THRESHOLD = 1,
+        RAIN_VISOR_OPTICS_GHOST = true,        -- section 245 (G-2): physical external ghost
+        RAIN_VISOR_OPTICS_GHOST_GAIN = 1,      -- 1 = stack R1 x G
+        RAIN_VISOR_OPTICS_GHOST_GEOMETRY = 1,  -- 1 = 4 t tan(theta_r) x curvature
+        RAIN_VISOR_OPTICS_GHOST_SUN_BLUR = 0.5, -- section 249: analytic sun ghost spread (deg radius)
+        RAIN_VISOR_OPTICS_GHOST_LIGHT_GAIN = 1509, -- section 250c: x lamp image inside lamp boxes (night exposure compensation)
+        RAIN_VISOR_OPTICS_GHOST_LIGHT_BLUR = 0.5,       -- section 250c: scene mip of the lamp image (defocus)
+        RAIN_VISOR_OPTICS_GHOST_LIGHT_THRESHOLD = 250,  -- section 250c: x frame mean, inside lamp boxes only
+        RAIN_VISOR_OPTICS_GHOST_HEADLIGHT = 1,        -- section 250c: other cars' headlights as lamp boxes (0 = off)
         RAIN_VISOR_OPTICS_SHADOW_PROBE_GAIN = 1,
 
 
@@ -15333,8 +15333,20 @@ rainDynamicSceneCopyState.visorSceneStack = function(phase)
         end
         -- PERF-8: the cached snapshot feeds only the E7 composite, which draws nothing while GLASS_INT_FX is hidden
         if intVisible and rainDynamicSceneCopyState.cachedOptics:needsComposite() then
-            -- Snapshot before E2/E3; cached blur never feeds transmitted colour.
-            cachedSource = rainDynamicSceneCopyState.visorOpticsCapture(sov.w, sov.h, true)
+            -- section 247e: the E7 scene input = the V-D background (copied right after 'pre', the frame's first HDR copy).
+            -- Read here in 'post', dynamic::hdr comes back black whatever the method (copyFrom or a shader pass, section
+            -- 247d): diagnostics showed scene mean 0 and centre px 0 day and night -> ghost 0, auto pupil fed 0.
+            local vd = rainDynamicSceneCopyState.visorDefocus
+            if vd.bgReady and vd.bg then
+                cachedSource = vd.bg; vl.cachedSourceMips = vd.mips or 1
+                if vl.cachedSceneSource then
+                    vl.cachedSceneSource:dispose(); vl.cachedSceneSource = nil; vl.cachedSceneReady = false
+                end
+            else
+                -- Snapshot before E2/E3; cached blur never feeds transmitted colour. (V-D off: black in 'post', see above)
+                cachedSource = rainDynamicSceneCopyState.visorOpticsCapture(sov.w, sov.h, true)
+                vl.cachedSourceMips = vl.cachedSceneMips or 1
+            end
         elseif vl.cachedSceneSource then
             vl.cachedSceneSource:dispose(); vl.cachedSceneSource = nil; vl.cachedSceneReady = false
         end
@@ -15415,7 +15427,7 @@ rainDynamicSceneCopyState.visorSceneStack = function(phase)
             end
             if phase=='post' and item.kind==3 and cachedSource and vl.cachedCompositeViewKey~=viewKey then
                 local before=rainDynamicSceneCopyState.cachedOptics.draws
-                local ok,err=pcall(function() return rainDynamicSceneCopyState.measure('Glass/E7 composite',rainDynamicSceneCopyState.cachedOptics.draw,rainDynamicSceneCopyState.cachedOptics,cachedSource,vl.cachedSceneMips-1) end)
+                local ok,err=pcall(function() return rainDynamicSceneCopyState.measure('Glass/E7 composite',rainDynamicSceneCopyState.cachedOptics.draw,rainDynamicSceneCopyState.cachedOptics,cachedSource,(vl.cachedSourceMips or 1)-1) end)
                 if not ok then rainDynamicSceneCopyState.cachedOptics.error='Optics composite: '..tostring(err) end
                 if ok and rainDynamicSceneCopyState.cachedOptics.draws>before then vl.cachedCompositeViewKey=viewKey end
             end

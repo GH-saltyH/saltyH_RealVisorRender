@@ -6,6 +6,18 @@ float3 optDecode(float2 p) {
 float optSH(float4 coefficients,float3 direction) {
     return saturate(dot(coefficients,float4(.28209479,.48860251*direction)));
 }
+// section 247: the frame mean of the scene copy, robust to non-finite texels. One inf texel (an fp16 overflow of a lamp at
+// night) turns the hardware 1x1 mip into inf -> ghost knee inf (no emitter restore), debug colours NaN (black screen).
+// 16 taps at max mip - 3 (~128 px blocks); a non-finite block is left out.
+bool optFinite(float x){return (asuint(x)&0x7f800000)!=0x7f800000;}
+float optFrameLum() {
+    float lod=max(gOptSceneMaxMip-3,0),s=0,k=0;
+    [unroll]for(int y=0;y<4;y++)[unroll]for(int x=0;x<4;x++) {
+        float l=dot(txOptScene.SampleLevel(samLinearClamp,float2(.125+.25*x,.125+.25*y),lod).rgb,float3(.2126,.7152,.0722));
+        if(optFinite(l)){s+=max(l,0);k+=1;}
+    }
+    return k>0?s/k:0;
+}
 #if OPT_LIGHTING
 // section 231d: the engine cascade shadow lookup of E-A0 / E-A1 (e1SunFill engineShadowVis, sections 165-169), FINEST
 // cascade that contains the point. The template's getApproximateSceneShadow reads only cascade 3, whose texel spans the
@@ -136,8 +148,7 @@ float4 main(PS_IN pin) {
     float sunVis=(gOptReflSunOn>.5?traced*externalTrack:oldGate*external)*worldShadow;
     float3 worldN=normalize(mul(float4(n,0),gOptPose).xyz);
     float hemi=saturate(worldN.y*.5+.5);
-    float4 average=txOptScene.SampleLevel(samLinearClamp,float2(.5,.5),gOptSceneMaxMip);
-    float frameLum=dot(max(average.rgb,0),float3(.2126,.7152,.0722));
+    float frameLum=optFrameLum();   // section 247
     float3 sky=lerp(gOptHorizon,gOptSky,hemi);
     float skyLum=dot(sky,float3(.2126,.7152,.0722));
     // Night sky can be exactly zero. It supplies chroma, not ambient energy.
@@ -216,14 +227,14 @@ float4 main(PS_IN pin) {
     if(gOptGlossOn>.5 && !shellInside && (hitId==1 || hitId==2) && dot(n,viewDirection)>0) {
         float3 Rl=reflect(-viewDirection,n);
         float3 Rw=normalize(mul(float4(Rl,0),gOptPose).xyz);
-        float gMip=hitId==2?gOptGlossMipBand:gOptGlossMipFrame;
-        float3 envR=max(txReflectionCubemap.SampleLevel(samLinearSimple,float3(-Rw.x,Rw.y,Rw.z),gMip).rgb,0);
+        float glossMip=hitId==2?gOptGlossMipBand:gOptGlossMipFrame;
+        float3 envR=max(txReflectionCubemap.SampleLevel(samLinearSimple,float3(-Rw.x,Rw.y,Rw.z),glossMip).rgb,0);
         if(gOptSSOn>.5) {
             float z=dot(Rw,gOptSSLook);
             if(z>.02) {
                 float2 su=float2(.5+dot(Rw,gOptSSSide)/z/gOptSSTan/gOptSSAspect*.5,.5-dot(Rw,gOptSSUp)/z/gOptSSTan*.5);
                 float2 edge=saturate(min(su,1-su)/max(gOptSSEdge,1e-3));
-                float4 s=txOptSSScene.SampleLevel(samLinearClamp,saturate(su),max(gMip+gOptSSMipBias,0));
+                float4 s=txOptSSScene.SampleLevel(samLinearClamp,saturate(su),max(glossMip+gOptSSMipBias,0));
                 ssShare=edge.x*edge.y*saturate(s.a)*saturate(z*5);
                 envR=lerp(envR,max(s.rgb,0)*gOptSSGain,ssShare);
             }
@@ -258,10 +269,8 @@ float4 main(PS_IN pin) {
 }
 #else
 float3 optHDR(float2 uv,float mip) {
-    return max(txOptScene.SampleLevel(samLinearClamp,saturate(uv),min(mip,gOptSceneMaxMip)).rgb,0);
-}
-float3 optBright(float2 uv,float mip) {
-    return max(txOptBright.SampleLevel(samLinearClamp,saturate(uv),min(mip,gOptBrightMaxMip)).rgb,0);
+    float3 c=txOptScene.SampleLevel(samLinearClamp,saturate(uv),min(mip,gOptSceneMaxMip)).rgb;
+    return optFinite(dot(c,1))?clamp(c,0,65504):0;   // section 247: an inf / NaN texel is no light
 }
 float4 main(PS_IN pin) {
     float2 screenUV=pin.PosH.xy*gOptInvTarget;
@@ -311,10 +320,12 @@ float4 main(PS_IN pin) {
             float mismatch=abs(glass.z-length(canonical))/depthTolerance;
             float3 c=depthMargin<0?float3(1,0,0):!(projected.w>0 && all(bakeUV>=0) && all(bakeUV<=1) && glass.a>.5)?float3(1,1,0)
                 :mismatch>=1?float3(1,0,1)*saturate(.3+.1*mismatch):float3(0,saturate(.3+.7*mismatch),0);
-            early=float4(c*max(1,dot(optHDR(float2(.5,.5),gOptSceneMaxMip),float3(.2126,.7152,.0722))),1);earlyOut=true;
+            early=float4(c*max(1,optFrameLum()),1);earlyOut=true;
         }
         // Add optics only once on the nearest INT sheet, including glare.
-        else if(!valid)earlyOut=true;
+        // section 246: outside the bake view / no glass texel = no interior here, but the ghost of the scene still applies;
+        // a glass distance mismatch (another sheet of the INT mesh) still leaves, so nothing is added twice
+        else if(!valid)earlyOut=glass.a>.5 && projected.w>0 && all(bakeUV>=0) && all(bakeUV<=1);
         else {
             float4 surface=txOptSurface.SampleLevel(samPointClamp,bakeUV,0);
             float2 reflectionUV=bakeUV+gOptEyeDeltaProjection/max(surface.z+eyeDistance,.02);
@@ -359,23 +370,65 @@ float4 main(PS_IN pin) {
         float3 lw=float3(.2126,.7152,.0722);
         float back=dot(max(optHDR(screenUV,0),0),lw);
         float c=dot(max(interior,0),lw)/max(back,1e-5);
-        float3 average=optHDR(float2(.5,.5),gOptSceneMaxMip);
-        return float4(float3(saturate(c*10),saturate(c*10)*(c>.1?0:1),saturate(c*10)*(c>.1?0:1))*max(1,dot(average,lw)),1);
+        return float4(float3(saturate(c*10),saturate(c*10)*(c>.1?0:1),saturate(c*10)*(c>.1?0:1))*max(1,optFrameLum()),1);
     }
     // Legacy E1 dust / smudge / scratch glare removed (docs/RAINFX_V2_TRAIL_REVIEW3.md section 107): the COAT scratch / dust
     // (rainVisorLayer.hlsl S1) replaces it.
     float sunVis=txOptSunVisibility.SampleLevel(samPointClamp,float2(.5,.5),0).r;
-    float3 ghostResult=0;
-    if(gOptTier>1.5) {
-        float2 ghostOffset=nXY*gOptGhostShift*gOptInvTarget/max(cosine,.1);
-        float3 ghost=0;
-        [unroll]for(int tap=0;tap<3;tap++) {
-            float2 off=ghostOffset*(1+.25*tap);
-            ghost.r+=optBright(screenUV+off,gOptGhostMip).r;
-            ghost.g+=optBright(screenUV+off*1.04,gOptGhostMip).g;
-            ghost.b+=optBright(screenUV+off*1.08,gOptGhostMip).b;
+    // G-2 EXTERNAL GHOST (section 245): the visor's double internal reflection of the scene ahead. Light that entered the
+    // shell reflects at the inner surface (from inside), again at the outer surface / coating (from inside), and leaves
+    // toward the eye beside the direct image:
+    //   ghost / direct = R_inner x R_outer(inside) ~ R1 x G / (1 - R1)^2   (stack LUT at this angle; G = T_i^2 R_o + body
+    //   absorption both ways) -> ~0.25 % for clear PC, far more behind a mirror coating. Visible only for sources
+    //   hundreds of times brighter than their surroundings. Section 249: those are drawn ANALYTICALLY -- picking emitters
+    //   out of the game HDR (sections 246-248: knee, local contrast) caught lit faces / sky as well (game).
+    // Separation: in a curved shell of thickness t the two reflections land s = 2 t tan(theta_r) apart along the surface,
+    // where the normal has turned by s x curvature -> angular offset ~ 4 t tan(theta_r) x curvature, in the plane of
+    // incidence (zero at normal incidence; a flat sheet gives no separation at infinity). Curvature per pixel from the
+    // screen derivatives of the visor normal. In focus with the scene (mip 0): the eye is focused far.
+    float3 ghostResult=0;float ghostPx=0;
+    if(gOptGhostOn>.5) {
+        float sinI=sqrt(saturate(1-cosine*cosine)),sinR=sinI/max(gOptPCN,1.01);
+        float tanR=sinR/sqrt(max(1-sinR*sinR,1e-4));
+        float curvature=sqrt((dot(ddx(n),ddx(n))+dot(ddy(n),ddy(n)))/max(dot(ddx(pin.PosC),ddx(pin.PosC))+dot(ddy(pin.PosC),ddy(pin.PosC)),1e-12));
+        float delta=4*gOptThickness*tanR*min(curvature,50)*gOptGhostGeometry;   // radians
+        float2 dir=dot(nXY,nXY)>1e-8?normalize(nXY):0;
+        // section 250c: in UV the camera side axis (up x look) points LEFT -> x flips; matches srcDir below (world)
+        float2 off=float2(-dir.x,dir.y)*delta*gOptProjectionScale;
+        float3 ratio=stackR1*stackG/max((1-stackR1)*(1-stackR1),.05);
+        // section 249 (G-3a): ANALYTIC SUN GHOST. The ghost seen at this pixel comes from the world direction rotated by the
+        // separation (same geometry as above: delta along the projected normal, screen y down -> -up). Where that direction
+        // meets the sun, the ghost = sun irradiance E (sim.lightColor, x the external sun visibility) x ratio, spread
+        // energy-conserving over a gaussian of angular radius r (the ghost is not in focus with the scene; the sun disc is
+        // 0.27 deg): L = E ratio exp(-theta^2 / r^2) / (pi r^2). The game HDR's sun disc (~6x the sky) is never read.
+        float3 srcDir=normalize(normalize(pin.PosC)+delta*(dir.x*gOptCameraSide-dir.y*gOptCameraUp));
+        float theta=2*asin(saturate(length(srcDir-gOptLightWorld)*.5));
+        float r=max(radians(gOptGhostSunBlur),.00465);
+        float sunExternal=txOptSunVisibility.SampleLevel(samPointClamp,float2(.5,.5),0).r;
+        float3 ghostIn=gOptSun*sunExternal*(exp(-theta*theta/(r*r))/(3.14159265*r*r));
+        // section 250c (G-3d'): LAMP GHOSTS from the scene image inside known lamp regions. The CPU sends up to 16 screen
+        // rectangles of lamp boxes (night-emissive material meshes, light-series meshes, [LIGHT_n] points, headlights);
+        // a = 1 when used, x = condition weight. The ghost source point counts only inside one of them, and only its pixels
+        // brighter than gOptGhostLightThreshold x the frame mean (the bulbs, not the pole / lit wall in the box). Strength x
+        // gOptGhostLightGain = the night exposure compensation (the game's night is rendered 10^2-10^3 x brighter than
+        // physical relative to its lamps, section 250b). Occlusion is in the image itself. Scene mip = defocus.
+        {
+            float4 lampR[16]={gOptLR0,gOptLR1,gOptLR2,gOptLR3,gOptLR4,gOptLR5,gOptLR6,gOptLR7,gOptLR8,gOptLR9,gOptLR10,gOptLR11,gOptLR12,gOptLR13,gOptLR14,gOptLR15};
+            float4 lampW[16]={gOptLW0,gOptLW1,gOptLW2,gOptLW3,gOptLW4,gOptLW5,gOptLW6,gOptLW7,gOptLW8,gOptLW9,gOptLW10,gOptLW11,gOptLW12,gOptLW13,gOptLW14,gOptLW15};
+            float2 su=screenUV+off;float lw=0;
+            [unroll]for(int li=0;li<16;li++) {
+                if(lampW[li].a>.5 && all(su>=lampR[li].xy) && all(su<=lampR[li].zw))lw=max(lw,lampW[li].x);
+            }
+            if(lw>0) {
+                float3 src=optHDR(su,gOptGhostLightBlur);
+                float lum=dot(src,float3(.2126,.7152,.0722));
+                float t=max(optFrameLum()*gOptGhostLightThreshold,1e-4);
+                ghostIn+=src*saturate((lum-t)/t)*lw*gOptGhostLightGain;
+            }
         }
-        ghostResult=ghost/3*f*f*gOptGhostGain*gOptEffectGain;result+=ghostResult;
+        ghostResult=ghostIn*ratio*gOptGhostGain;
+        result+=ghostResult;
+        ghostPx=length(off/gOptInvTarget);
     }
     if(gOptDebug>.5) {
         int mode=(int)gOptDebug;float3 debug=0;
@@ -388,8 +441,24 @@ float4 main(PS_IN pin) {
         if(mode==12)return float4(max(interior,0),1);
         if(mode==13)return float4(max(result-interior,0),1);
         if(mode==15)return float4(max(txOptRadiance.SampleLevel(samLinearClamp,bakeUV,0).rgb,0),1);
-        if(mode==17)return float4(max(ghostResult,0)*gOptDebugGain,gOptDebugOverlay>.5?0:1);
-        if(mode==19)return float4(optBright(screenUV,0),1);
+        // section 245: 17 = ghost x 100 (visibility relative to a direct image of the same brightness), 18 = separation:
+        // R px / 64, G ghost / direct ratio x 100
+        if(mode==17)return float4(max(ghostResult,0)*100,1);
+        // section 250c debug 34: lamp regions sent to the shader (green outlines) over the ghost x 100
+        if(mode==34) {
+            float4 mR[16]={gOptLR0,gOptLR1,gOptLR2,gOptLR3,gOptLR4,gOptLR5,gOptLR6,gOptLR7,gOptLR8,gOptLR9,gOptLR10,gOptLR11,gOptLR12,gOptLR13,gOptLR14,gOptLR15};
+            float4 mW[16]={gOptLW0,gOptLW1,gOptLW2,gOptLW3,gOptLW4,gOptLW5,gOptLW6,gOptLW7,gOptLW8,gOptLW9,gOptLW10,gOptLW11,gOptLW12,gOptLW13,gOptLW14,gOptLW15};
+            debug=max(ghostResult,0)*100;
+            float2 px=screenUV/gOptInvTarget;
+            [unroll]for(int mi=0;mi<16;mi++) {
+                if(mW[mi].a<.5)continue;
+                float2 a0=mR[mi].xy/gOptInvTarget,a1=mR[mi].zw/gOptInvTarget;
+                bool inside=all(px>=a0-1.5) && all(px<=a1+1.5);
+                bool edge=inside && (min(abs(px.x-a0.x),abs(px.x-a1.x))<1.5 || min(abs(px.y-a0.y),abs(px.y-a1.y))<1.5);
+                if(edge)debug=float3(0,1,0);
+            }
+        }
+        if(mode==18)debug=float3(saturate(ghostPx/64),saturate(dot(stackR1*stackG/max((1-stackR1)*(1-stackR1),.05),1./3)*100),0);
         // C0 (TRAIL_REVIEW3 section 113): reflected rays that hit nothing inside the helmet = they leave through the opening /
         // another part of the visor -> the EXTERIOR is what the eye sees there (orange); interior hits grey
         // R-0 (section 215): misses split by class -- orange: leaves through the visor glass (EXT crossing), cyan: through the
@@ -424,8 +493,7 @@ float4 main(PS_IN pin) {
         if(mode==30)debug=txOptLensBlur.SampleLevel(samLinearClamp,bakeUV,0).aaa;
         // Unit diagnostic colours must use the scene's HDR energy before
         // game exposure, as in the existing E1 geometry diagnostics.
-        float3 average=optHDR(float2(.5,.5),gOptSceneMaxMip);
-        debug*=max(1,dot(average,float3(.2126,.7152,.0722)));
+        debug*=max(1,optFrameLum());   // section 247
         return float4(debug,1);
     }
     // Reject empty contributions, rather than touching every visor pixel
