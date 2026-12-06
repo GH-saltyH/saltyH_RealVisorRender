@@ -1285,13 +1285,21 @@ local cfg = scriptSettings:mapConfig({
         RAIN_VISOR_OPTICS_LENS_SMOOTH_PX = 32,      -- section 216
         RAIN_VISOR_OPTICS_DEPTH_TOLERANCE = 0.004,  -- section 216
         RAIN_VISOR_OPTICS_GHOST = true,        -- section 245 (G-2): physical external ghost
-        RAIN_VISOR_OPTICS_GHOST_GAIN = 1,      -- 1 = stack R1 x G
-        RAIN_VISOR_OPTICS_GHOST_GEOMETRY = 1,  -- 1 = 4 t tan(theta_r) x curvature
-        RAIN_VISOR_OPTICS_GHOST_SUN_BLUR = 0.5, -- section 249: analytic sun ghost spread (deg radius)
-        RAIN_VISOR_OPTICS_GHOST_LIGHT_GAIN = 1509, -- section 250c: x lamp image inside lamp boxes (night exposure compensation)
-        RAIN_VISOR_OPTICS_GHOST_LIGHT_BLUR = 0.5,       -- section 250c: scene mip of the lamp image (defocus)
-        RAIN_VISOR_OPTICS_GHOST_LIGHT_THRESHOLD = 250,  -- section 250c: x frame mean, inside lamp boxes only
+        RAIN_VISOR_OPTICS_GHOST_GAIN = 0.0007,      -- 1 = stack R1 x G
+        RAIN_VISOR_OPTICS_GHOST_GEOMETRY = 0.23,  -- 1 = 4 t tan(theta_r) x curvature
+        RAIN_VISOR_OPTICS_GHOST_SUN_BLUR = 0.82, -- section 249: analytic sun ghost spread (deg radius)
+        RAIN_VISOR_OPTICS_GHOST_LIGHT_GAIN = 19, -- section 250c: x lamp image inside lamp boxes (night exposure compensation)
+        RAIN_VISOR_OPTICS_GHOST_LIGHT_BLUR = 1.78,       -- section 250c: scene mip of the lamp image (defocus)
+        RAIN_VISOR_OPTICS_GHOST_LIGHT_THRESHOLD = 39,  -- section 250c: x frame mean, inside lamp boxes only
         RAIN_VISOR_OPTICS_GHOST_HEADLIGHT = 1,        -- section 250c: other cars' headlights as lamp boxes (0 = off)
+        RAIN_VISOR_OPTICS_GHOST_WEDGE = 0.106,            -- section 251 (G-3b): face wedge angle (deg), constant ghost direction
+        RAIN_VISOR_OPTICS_GHOST_WEDGE_ANGLE = 0,     -- screen direction of the wedge (deg; 0 right, 90 up)
+        RAIN_VISOR_OPTICS_GHOST_STRETCH = 1,          -- astigmatic stretch (major / minor)
+        RAIN_VISOR_OPTICS_GHOST_STRETCH_ANGLE = 0,    -- stretch axis (deg; 0 = horizontal)
+        RAIN_VISOR_OPTICS_GHOST_TEAROFFS = 1,         -- section 251 (G-3c): tear-off sheets = extra ghost layers
+        RAIN_VISOR_OPTICS_GHOST_TEAROFF_GAP_MM = 1.84,
+        RAIN_VISOR_OPTICS_GHOST_COATING_NM = 165,     -- tear-off coating thickness -> ghost colour
+        RAIN_VISOR_OPTICS_GHOST_COATING_SPREAD = 0.15,
         RAIN_VISOR_OPTICS_SHADOW_PROBE_GAIN = 1,
 
 

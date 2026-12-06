@@ -393,40 +393,72 @@ float4 main(PS_IN pin) {
         float curvature=sqrt((dot(ddx(n),ddx(n))+dot(ddy(n),ddy(n)))/max(dot(ddx(pin.PosC),ddx(pin.PosC))+dot(ddy(pin.PosC),ddy(pin.PosC)),1e-12));
         float delta=4*gOptThickness*tanR*min(curvature,50)*gOptGhostGeometry;   // radians
         float2 dir=dot(nXY,nXY)>1e-8?normalize(nXY):0;
-        // section 250c: in UV the camera side axis (up x look) points LEFT -> x flips; matches srcDir below (world)
-        float2 off=float2(-dir.x,dir.y)*delta*gOptProjectionScale;
         float3 ratio=stackR1*stackG/max((1-stackR1)*(1-stackR1),.05);
-        // section 249 (G-3a): ANALYTIC SUN GHOST. The ghost seen at this pixel comes from the world direction rotated by the
-        // separation (same geometry as above: delta along the projected normal, screen y down -> -up). Where that direction
-        // meets the sun, the ghost = sun irradiance E (sim.lightColor, x the external sun visibility) x ratio, spread
-        // energy-conserving over a gaussian of angular radius r (the ghost is not in focus with the scene; the sun disc is
-        // 0.27 deg): L = E ratio exp(-theta^2 / r^2) / (pi r^2). The game HDR's sun disc (~6x the sky) is never read.
-        float3 srcDir=normalize(normalize(pin.PosC)+delta*(dir.x*gOptCameraSide-dir.y*gOptCameraUp));
-        float theta=2*asin(saturate(length(srcDir-gOptLightWorld)*.5));
-        float r=max(radians(gOptGhostSunBlur),.00465);
+        // Angular offsets are kept in screen axes (x right, y down, radians); UV = angle x gOptProjectionScale. The camera
+        // side axis (up x look) points LEFT (section 250c): right = -side, down = -up.
+        float3 right=-gOptCameraSide,down=-gOptCameraUp,view=normalize(pin.PosC);
+        float2 aCurve=float2(-dir.x,dir.y)*delta;
+        // section 251 (G-3b): WEDGE. Optically corrected visors taper (and tear-off / insert sheets sit tilted): two faces at
+        // angle alpha turn the twice-reflected light by ~2 n alpha, in ONE direction over the whole view (the regular ghost
+        // direction of the reference). gOptGhostWedge = alpha (deg), gOptGhostWedgeAngle = its screen direction (0 right,
+        // 90 up). Added to the curvature term of each layer, scaled with the layer's face distance.
+        float wa=radians(gOptGhostWedgeAngle);
+        float2 aWedge=2*gOptPCN*radians(gOptGhostWedge)*float2(cos(wa),-sin(wa));
+        // ASTIGMATISM: the ghost passes two extra curved reflections -> out of focus, elliptic (a visor is curved across far
+        // more than up / down). Stretch S = major / minor at the same area (r^2 kept), major axis at gOptGhostStretchAngle.
+        float sa=radians(gOptGhostStretchAngle);float2 major=float2(cos(sa),-sin(sa)),minor=float2(-major.y,major.x);
+        float stretch=sqrt(max(gOptGhostStretch,1));
+        float r=max(radians(gOptGhostSunBlur),.00465),ra=r*stretch,rb=r/stretch;
         float sunExternal=txOptSunVisibility.SampleLevel(samPointClamp,float2(.5,.5),0).r;
-        float3 ghostIn=gOptSun*sunExternal*(exp(-theta*theta/(r*r))/(3.14159265*r*r));
-        // section 250c (G-3d'): LAMP GHOSTS from the scene image inside known lamp regions. The CPU sends up to 16 screen
-        // rectangles of lamp boxes (night-emissive material meshes, light-series meshes, [LIGHT_n] points, headlights);
-        // a = 1 when used, x = condition weight. The ghost source point counts only inside one of them, and only its pixels
-        // brighter than gOptGhostLightThreshold x the frame mean (the bulbs, not the pole / lit wall in the box). Strength x
-        // gOptGhostLightGain = the night exposure compensation (the game's night is rendered 10^2-10^3 x brighter than
-        // physical relative to its lamps, section 250b). Occlusion is in the image itself. Scene mip = defocus.
-        {
-            float4 lampR[16]={gOptLR0,gOptLR1,gOptLR2,gOptLR3,gOptLR4,gOptLR5,gOptLR6,gOptLR7,gOptLR8,gOptLR9,gOptLR10,gOptLR11,gOptLR12,gOptLR13,gOptLR14,gOptLR15};
-            float4 lampW[16]={gOptLW0,gOptLW1,gOptLW2,gOptLW3,gOptLW4,gOptLW5,gOptLW6,gOptLW7,gOptLW8,gOptLW9,gOptLW10,gOptLW11,gOptLW12,gOptLW13,gOptLW14,gOptLW15};
-            float2 su=screenUV+off;float lw=0;
+        float3 Ls=gOptLightWorld-view;float2 sunA=float2(dot(Ls,right),dot(Ls,down));   // sun - view, screen angles
+        float4 lampR[16]={gOptLR0,gOptLR1,gOptLR2,gOptLR3,gOptLR4,gOptLR5,gOptLR6,gOptLR7,gOptLR8,gOptLR9,gOptLR10,gOptLR11,gOptLR12,gOptLR13,gOptLR14,gOptLR15};
+        float4 lampW[16]={gOptLW0,gOptLW1,gOptLW2,gOptLW3,gOptLW4,gOptLW5,gOptLW6,gOptLW7,gOptLW8,gOptLW9,gOptLW10,gOptLW11,gOptLW12,gOptLW13,gOptLW14,gOptLW15};
+        float lampT=max(optFrameLum()*gOptGhostLightThreshold,1e-4);
+        // section 251 (G-3c): LAYERS. k = 0: the visor's own pair (stack ratio). k = 1..gOptGhostTearoffs: the visor's outer
+        // face with tear-off sheet k's outer face, k x gOptGhostTearoffGap apart -> offset x (k gap / t); its colour = the
+        // sheet's hard / AR coating, one thin layer (n 1.45, d = gOptGhostCoatingNm x (1 + spread (k - 1))) on PET (1.65),
+        // Airy reflectance at 610 / 550 / 465 nm and this angle; lost twice through the sheets in front of it.
+        float3 ghostIn=0;
+        float sinC=sinI/1.45,cosC=sqrt(saturate(1-sinC*sinC));
+        [unroll]for(int k=0;k<5;k++) {
+            if(k>(int)gOptGhostTearoffs+.01)break;
+            float scale=k==0?1:k*gOptGhostTearoffGap/max(gOptThickness,1e-4);
+            float2 aK=(aCurve+aWedge)*scale;
+            float3 ratioK=ratio;
+            if(k>0) {
+                float d=gOptGhostCoatingNm*(1+gOptGhostCoatingSpread*(k-1));
+                float r1=(1-1.45)/(1+1.45),r2=(1.45-1.65)/(1.45+1.65);
+                float3 ph=4*3.14159265*1.45*d*cosC/float3(610,550,465);
+                float3 cs=cos(ph);
+                float3 Rf=(r1*r1+r2*r2+2*r1*r2*cs)/(1+r1*r1*r2*r2+2*r1*r2*cs);
+                ratioK=stackR1*Rf*pow(1-Rf,2*(k-1));
+            }
+            // sun (analytic): angular distance of the sun from this layer's source direction, in the ellipse axes
+            float2 dA=sunA-aK;
+            float u=dot(dA,major),v=dot(dA,minor);
+            float sunG=dot(gOptLightWorld,view)>0?exp(-(u*u/(ra*ra)+v*v/(rb*rb)))/(3.14159265*ra*rb):0;   // sun ahead only
+            float3 layerIn=gOptSun*sunExternal*sunG;
+            // lamps (scene image inside the lamp boxes), blurred along the major axis
+            float2 su=screenUV+aK*gOptProjectionScale;float lw=0;
             [unroll]for(int li=0;li<16;li++) {
                 if(lampW[li].a>.5 && all(su>=lampR[li].xy) && all(su<=lampR[li].zw))lw=max(lw,lampW[li].x);
             }
             if(lw>0) {
-                float3 src=optHDR(su,gOptGhostLightBlur);
-                float lum=dot(src,float3(.2126,.7152,.0722));
-                float t=max(optFrameLum()*gOptGhostLightThreshold,1e-4);
-                ghostIn+=src*saturate((lum-t)/t)*lw*gOptGhostLightGain;
+                float3 acc=0;float wsum=0;
+                int taps=stretch>1.01?5:1;
+                for(int ti=0;ti<taps;ti++) {
+                    float o=taps>1?(ti-2)*.5:0;
+                    float3 src=optHDR(su+major*o*ra*gOptProjectionScale,gOptGhostLightBlur);
+                    float lum=dot(src,float3(.2126,.7152,.0722));
+                    float w=exp(-o*o);
+                    acc+=src*saturate((lum-lampT)/lampT)*w;wsum+=w;
+                }
+                layerIn+=acc/wsum*lw*gOptGhostLightGain;
             }
+            ghostIn+=layerIn*ratioK;
         }
-        ghostResult=ghostIn*ratio*gOptGhostGain;
+        float2 off=(aCurve+aWedge)*gOptProjectionScale;
+        ghostResult=ghostIn*gOptGhostGain;
         result+=ghostResult;
         ghostPx=length(off/gOptInvTarget);
     }
