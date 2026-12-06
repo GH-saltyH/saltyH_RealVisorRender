@@ -111,6 +111,19 @@ float4 main(PS_IN pin) {
     float vFar=gEAFarDist>0 ? engineShadowVis(pin.PosC+L*gEAFarDist,L,L,1) : 1;
     float vOurs=vBVH*vFar;
     float dv=max(0,vOurs-vEng);
+    // section 242 (E-A1b): the other half of H2a on the E-1 cloth. Where the engine LEAKS sun (v_eng > v_ours: the helmet
+    // shell / visor frame shades the fabric at a scale its cascade cannot resolve) the additive pass could not darken
+    // (section 168) -> the fabric showed the engine's coarse shadow while the band showed the BVH one. Second draw with a
+    // MULTIPLY blend: the engine's sun-lit colour ~ S x (N.L x v_eng + a), wanted S x (N.L x v_ours + a); a = the ambient /
+    // other light relative to the full sun term (gEALeakAmbient). Multiply only (known blend semantics, never negative).
+    if(gEALeak>.5) {
+        if(vEng<=vOurs+1e-3)discard;
+        float nlL=saturate(dot(n0,L));
+        float a=max(gEALeakAmbient,1e-3);
+        float k=(nlL*vOurs+a)/(nlL*vEng+a);
+        k=lerp(1,k,saturate(gEALeakGain));
+        return float4(k,k,k,1);
+    }
 
     // cloth BRDF from the E-1 inputs: albedo = flat input x fleece detail tile (CSP txDetail multiplies the diffuse)
     float3 detail=gEAHasDetail>.5 ? txEADetail.Sample(samAnisotropic,dUV).rgb : 1;
@@ -137,8 +150,10 @@ float4 main(PS_IN pin) {
         l1=gEASun*source*gL1Norm*vOpen*albedo*gL1Gain;
     }
 
-    if(gEA1Debug>3.5) return float4(l1*gL1DebugGain,1);              // 4: L1 scatter only (x debug gain)
-    if(gEA1Debug>2.5) return float4(albedo/max(gEAAlbedo,1e-3)*saturate(dot(n,L))*.5,1);  // 3: fibre structure (lit as if fully sunlit)
+    if(gEA1Debug>3.5 && gEA1Debug<4.5) return float4(l1*gL1DebugGain,1);              // 4: L1 scatter only (x debug gain)
+    if(gEA1Debug>2.5 && gEA1Debug<3.5) return float4(albedo/max(gEAAlbedo,1e-3)*saturate(dot(n,L))*.5,1);  // 3: fibre structure (lit as if fully sunlit)
+    if(gEA1Debug>4.5) {float nlL=saturate(dot(n0,L));float a=max(gEALeakAmbient,1e-3);
+        return float4(vEng>vOurs?lerp(1,(nlL*vOurs+a)/(nlL*vEng+a),saturate(gEALeakGain)):1,dv>0?1:0,0,1);}   // 5: R leak factor (dark = removed) / G added
     if(gEA1Debug>1.5) return float4(added,1);                       // 2: the added light only
     if(gEA1Debug>.5) return float4(vBVH,vEng,vFar,1);               // 1: R BVH / G engine / B far occluders
     return float4(added+l1,1);

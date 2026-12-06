@@ -9,6 +9,30 @@ return function(d)
     local root=d.folder..'/texture/GLASS/E1_GEOMETRY/'
     local r=d.runtime
     local materials=dofile(root..'optics_materials.lua')
+    -- R-5b (TRAIL_REVIEW3 section 233): the reflected interior takes the materials of the DIRECT view, not the legacy bake
+    -- textures (grey rubber, striped fabric normal). Balaclava: E-1 keeps the authored knit txDiffuse / txNormal -> already
+    -- equal. Band: R1b black rubber (BAND_MAT). Fabric: E-1 CSP cloth with our flat input (or flat albedo) + flat normal.
+    local function reflMaterials()
+        if r.RAIN_VISOR_OPTICS_R5_MATERIALS==false then return {} end
+        local m={}
+        if r.RAIN_VISOR_LAYER_BAND_MAT~=false then m.band=true end
+        if r.RAIN_VISOR_LAYER_CSP_CLOTH==true then
+            local inputSet=math.floor((r.RAIN_VISOR_LAYER_CSP_INPUT or 0)+.5)
+            local a=inputSet>=1 and (r.RAIN_VISOR_LAYER_CSP_INPUT_ALBEDO or .125) or (r.RAIN_VISOR_LAYER_CSP_FLAT_ALBEDO or 0)
+            if a>0 then m.fabricTxD=vec3(a,a*.98,a*.95) end
+            m.fabricFlatNormal=inputSet>=1 or r.RAIN_VISOR_LAYER_CSP_CLEAN_NORMAL~=false
+            -- section 235: E-1 input set 1 / 2 = fleece txDetail + txNormalDetail tiled by detailUVMultiplier
+            if inputSet>=1 and r.RAIN_VISOR_OPTICS_R5_FABRIC_DETAIL~=false then
+                local fx=d.folder..'/texture/GLASS/FX/'
+                m.fabricDetail=fx..(inputSet==2 and 'fabric_fleece_detail_v4.dds' or 'fabric_fleece_detail.dds')
+                m.fabricNormalDetail=fx..(inputSet==2 and 'fabric_fleece_pbr_v4.dds' or 'fabric_fleece_pbr_v3.dds')
+                m.detailScale=r.RAIN_VISOR_LAYER_CSP_DETAIL_SCALE or 18
+                -- nePBR: pbNormalDetailPBRMults.x (.5) x |detailNormalBlend| (E-A2 uses the same), x our reflection slider
+                m.detailNormalK=.5*(r.RAIN_VISOR_LAYER_CSP_DETAIL_INTENSITY or 1)*(r.RAIN_VISOR_OPTICS_R5_FABRIC_NORMAL or 1)
+            end
+        end
+        return m
+    end
     local shaders={}
     local function shader(name)
         if not shaders[name] then
@@ -99,6 +123,8 @@ return function(d)
         bindScene(p,pose)
         p.textures.txOptVisorNormal=d.folder..'/texture/GLASS/FX/int_txNormal.dds'
         if pass==0 then p.textures.txOptBandDiffuse=d.folder..'/texture/GLASS/FX/ext_txBand.png' end   -- section 217 crossing
+        p.values.gOptDetailOn=0;p.values.gOptDetailScale=1;p.values.gOptFlatColor=vec3(1,1,1)   -- section 235 defaults
+        p.values.gOptNormalUVScale=1;p.values.gOptNormalK=1
         if id then
             local material=materials[files[id]]
             p.values.gOptMaterialID=id
@@ -107,9 +133,23 @@ return function(d)
                 p.textures.txOptMaps=root..(material.txMaps or material.txNormal or 'neutral_normal.png')
                 p.values.gOptHasMaps=material.txMaps and 1 or 0
                 p.values.gOptMaterialSpecular=math.max(property(d.editor(names[id]).targetMesh,'ksSpecular',0),0)
+                local rm=id==3 and reflMaterials() or {}
+                if id==3 and rm.fabricFlatNormal then   -- R-5b (section 233): E-1 flat normal, cloth (no Blinn)
+                    p.textures.txOptNormal=root..'neutral_normal.png';p.textures.txOptMaps=root..'neutral_normal.png'
+                    p.values.gOptHasMaps=0;p.values.gOptMaterialSpecular=0
+                    if rm.fabricNormalDetail then   -- section 235: the fleece normal detail instead of flat
+                        p.textures.txOptNormal=rm.fabricNormalDetail
+                        p.values.gOptNormalUVScale=rm.detailScale
+                        p.values.gOptNormalK=rm.detailNormalK/math.max(r.RAIN_VISOR_OPTICS_MATERIAL_NORMAL or 1,1e-3)
+                    end
+                end
+            end
+            local rm2=pass==2 and id==3 and reflMaterials() or {}
+            if pass==2 and rm2.fabricDetail and rm2.fabricTxD then   -- section 235: flat input x fleece detail
+                p.values.gOptDetailOn=1;p.values.gOptDetailScale=rm2.detailScale;p.values.gOptFlatColor=rm2.fabricTxD
             end
             if pass==2 then
-                p.textures.txOptDiffuse=root..material.txDiffuse
+                p.textures.txOptDiffuse=rm2.fabricDetail and rm2.fabricTxD and rm2.fabricDetail or root..material.txDiffuse
                 p.textures.txOptMaps=root..(material.txMaps or material.txDiffuse)
                 p.values.gOptHasMaps=material.txMaps and 1 or 0
                 p.values.gOptRoughness=math.sqrt(2/(math.max(property(d.editor(names[id]).targetMesh,'ksSpecularEXP',16),0)+2))
@@ -166,6 +206,10 @@ return function(d)
                 if labels then labels[#key]=name..' material specular' end
             end
         end
+        local rmk=reflMaterials()
+        key[#key+1]='R5b-'..tostring(rmk.fabricFlatNormal==true)..'-'..tostring(rmk.fabricDetail or '')..'-'..q(rmk.detailScale or 0)
+            ..'-'..q(rmk.detailNormalK or 0)..'-'..q(rmk.fabricTxD and rmk.fabricTxD.x or 0)   -- sections 233, 235
+        if labels then labels[#key]='Reflected fabric flat normal (R-5b)' end
         return table.concat(key,'|'),neutralEye,key,labels
     end
     function st:startBake(sim,pose,key,neutralEye)
@@ -569,7 +613,7 @@ return function(d)
     -- direct-bake texel (visorOpticsSunVis.hlsl). Native ksDiffuse / ksSpecular / sunSpecular of the fill meshes are set
     -- to 0 at runtime only (authored values untouched, restored when off / rebaking); ksAmbient stays as the residual
     -- multi-bounce floor.
-    local NATIVE_SUN_KEYS={'ksDiffuse','ksSpecular','sunSpecular'}
+    local NATIVE_SUN_KEYS={'ksDiffuse','ksSpecular','sunSpecular','ksAmbient'}   -- ksAmbient: section 236 keep factor
     local function h2Active()
         return r.RAIN_VISOR_LAYER_H2_SUN~=false and r.RAIN_VISOR_LAYER_H1_FILL~=false and r.RAIN_VISOR_OPTICS_ENABLED~=false
     end
@@ -812,10 +856,28 @@ return function(d)
         end
         self.nativeSunOff=false
     end
+    -- section 234: night handover. Zeroing ksDiffuse also kills the engine's DYNAMIC lights on these meshes (LightingFX:
+    -- track / car lights use ksDiffuse too), and our fill pass cannot draw them -> after the bake the housing went black at
+    -- night. Share of the sun drawn by us = smoothstep of the sun luminance; the native terms keep (1 - share) of their
+    -- authored value (all lights, incl. the weak night sun / moon), our sun term is scaled by share: day = ours, night = engine.
+    function st:sunShare()
+        if r.RAIN_VISOR_LAYER_H2_NIGHT_HANDOVER==false then return 1,0 end
+        local c=ac.getSim().lightColor
+        local lum=.2126*c.r+.7152*c.g+.0722*c.b
+        local lo=r.RAIN_VISOR_LAYER_H2_NIGHT_LUM_LO or .05
+        local hi=math.max(r.RAIN_VISOR_LAYER_H2_NIGHT_LUM_HI or .5,lo+1e-3)
+        local t=math.max(0,math.min(1,(lum-lo)/(hi-lo)))
+        return math.floor((t*t*(3-2*t))*50+.5)/50,lum   -- quantized: fewer material writes
+    end
     function st:applyNativeSun()
         local now=os.clock()
         if self.nativeSunOff and now-(self.nativeSunCheck or -1e9)<.5 then return end
         self.nativeSunCheck=now
+        local share,lum=self:sunShare();self.sunShareValue=share;self.sunLum=lum
+        local keep=1-share
+        -- section 236: the engine ambient (txD x ksAmbient x ambient colour) knows neither the shell nor the opening -> the
+        -- interior stays uniformly lit under a bright night ambient. Keep factor (A/B; H1 fill = the occluded replacement).
+        local ambKeep=math.max(0,r.RAIN_VISOR_LAYER_H2_AMBIENT_KEEP or 1)
         for _,id in ipairs(FILL_IDS) do
             local name=names[id];local e=d.editor(name)
             local ref=e and e.targetMesh
@@ -824,16 +886,19 @@ return function(d)
                 if s and not rawequal(s.ref,ref) then   -- model reloaded: the old reference is gone
                     nativeSaved[name]=nil;s=nil
                 end
-                if not s then s={ref=ref,values={}};nativeSaved[name]=s end
+                if not s then s={ref=ref,values={},set={}};nativeSaved[name]=s end
+                s.set=s.set or {}
                 for _,key in ipairs(NATIVE_SUN_KEYS) do
                     local ok,current=pcall(getProp,ref,key)
                     if ok and type(current)=='number' then
-                        -- first time, or the material editor re-applied its value: that value is the authored one
-                        if s.values[key]==nil or math.abs(current)>1e-6 then
+                        -- first time, or the material editor re-applied its value (differs from what we set): authored
+                        if s.values[key]==nil or (s.set[key]~=nil and math.abs(current-s.set[key])>1e-5) then
                             local authored=e.values and e.values[key] and type(e.values[key].value)=='number' and e.values[key].value
                             s.values[key]=authored or current
                         end
-                        if math.abs(current)>1e-6 then pcall(function() ref:setMaterialProperty(key,0) end) end
+                        local target=s.values[key]*(key=='ksAmbient' and ambKeep or keep)   -- section 234 / 236
+                        if math.abs(current-target)>1e-5 then pcall(function() ref:setMaterialProperty(key,target) end) end
+                        s.set[key]=target
                     end
                 end
             end
@@ -907,13 +972,90 @@ return function(d)
     end
     -- H1 OPENING FILL draw (TRAIL_REVIEW3 section 114): the native housing meshes again, ADDITIVE, with only the opening
     -- light the engine's uniform ambient cannot know (visorHousingFill.hlsl). Called from the glass 'pre' stack.
+    -- N-1 NIGHT OCCLUSION (section 239): native housing colour x opening visibility at night (multiply, before the fill).
+    -- Night weight from the sun luminance (same LO / HI as the section 234 handover, independent of its toggle).
+    function st:nightWeight()
+        local c=ac.getSim().lightColor
+        local lum=.2126*c.r+.7152*c.g+.0722*c.b
+        local lo=r.RAIN_VISOR_LAYER_H2_NIGHT_LUM_LO or .05
+        local hi=math.max(r.RAIN_VISOR_LAYER_H2_NIGHT_LUM_HI or .5,lo+1e-3)
+        local t=math.max(0,math.min(1,(lum-lo)/(hi-lo)))
+        return 1-t*t*(3-2*t)
+    end
+    function st:drawNightOcclusion(sim,pose,inverse,target)
+        self.nightDraws=0
+        local debug=r.RAIN_VISOR_LAYER_NIGHT_OCC_DEBUG==true
+        local w=self:nightWeight()*math.max(0,r.RAIN_VISOR_LAYER_NIGHT_OCC or 1)
+        self.nightWeightValue=w
+        if r.RAIN_VISOR_LAYER_NIGHT_OCC_ON==false or (w<.005 and not debug) then return end
+        self.nightParams=self.nightParams or {}
+        for _,id in ipairs(FILL_IDS) do
+            local e=d.editor(names[id])
+            if e and e.targetMesh and #e.targetMesh==1 and e.visible~=false then   -- E-1 cloth meshes included
+                local ref=e.targetMesh
+                local p=self.nightParams[id]
+                if not p then
+                    p={async=true,transform='original',mesh=ref,shader=shader('visorHousingOcclusion'),textures={},values={}}
+                    self.nightParams[id]=p
+                end
+                p.mesh=ref
+                p.textures.txFillHit=self.dirHit;p.textures.txFillSurface=self.dirSurface;p.textures.txFillAO=self.aoDA
+                local v=p.values
+                v.gOptEye=sim.cameraPosition;v.gOptPose=pose;v.gOptPoseInverse=inverse
+                v.gOptBakePose=self.bakePose;v.gOptBakeEye=self.bakeEye;v.gOptBakeView=self.view;v.gOptBakeProjection=self.projection
+                v.gOptBakeScale=target.x/(self.w or 512);v.gFillWiden=self.fillWiden or 1.6;v.gFillID=id
+                v.gNightWeight=math.min(w,1);v.gNightRef=r.RAIN_VISOR_LAYER_NIGHT_OCC_REF or .5
+                v.gNightFloor=r.RAIN_VISOR_LAYER_NIGHT_OCC_FLOOR or .1;v.gNightDebug=debug and 1 or 0
+                render.setBlendMode(debug and render.BlendMode.Opaque or render.BlendMode.BlendMultiply)
+                render.setDepthMode(render.DepthMode.ReadOnlyLessEqual);render.setCullMode(render.CullMode.None)
+                local visible=ref:isVisible(1)
+                local ok,result=pcall(function() ref:setVisible(true,false);return render.mesh(p) end)
+                ref:setVisible(visible,false)
+                if not ok then error(result) end
+                if result~=false then self.nightDraws=self.nightDraws+1 end
+            end
+        end
+    end
     function st:drawFill()
         if r.RAIN_VISOR_LAYER_H1_FILL==false or not self.fillReady or not self.ready then return end
         local sim=ac.getSim();local pose=d.pose();if not pose then return end
         local inverse=pose:inverse();local target=render.getRenderTargetSize()
+        local okN,errN=pcall(self.drawNightOcclusion,self,sim,pose,inverse,target)
+        self.nightError=not okN and tostring(errN) or nil
         local debug=math.floor((r.RAIN_VISOR_LAYER_H1_DEBUG or 0)+.5)
         self.fillParams=self.fillParams or {}
         self.fillDraws=0
+        -- section 237 (SS-1): half-res copy of the current frame for the screen-space gloss (A = far mask)
+        local ssOn=r.RAIN_VISOR_LAYER_SS_GLOSS~=false
+        local ssReady=false
+        if ssOn then
+            local w,h=math.max(1,math.floor(target.x/2)),math.max(1,math.floor(target.y/2))
+            if not self.ssScene or self.ssW~=w or self.ssH~=h then
+                if self.ssScene then self.ssScene:dispose() end
+                self.ssScene=canvas(w,h,7);self.ssScene:setName('H1 screen-space gloss source (section 237)');self.ssW,self.ssH=w,h
+            end
+            local near=math.max(sim.cameraClipNear or .05,.001)
+            local ok,res=pcall(function()
+                local done=self.ssScene:updateSceneWithShader({async=true,blendMode=render.BlendMode.Opaque,
+                    textures={txInput='dynamic::hdr',txDepthIn='dynamic::depth'},
+                    values={gNear=near,gFar=math.max(sim.cameraClipFar or 5000,near+1),
+                        gReversed=r.RAIN_DYNAMIC_SHOT_TONE_FRAME_DEPTH_REVERSED and 1 or 0,
+                        gMinDepth=math.max(r.RAIN_VISOR_LAYER_SS_MIN_DEPTH or 1.5,.05)},shader=[[
+                    float4 main(PS_IN pin) {
+                        float d=txDepthIn.SampleLevel(samPointClamp,pin.Tex,0).r;
+                        if(gReversed>.5)d=1-d;
+                        float z=d>.99999?10000:gNear*gFar/max(gFar-d*(gFar-gNear),1e-7);
+                        return float4(max(txInput.SampleLevel(samLinearClamp,pin.Tex,0).rgb,0),saturate((z-gMinDepth)/gMinDepth));
+                    }]]})
+                if done==false then return false end
+                return self.ssScene:mipsUpdate()~=false
+            end)
+            ssReady=ok and res==true
+            if ssReady then self.ssReadyFrame=sim.frame end   -- section 238: the reflection's gloss reads it in 'post'
+            self.ssStatus=ok and (ssReady and 'ready' or 'pending') or ('error: '..tostring(res))
+        end
+        local side=sim.cameraUp:clone():cross(sim.cameraLook):normalize()
+        local tanY=math.tan(math.rad(sim.cameraFOV)*.5)
         for _,id in ipairs(FILL_IDS) do
             local e=d.editor(names[id])
             if e and e.targetMesh and #e.targetMesh==1 and e.visible~=false and not cspActive(names[id]) then   -- section 131
@@ -954,6 +1096,15 @@ return function(d)
                 v.gFillSpec=(id==2) and (r.RAIN_VISOR_LAYER_H1_SPEC_BAND or 0.22) or (id==1) and (r.RAIN_VISOR_LAYER_H1_SPEC or 1.0) or 0.0
                 v.gFillVisK=r.RAIN_VISOR_LAYER_H1_VIS_K or 1.27
                 v.gFillBent=r.RAIN_VISOR_LAYER_H1_BENT or 1.0
+                -- section 237 (SS-1): screen-space gloss (frame + band) along R, cubemap fallback
+                local ss=ssReady and v.gFillSpec>0
+                p.textures.txFillScene=ss and self.ssScene or false
+                v.gSSOn=ss and 1 or 0
+                v.gSSSide=side;v.gSSUp=sim.cameraUp;v.gSSLook=sim.cameraLook
+                v.gSSTan=tanY;v.gSSAspect=target.x/math.max(target.y,1)
+                v.gSSMipBias=r.RAIN_VISOR_LAYER_SS_MIP_BIAS or 1.5
+                v.gSSGain=r.RAIN_VISOR_LAYER_SS_GAIN or 1.0
+                v.gSSEdge=r.RAIN_VISOR_LAYER_SS_EDGE or .08
                 v.gFillDebug=debug
                 v.gFillWiden=self.fillWiden or 1.6
                 v.gFillGamma=r.RAIN_VISOR_LAYER_H1_GAMMA or 1.0
@@ -983,7 +1134,9 @@ return function(d)
                 v.gH2HasMaps=maps and 1 or 0
                 v.gH2ExternalReady=(sunOn and self.sunReady) and 1 or 0
                 local sunGain=r.RAIN_VISOR_LAYER_H2_SUN_GAIN or 1.0
-                v.gH2Sun=rgb(sim.lightColor.r*sunGain,sim.lightColor.g*sunGain,sim.lightColor.b*sunGain)
+                -- section 234: our sun x the share not handed back to the engine (night: the native terms carry all lights)
+                local share=self.nativeSunOff and (self.sunShareValue or 1) or 1
+                v.gH2Sun=rgb(sim.lightColor.r*sunGain*share,sim.lightColor.g*sunGain*share,sim.lightColor.b*sunGain*share)
                 v.gH2LightW=(-sim.lightDirection):normalize()
                 v.gH2Exp=exponent
                 v.gH2SunSpec=math.max(property(ref,'sunSpecular',0),0)
@@ -1173,10 +1326,24 @@ return function(d)
                 v.gEANormalFlipY=r.RAIN_VISOR_LAYER_EA2_FLIP_Y==true and 1 or 0
                 v.gEAOcclusion=ea2 and (r.RAIN_VISOR_LAYER_EA2_OCCLUSION or 1) or 0
                 v.gEASheenNVFloor=ea2 and (r.RAIN_VISOR_LAYER_EA2_NV_FLOOR or .25) or 0
-                render.setBlendMode(debug>0 and render.BlendMode.Opaque or render.BlendMode.BlendAdd)
+                -- section 242 (E-A1b): multiply draw first (engine sun removed where the helmet shades the cloth), then the
+                -- additive E-A1. Off at night (the sun / ambient ratio the factor assumes no longer holds).
+                local leakGain=(r.RAIN_VISOR_LAYER_EA1_LEAK_GAIN or 1)*(1-self:nightWeight())
+                local leak=r.RAIN_VISOR_LAYER_EA1_LEAK~=false and debug==0 and leakGain>.005
+                v.gEALeakAmbient=r.RAIN_VISOR_LAYER_EA1_LEAK_AMBIENT or .25
+                v.gEALeakGain=leakGain
                 render.setDepthMode(render.DepthMode.ReadOnlyLessEqual);render.setCullMode(render.CullMode.None)
                 local visible=ref:isVisible(1)
-                local ok,result=pcall(function() ref:setVisible(true,false);return render.mesh(p) end)
+                local ok,result=pcall(function()
+                    ref:setVisible(true,false)
+                    if leak then
+                        v.gEALeak=1;render.setBlendMode(render.BlendMode.BlendMultiply)
+                        if render.mesh(p)==false then return false end
+                    end
+                    v.gEALeak=0
+                    render.setBlendMode(debug>0 and render.BlendMode.Opaque or render.BlendMode.BlendAdd)
+                    return render.mesh(p)
+                end)
                 ref:setVisible(visible,false)
                 if not ok then error(result) end
                 if result~=false then drawn=drawn+1 end
@@ -1238,7 +1405,7 @@ return function(d)
             end
         end
         self.sunA=self.sunA or canvas(1,1,1);self.sunB=self.sunB or canvas(1,1,1)
-        if not self.sunReady then self.sunA:clear(rgbm(self.externalShadow,self.externalShadow,self.externalShadow,1)) end
+        if not self.sunReady then self.sunA:clear(rgbm(self.externalShadow,self.externalShadow,1,1)) end   -- B = probe world shadow (section 231b): 1 until measured
         if not ready(self.sunB:updateSceneWithShader({async=true,blendMode=render.BlendMode.Opaque,shader=shader('visorOpticsSun'),
             textures={txOptDepth='dynamic::depth',txOptPrevious=self.sunA,txOptProbe=self.probeReady and self.probeShot or false,
                 txOptProbeExpected=self.probeReady and self.probeExpected or false},values={gOptExternalShadow=self.externalShadow,
@@ -1289,12 +1456,46 @@ return function(d)
         local worldUp=inverse:transformVector(vec3(0,1,0)):normalize()
         local sun=rgb(sim.lightColor.r,sim.lightColor.g,sim.lightColor.b)
         local tint=stack.tintRatio()   -- section 229: visor stack T(active) / T(clear) (was TINT_R/G/B)
+        -- R-5a (section 230): ksDiffuse of each traced mesh (hit id 1..8; the saved original when H2a zeroed it at runtime)
+        local kd,ka={},{}
+        local refl=reflMaterials()   -- R-5b (section 233)
+        for i=1,8 do
+            local e=d.editor(names[i]);local ok=e and e.targetMesh and #e.targetMesh==1
+            kd[i]=ok and math.max(propertyFast(e.targetMesh,'ksDiffuse',.4),0) or .4
+            ka[i]=ok and math.max(propertyFast(e.targetMesh,'ksAmbient',.4),0) or .4
+        end
+        -- section 238: the direct view's H1 gloss keys for the reflected frame (1) / band (2): ksSpecular x spec gain, mip
+        local gloss={}
+        for i=1,2 do
+            local e=d.editor(names[i]);local ok=e and e.targetMesh and #e.targetMesh==1
+            local ks=ok and math.max(propertyFast(e.targetMesh,'ksSpecular',0),0) or 0
+            local exponent=ok and math.max(propertyFast(e.targetMesh,'ksSpecularEXP',16),0) or 16
+            local mip=math.min(math.max(math.sqrt(2/(exponent+2))*7,0),7)
+            if i==2 and (r.RAIN_VISOR_LAYER_BAND_GLOSS_MIP or -1)>=0 then mip=r.RAIN_VISOR_LAYER_BAND_GLOSS_MIP end
+            local gain=i==2 and (r.RAIN_VISOR_LAYER_H1_SPEC_BAND or .22) or (r.RAIN_VISOR_LAYER_H1_SPEC or 1)
+            gloss[i]={k=ks*gain,mip=mip}
+        end
+        -- R-5c (section 243): L1 SH irradiance of the cubemap for the reflected interior's ambient (4 x 1, every frame)
+        local envSH=r.RAIN_VISOR_OPTICS_ENV_SH~=false
+        if envSH then
+            self.envSHCanvas=self.envSHCanvas or canvas(4,1,1)
+            self.envSHParams=self.envSHParams or {async=true,blendMode=render.BlendMode.Opaque,shader=shader('visorEnvSH'),textures={},values={}}
+            self.envSHParams.values.gEnvMip=r.RAIN_VISOR_OPTICS_ENV_SH_MIP or 5
+            local ok,res=pcall(function() return self.envSHCanvas:updateSceneWithShader(self.envSHParams) end)
+            envSH=ok and res~=false
+            self.envSHStatus=ok and (envSH and 'ready' or 'pending') or ('error: '..tostring(res))
+        else self.envSHStatus='off (6 cubemap taps)' end
+        local glossOn=r.RAIN_VISOR_OPTICS_R5_GLOSS~=false and r.RAIN_VISOR_LAYER_H1_FILL~=false
+        local ssNow=glossOn and r.RAIN_VISOR_LAYER_SS_GLOSS~=false and self.ssScene and self.ssReadyFrame==sim.frame
+        local camSide=sim.cameraUp:clone():cross(sim.cameraLook):normalize()
         if self.ready and r.RAIN_VISOR_OPTICS_TIER>=1 then
             if M('Glass/E7/reflection sun (BVH)',self.updateReflSun,self,pose)==false then self.reflSunReady=false end   -- section 220
             self.lighting=self.lighting or {async=true,blendMode=render.BlendMode.Opaque,shader='#define OPT_LIGHTING 1\n'..shader('rainVisorOptics'),textures={},values={}}
             local p=self.lighting;p.textures={txOptHit=self.hit,txOptSurface=self.surface,txOptMaterial=self.material,
                 txOptSH=self.shA,txOptAO=self.aoA,txOptSunVisibility=self.sunA,txOptScene=scene,txOptGlass=self.glass,
-                txOptReflSun=self.reflSunReady and self.reflSunA or false,}   -- section 220
+                txOptReflSun=self.reflSunReady and self.reflSunA or false,   -- section 220
+                txOptSSScene=ssNow and self.ssScene or false,   -- section 238
+                txOptEnvSH=envSH and self.envSHCanvas or false}   -- section 243
             p.values={gOptLocalLight=localLight,gOptSun=sun,gOptTint=tint,gOptPose=pose,
                 gOptOpeningLocal=opening,gOptWorldUpLocal=worldUp,
                 gOptOpeningCosLo=r.RAIN_VISOR_LAYER_SHADOW_COS_LO or -.05,
@@ -1304,10 +1505,40 @@ return function(d)
                 gOptSky=sim.skyColor or rgb(1,1,1),gOptHorizon=sim.horizonColor or sim.fogColor or rgb(1,1,1),
                 gOptSceneMaxMip=maxMip,gOptAmbient=r.RAIN_VISOR_OPTICS_AMBIENT,gOptAmbientAO=r.RAIN_VISOR_OPTICS_AMBIENT_AO,
                 gOptBounce=r.RAIN_VISOR_LAYER_SUN_BOUNCE,
+                -- R-5a (section 230): interior lighting = the direct-view housing (shared H1 keys)
+                gOptR5=r.RAIN_VISOR_OPTICS_R5_LIGHT~=false and 1 or 0,
+                -- R-5b (section 233): direct-view materials on the reflected band / fabric
+                gOptBandMat=refl.band and 1 or 0,gOptBandAlbedo=r.RAIN_VISOR_LAYER_BAND_ALBEDO or .045,
+                gOptBandRough=r.RAIN_VISOR_LAYER_BAND_ROUGH or .09,gOptBandF0=r.RAIN_VISOR_LAYER_BAND_F0 or .04,
+                -- section 235: with the detail baked the material already holds flat x detail -> no override
+                gOptFabricFlat=(refl.fabricTxD and not refl.fabricDetail) and 1 or 0,gOptFabricTxD=refl.fabricTxD or vec3(),
+                gOptKdA=vec4(kd[1],kd[2],kd[3],kd[4]),gOptKdB=vec4(kd[5],kd[6],kd[7],kd[8]),
+                gOptKaA=vec4(ka[1],ka[2],ka[3],ka[4]),gOptKaB=vec4(ka[5],ka[6],ka[7],ka[8]),
+                -- section 236: the reflection's engine ambient follows the housing's native ksAmbient keep factor
+                gOptEngineAmbientK=(r.RAIN_VISOR_OPTICS_ENGINE_AMBIENT or 1)*math.max(0,r.RAIN_VISOR_LAYER_H2_AMBIENT_KEEP or 1),
+                gOptEnvGain=r.RAIN_VISOR_OPTICS_ENV_GAIN or 1,   -- own gain: H1 (direct view) may be 0 in the user's ini
+                gOptEnvMip=r.RAIN_VISOR_LAYER_H1_MIP or 3,
+                gOptEnvSHOn=envSH and 1 or 0,gOptEnvChroma=r.RAIN_VISOR_OPTICS_ENV_CHROMA or .35,   -- section 243
+                gOptEnvVisK=r.RAIN_VISOR_LAYER_H1_VIS_K or 1.27,gOptEnvBent=r.RAIN_VISOR_LAYER_H1_BENT or 1,
                 gOptBounceBase=r.RAIN_VISOR_LAYER_BOUNCE_BASE or .29,
                 gOptReflSunOn=self.reflSunReady and 1 or 0,gOptReflSunMaxMip=(self.reflSunMips or 1)-1,   -- section 220
                 gOptBounceEntryK=r.RAIN_VISOR_OPTICS_BOUNCE_ENTRY_K or 4,
                 gOptReflTrackShadow=r.RAIN_VISOR_OPTICS_REFL_TRACK_SHADOW==true and 1 or 0,   -- section 223
+                -- section 231: world shadows from the engine shadow map beyond the screen-space ray's reach
+                gOptWorldShadowOn=r.RAIN_VISOR_OPTICS_REFL_WORLD_SHADOW~=false and 1 or 0,
+                gOptWorldShadowKnee=r.RAIN_VISOR_OPTICS_WORLD_SHADOW_KNEE or .5,   -- section 231b: probe knee
+                gOptWorldShadowMapOn=r.RAIN_VISOR_OPTICS_REFL_WORLD_SHADOW_MAP~=false and 1 or 0,   -- section 231c: default on
+                gOptWorldShadowClouds=r.RAIN_VISOR_OPTICS_REFL_WORLD_SHADOW_CLOUDS~=false and 1 or 0,   -- section 231d
+                -- section 231e: own offset (was SS_RANGE 2 m -> the point left cascade 0 and the edge smeared ahead);
+                -- .35 m = just outside the shell (E-A1 EA1_FAR)
+                gOptWorldShadowSkip=r.RAIN_VISOR_OPTICS_WORLD_SHADOW_SKIP or .35,
+                -- section 238: environment gloss on the reflected frame / band (+ section 237 screen-space frame)
+                gOptGlossOn=glossOn and 1 or 0,gOptGlossFrame=gloss[1].k,gOptGlossBand=gloss[2].k,
+                gOptGlossMipFrame=gloss[1].mip,gOptGlossMipBand=gloss[2].mip,
+                gOptSSOn=ssNow and 1 or 0,gOptSSSide=camSide,gOptSSUp=sim.cameraUp,gOptSSLook=sim.cameraLook,
+                gOptSSTan=math.tan(math.rad(sim.cameraFOV)*.5),gOptSSAspect=d.width()/math.max(d.height(),1),
+                gOptSSMipBias=r.RAIN_VISOR_LAYER_SS_MIP_BIAS or 1.5,gOptSSGain=r.RAIN_VISOR_LAYER_SS_GAIN or 1,
+                gOptSSEdge=r.RAIN_VISOR_LAYER_SS_EDGE or .08,
                 gOptFrameBackOn=r.RAIN_VISOR_OPTICS_FRAME_BACK_DARK~=false and 1 or 0,   -- section 218
                 gOptFrameBackAlbedo=r.RAIN_VISOR_OPTICS_FRAME_BACK_ALBEDO or .03,
                 gOptDebug=r.RAIN_VISOR_OPTICS_DEBUG}
@@ -1411,15 +1642,15 @@ return function(d)
         end
         for _,s in ipairs({
             {'Tier: 0 off / 1 interior / 2 + ghosts','TIER',0,2,'%.0f'},
-            {'Debug mode','DEBUG',0,30,'%.0f'},
+            {'Debug mode','DEBUG',0,33,'%.0f'},
             {'Ghost debug display gain (17)','DEBUG_GAIN',1,20,'%.1f'},
             {'Ghost effect multiplier (x ghost gain; tier 2)','EFFECT_GAIN',0,20,'%.2f'},
             {'Bright source / scene mean threshold','BRIGHT_RELATIVE',1,10,'%.2f'},
             {'Bake width','WIDTH',128,4096,'%.0f px'}, {'Trace range','TRACE_RANGE',.1,3,'%.2f m'},
             {'Material normal influence (estimated lighting)','MATERIAL_NORMAL',0,2,'%.2f'},
             {'Printed band transmission (glass: visor stack)','BAND_TRANSMISSION',0,1,'%.2f'},
-            {'Interior ambient fill (AO weighted)','AMBIENT',0,2,'%.2f'}, {'Reflection gain','REFLECTION_GAIN',0,10,'%.2f'},
-            {'Ambient AO weighting','AMBIENT_AO',0,1,'%.2f'},
+            {'Old ambient fill (R-5a off only)','AMBIENT',0,2,'%.2f'}, {'Reflection gain','REFLECTION_GAIN',0,10,'%.2f'},
+            {'Old ambient AO weighting (R-5a off only)','AMBIENT_AO',0,1,'%.2f'},
             {'Interior sun bounce (indirect)','RAIN_VISOR_LAYER_SUN_BOUNCE',0,1,'%.2f'},
             {'Indirect sun base (shaded, open hemisphere)','RAIN_VISOR_LAYER_BOUNCE_BASE',0,1,'%.2f'},
             {'Internal double-image gain','DOUBLE_GAIN',0,5,'%.2f'},
@@ -1428,6 +1659,8 @@ return function(d)
             {'Ghost shift','GHOST_SHIFT',0,100,'%.1f px'}, {'Ghost blur MIP','GHOST_MIP',0,8,'%.2f'},
             {'Bright source HDR threshold','GHOST_THRESHOLD',0,100,'%.2f'},
             {'Shadow probe calibration','SHADOW_PROBE_GAIN',.1,4,'%.2f'},
+            {'  probe world shadow knee (fallback; probe below this = full shade; section 231b)','WORLD_SHADOW_KNEE',.05,1,'%.2f'},
+            {'  world shadow lookup offset toward the sun (m; section 231e)','WORLD_SHADOW_SKIP',.1,2,'%.2f'},
         }) do
             local key=s[2]:match('^RAIN_') and s[2] or 'RAIN_VISOR_OPTICS_'..s[2]
             local value,edit=ui.slider(s[1],r[key],s[3],s[4],s[5])
@@ -1436,7 +1669,16 @@ return function(d)
         -- R-1' (section 215): eye lens (pupil bundle) for the reflection, auto pupil, composite after V-D
         ui.separator();ui.text("R-1' eye lens (reflection only; TRAIL_REVIEW3 section 215)")
         for _,item in ipairs({{'Reflection sun (BVH per texel) + screen-space shadow ray (halo / chassis; section 222)','SS_SHADOW'},
-            {'  + track raycast shadow (camera point; section 223)','REFL_TRACK_SHADOW'},{'Auto pupil (Moon-Spencer)','PUPIL_AUTO'},{'Frame back face = dark shell inside (section 218)','FRAME_BACK_DARK'},
+            {'  + world shadow per texel from the engine shadow map, finest cascade (grandstand / buildings; section 231d)','REFL_WORLD_SHADOW_MAP'},
+            {'    + cloud shadow (template, coarse; section 231d)','REFL_WORLD_SHADOW_CLOUDS'},
+            {'  + world shadow fallback when the map is off: engine-lit probe, one value (section 231b)','REFL_WORLD_SHADOW'},
+            {'  + track raycast shadow (camera point; section 223)','REFL_TRACK_SHADOW'},
+            {'Auto pupil (Moon-Spencer)','PUPIL_AUTO'},{'Frame back face = dark shell inside (section 218)','FRAME_BACK_DARK'},
+            {'R-5c environment ambient = smooth SH irradiance (off = old 6 cubemap taps; section 243)','ENV_SH'},
+            {'R-5b reflected frame / band environment gloss (= direct view H1 gloss + screen-space; section 238)','R5_GLOSS'},
+            {'R-5a interior lighting = direct-view housing (cubemap x SH, txD x ksDiffuse; off = old frameLum; section 230)','R5_LIGHT'},
+            {'R-5b reflected band / fabric = direct-view materials (black rubber GGX, CSP cloth input; section 233)','R5_MATERIALS'},
+            {'  + fabric fleece detail (E-1 txDetail / txNormalDetail tiles; section 235)','R5_FABRIC_DETAIL'},
             {'R-3 exterior through the escaping reflected rays (cubemap; section 227)','EXTERIOR'}}) do
             local key='RAIN_VISOR_OPTICS_'..item[2];local on=r[key]~=false
             if ui.checkbox(item[1],on) then r[key]=not on;changed=true end
@@ -1444,7 +1686,7 @@ return function(d)
         for _,s in ipairs({{'  manual pupil','PUPIL_MM',1,8,'%.1f mm',3},{'  min pupil','PUPIL_MIN_MM',1,8,'%.1f mm',2},
             {'  max pupil','PUPIL_MAX_MM',1,9,'%.1f mm',7},{'  luminance scale (game -> cd/m2)','PUPIL_LUM_SCALE',1,5000,'%.0f',200},
             {'  constriction time','PUPIL_TAU_CONSTRICT',.05,2,'%.2f s',.3},{'  dilation time','PUPIL_TAU_DILATE',.2,20,'%.1f s',3},
-            {'  lens blur scale','LENS_SCALE',0,3,'%.2f',1},{'  reflection focus (0 = infinity; re-bakes)','LENS_FOCUS_M',0,1,'%.3f m',0},{'  shell inside albedo','FRAME_BACK_ALBEDO',0,.3,'%.3f',.03},{'  bounce entry (mean traced sun x k)','BOUNCE_ENTRY_K',0,16,'%.1f',4},{'  exterior gain','EXTERIOR_GAIN',0,4,'%.2f',1},{'  exterior cubemap mip','EXTERIOR_MIP',0,6,'%.1f',0},{'  external sun: ignore occluders nearer than','SUN_NEAR_SKIP',0,1,'%.2f m',.35},
+            {'  lens blur scale','LENS_SCALE',0,3,'%.2f',1},{'  reflection focus (0 = infinity; re-bakes)','LENS_FOCUS_M',0,1,'%.3f m',0},{'  shell inside albedo','FRAME_BACK_ALBEDO',0,.3,'%.3f',.03},{'  bounce entry (mean traced sun x k)','BOUNCE_ENTRY_K',0,16,'%.1f',4},{'  R-5a environment gain (1 = physical)','ENV_GAIN',0,4,'%.2f',1},{'  R-5a engine ambient (x ksAmbient, as the direct view)','ENGINE_AMBIENT',0,2,'%.2f',1},{'  R-5c environment colour (0 = engine ambient colour, 1 = cubemap / sky)','ENV_CHROMA',0,1,'%.2f',.35},{'  R-5c environment blur (cubemap mip of the SH projection)','ENV_SH_MIP',2,8,'%.1f',5},{'  R-5b fabric fleece normal (x E-1 strength; re-bakes)','R5_FABRIC_NORMAL',0,3,'%.2f',1},{'  exterior gain','EXTERIOR_GAIN',0,4,'%.2f',1},{'  exterior cubemap mip','EXTERIOR_MIP',0,6,'%.1f',0},{'  external sun: ignore occluders nearer than','SUN_NEAR_SKIP',0,1,'%.2f m',.35},
             {'  screen shadow ray length','SS_RANGE',.3,6,'%.1f m',2},{'  screen shadow thickness','SS_THICKNESS',.02,.6,'%.2f m',.15},{'  roughness floor','LENS_ROUGH_PX',1,16,'%.1f px',1},
             {'  blur taps','LENS_TAPS',4,48,'%.0f',24},{'  lens smoothing (sigma)','LENS_SMOOTH_PX',1,96,'%.0f px',32},
             {'  housing depth tolerance','DEPTH_TOLERANCE',.001,.02,'%.3f m',.004},{'  miss classify range','CLASS_RANGE',.1,1,'%.2f m',.4}}) do
@@ -1460,7 +1702,7 @@ return function(d)
         ui.text('  lens: '..(self:lensActive() and 'active' or ('waiting: '..(self.lensWait or (self.ready and 'lens bake' or 'reflection bake')))))
         ui.sameLine()
         if ui.button('Rebuild lens') then self.lensReady=false;self.lensCov=nil;self.lensBlurDone=false end
-        ui.textWrapped('Debug: 0 final / 1 IDs / 2 AO / 3 SH / 10 HDR radiance / 12 HDR reflection / 13 HDR ghosts / 15 ambient fill / 17 ghosts / 19 extracted bright sources / 20 misses: glass orange, opening cyan, range red, incomplete magenta, hits grey, hits seen through the visor blue (darker = lower transmission) / 21 lens blur size (major px / 64) / 22 lens direction (hue) + anisotropy / 23 pupil (mm / 8) / 24 composite rejection: red housing depth, yellow outside bake, magenta glass distance mismatch, green valid / 25 hit face: yellow frame front, red frame back, purple other back / 26 reflected sun gate (white traced, red = fallback before the first trace) / 27 global external sun: R full, G track raycast / 28 stack LUT (x4) / 29 exterior radiance / 30 exterior weight. Other numbers are unused.')
+        ui.textWrapped('Debug: 0 final / 1 IDs / 2 AO / 3 SH / 10 HDR radiance / 12 HDR reflection / 13 HDR ghosts / 15 ambient fill / 17 ghosts / 19 extracted bright sources / 20 misses: glass orange, opening cyan, range red, incomplete magenta, hits grey, hits seen through the visor blue (darker = lower transmission) / 21 lens blur size (major px / 64) / 22 lens direction (hue) + anisotropy / 23 pupil (mm / 8) / 24 composite rejection: red housing depth, yellow outside bake, magenta glass distance mismatch, green valid / 25 hit face: yellow frame front, red frame back, purple other back / 26 reflected sun: R final, G helmet / near (BVH x SS ray), B world shadow (map, or probe) / 27 global external sun: R full, G track raycast / 28 stack LUT (x4) / 29 exterior radiance / 30 exterior weight / 31 world shadow cascade (0 red, 1 green, 2 blue, 3 yellow, none grey; dark = shadow) / 32 frame / band environment gloss x4 (section 238) / 33 reflection contrast over the background (white = 10 %, red = above; section 241). Other numbers are unused.')
         ui.textWrapped('Cached E1 uses geometric INT normals. Ghosts require tier 2. Zero reflection, double-image and Final effect gains bypass the additional draw. Scratch / dust moved to the COAT layer (S1).')
         if self.w then
             ui.text(string.format('Actual bake: %dx%d | %d MIPs | buffers ~%.0f MiB',self.w,self.h,self.mips,
@@ -1529,12 +1771,33 @@ return function(d)
         c=uiSlider('    band albedo (native = 0.13)',L..'BAND_ALBEDO',0,.2,'%.3f',.045) or c
         c=uiSlider('    band roughness (GGX)',L..'BAND_ROUGH',.05,1,'%.2f',.09) or c
         c=uiSlider('    band F0',L..'BAND_F0',.01,.1,'%.3f',.04) or c
-        c=uiSlider('  debug: 0 off / 1 fill only / 2 AO, refl vis, open / 3 coverage reasons / 4 H2 sun vis / 5 H2b / 6 sky gloss only / 7 band normal map',L..'H1_DEBUG',0,7,'%.0f',0,true) or c
+        c=uiCheck('  screen-space gloss: current frame along the reflection (night lights / billboards; cubemap off-screen; section 237)',L..'SS_GLOSS',true) or c
+        c=uiSlider('    blur: mip bias over the cubemap mip',L..'SS_MIP_BIAS',-2,5,'%.1f',1.5) or c
+        c=uiSlider('    gain',L..'SS_GAIN',0,4,'%.2f',1.0) or c
+        c=uiSlider('    near cut (m; closer pixels = helmet / cockpit -> cubemap)',L..'SS_MIN_DEPTH',.2,10,'%.1f',1.5) or c
+        c=uiSlider('    screen edge fade',L..'SS_EDGE',.01,.3,'%.2f',.08) or c
+        ui.text('    screen-space source: '..tostring(self.ssStatus or 'off'))
+        c=uiSlider('  debug: 0 off / 1 fill only / 2 AO, refl vis, open / 3 coverage reasons / 4 H2 sun vis / 5 H2b / 6 sky gloss only / 7 band normal map / 8 screen-space share',L..'H1_DEBUG',0,8,'%.0f',0,true) or c
         ui.text(string.format('  interior bake %s (%d/42) | fill draws %d%s',self.fillReady and 'ready' or 'pending',self.fillStep or 0,
             self.fillDraws or 0,self.fillError and (' | '..self.fillError) or ''))
         ui.separator();ui.text('H2a housing sun (BVH helmet visibility; section 122)')
         c=uiCheck('H2 sun: helmet-shadowed sun (fill meshes; buffer also feeds E-A1)',L..'H2_SUN',true) or c
         c=uiCheck('  engine sun off on fill meshes (uncheck = A/B double sun)',L..'H2_NATIVE_SUN_OFF',true) or c
+        -- section 234: night handover (the engine's dynamic lights need the native ksDiffuse)
+        c=uiCheck('  night handover: low sun -> engine terms back (dynamic lights; section 234)',L..'H2_NIGHT_HANDOVER',true) or c
+        c=uiSlider('    sun luminance: engine only at / below',L..'H2_NIGHT_LUM_LO',0,2,'%.3f') or c
+        c=uiSlider('    sun luminance: ours only at / above',L..'H2_NIGHT_LUM_HI',0,5,'%.3f') or c
+        c=uiSlider('  engine ambient keep on fill meshes (x ksAmbient; H1 fill = occluded ambient; section 236)',L..'H2_AMBIENT_KEEP',0,1,'%.2f') or c
+        ui.text(string.format('    now: sun luminance %.3f -> our share %.2f, native terms x %.2f',self.sunLum or -1,
+            self.sunShareValue or 1,self.nativeSunOff and 1-(self.sunShareValue or 1) or 1))
+        -- section 239: N-1 night occlusion
+        c=uiCheck('  night occlusion: native housing x opening visibility at night (map ambient lights; section 239)',L..'NIGHT_OCC_ON',true) or c
+        c=uiSlider('    strength',L..'NIGHT_OCC',0,1,'%.2f',1) or c
+        c=uiSlider('    opening AO for full light (lower = more stays lit)',L..'NIGHT_OCC_REF',.05,1,'%.2f',.5) or c
+        c=uiSlider('    floor (closed interior keeps this share)',L..'NIGHT_OCC_FLOOR',0,1,'%.2f',.1) or c
+        c=uiCheck('    debug: R factor / G visibility / B night weight (opaque)',L..'NIGHT_OCC_DEBUG',false) or c
+        ui.text(string.format('    night weight %.2f, draws %d%s',self.nightWeightValue or 0,self.nightDraws or 0,
+            self.nightError and (' | '..self.nightError) or ''))
         for _,s in ipairs({{'  sun gain','H2_SUN_GAIN',0,4,'%.2f'},{'  specular gain (native Blinn)','H2_SPEC',0,2,'%.2f'},
             {'  penumbra cone','H2_SUN_SOFT_DEG',0,6,'%.1f deg'},{'  temporal blend','H2_SUN_BLEND',.05,1,'%.2f'},
             {'  history reset angle','H2_SUN_RESET_DEG',.5,15,'%.1f deg'},{'  buffer scale (of the bake; cost ~ scale^2)','H2_SUN_SCALE',.1,1,'%.2f'},
@@ -1558,7 +1821,11 @@ return function(d)
         c=uiCheck('E-A1 (needs H1 opening fill + H2 sun)',L..'EA1',false) or c
         c=uiSlider('  gain##ea1Gain',L..'EA1_GAIN',0,3,'%.2f',1) or c
         c=uiSlider('  far-occluder probe distance (m, 0 = off)',L..'EA1_FAR',0,1,'%.2f',.35) or c
-        c=uiSlider('  debug: 0 off / 1 R BVH G engine B far / 2 added light / 3 fibre structure / 4 L1 scatter',L..'EA1_DEBUG',0,4,'%.0f',0,true) or c
+        -- section 242 (E-A1b)
+        c=uiCheck('  remove the engine sun where the helmet shades the cloth (multiply; section 242)',L..'EA1_LEAK',true) or c
+        c=uiSlider('    ambient / other light vs full sun (keeps shade from going black)',L..'EA1_LEAK_AMBIENT',.02,1,'%.2f',.25) or c
+        c=uiSlider('    strength (x day weight)',L..'EA1_LEAK_GAIN',0,1,'%.2f',1) or c
+        c=uiSlider('  debug: 0 off / 1 R BVH G engine B far / 2 added light / 3 fibre structure / 4 L1 scatter / 5 R leak factor G added',L..'EA1_DEBUG',0,5,'%.0f',0,true) or c
         c=uiCheck('  E-A2: follow each mesh\'s normal detail / occlusion (off = smooth cloth, A/B)',L..'EA2',true) or c
         c=uiCheck('  E-A2: flip detail normal Y',L..'EA2_FLIP_Y',false) or c
         c=uiSlider('  E-A2 normal strength (x mesh detail intensity x 0.5)',L..'EA2_NORMAL',0,4,'%.2f',1) or c

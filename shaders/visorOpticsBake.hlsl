@@ -123,18 +123,22 @@ float4 main(PS_IN pin) {
     return float4(mul(float4(hit,1),gOptPoseInverse).xyz,id+.2*(1-saturate(optCrossing(origin,ray,distance))));
     #elif OPT_BAKE_PASS == 2
     float4 albedo=optMaterialSample(txOptDiffuse,uv);float rough=gOptRoughness;
+    // R-5b' (section 235): the fabric as E-1 draws it -- flat input txDiffuse x the fleece txDetail tiled by
+    // detailUVMultiplier (CSP: the detail multiplies the diffuse); mip from the traced UV footprint like every material
+    if(gOptDetailOn>.5)albedo.rgb=gOptFlatColor*optMaterialSample(txOptDiffuse,uv*gOptDetailScale).rgb;
     if(gOptHasMaps>.5){float gloss=optMaterialSample(txOptMaps,uv).g;
         rough=sqrt(2/(max(2/max(rough*rough,.001)-2,0)*max(gloss,.01)+2));}
     return float4(pow(max(albedo.rgb,0),2.2),rough);
     #else
-    float2 bump=optMaterialSample(txOptNormal,uv).rg*2-1;
+    // R-5b' (section 235): a tiled normal detail (fabric: E-1 txNormalDetail x detailUVMultiplier, own strength)
+    float2 bump=optMaterialSample(txOptNormal,uv*gOptNormalUVScale).rg*2-1;
     // Orient smooth normals towards the incident reflection; interior meshes
     // can be authored with opposite winding. Original KN5 is never modified.
     // section 218: remember the flip. A FRAME_MAIN back face seen from inside = the inner side of the painted outer shell
     // (a hole in the liner geometry), not the yellow paint; Surface.a = -(1 + specular) marks it.
     bool backFace=dot(hitN,-ray)<0;
     if(backFace)hitN=-hitN;
-    bump.y=-bump.y;hitN=optMapNormal(hitN,tangent,bitangent,bump*gOptMaterialNormal);
+    bump.y=-bump.y;hitN=optMapNormal(hitN,tangent,bitangent,bump*gOptMaterialNormal*gOptNormalK);
     float3 localN=normalize(mul(float4(hitN,0),gOptPoseInverse).xyz);
     // Coverage/material ID lives in Hit.a; retain the authored specular
     // strength here instead. txMaps R = specular, G = gloss.

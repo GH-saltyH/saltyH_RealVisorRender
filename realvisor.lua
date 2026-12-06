@@ -1128,8 +1128,8 @@ local cfg = scriptSettings:mapConfig({
         -- THE SCENE (drop callback), not in the overlay. Housing opaque with
         -- depth, then glass back to front around the rain mesh. HDR output.
         RAIN_VISOR_SCENE_STACK = true,
-        RAIN_VISOR_LAYER_SUN_HDR = 1.0,       -- x sim.lightColor (HDR) in the scene stack
-        RAIN_VISOR_LAYER_AMBIENT = 0.85,      -- x frame-mean luminance (s45)
+        RAIN_VISOR_LAYER_SUN_HDR = 1.01,       -- x sim.lightColor (HDR) in the scene stack
+        RAIN_VISOR_LAYER_AMBIENT = 0.83,      -- x frame-mean luminance (s45)
         RAIN_VISOR_LAYER_AMBIENT_SAT = 0.35,  -- sky/horizon chroma kept
         RAIN_VISOR_LAYER_AMBIENT_FLOOR = 0.35, -- downward faces x this
         RAIN_VISOR_LAYER_LIGHT_FLIP = true,   -- toward light = -sim.lightDirection
@@ -1143,8 +1143,8 @@ local cfg = scriptSettings:mapConfig({
         -- s47 scattered light inside the helmet (hard-coded estimate):
         -- sun bounce = sun x SUN_BOUNCE x (BOUNCE_BASE + (1-BASE) x sunVis)
         -- opening   = frame-mean luminance x OPENING (scene through the visor)
-        RAIN_VISOR_LAYER_SUN_BOUNCE = 0.19,
-        RAIN_VISOR_LAYER_BOUNCE_BASE = 0.29,
+        RAIN_VISOR_LAYER_SUN_BOUNCE = 0.04,
+        RAIN_VISOR_LAYER_BOUNCE_BASE = 0.13,
         RAIN_VISOR_LAYER_OPENING = 1.00,
         -- s48: interior hemisphere / opening light keep this much sky chroma
         -- (0 = neutral grey; s47 tinted the interior with the sky tone).
@@ -1170,38 +1170,38 @@ local cfg = scriptSettings:mapConfig({
         -- Stage 2 is an isolated source preview; never composited on glass.
         RAIN_VISOR_LAYER_E1_SOURCE_PREVIEW = false,
         RAIN_VISOR_LAYER_E1_SOURCE_MODE = 0, -- 0 lit, 1 shared aperture weight
-        RAIN_VISOR_LAYER_E1_SOURCE_OFFSET = 0.025, -- metres toward opening
-        RAIN_VISOR_LAYER_E1_SOURCE_HEIGHT = 0.0, -- metres upward in helmet coordinates
-        RAIN_VISOR_LAYER_E1_SOURCE_PITCH = 0.0, -- positive degrees look downward
+        RAIN_VISOR_LAYER_E1_SOURCE_OFFSET = -0.05, -- metres toward opening
+        RAIN_VISOR_LAYER_E1_SOURCE_HEIGHT = 0.06, -- metres upward in helmet coordinates
+        RAIN_VISOR_LAYER_E1_SOURCE_PITCH = 0.2, -- positive degrees look downward
         RAIN_VISOR_LAYER_E1_ANCHOR_SAVED = false,
         RAIN_VISOR_LAYER_E1_ANCHOR_X = 0.0,
         RAIN_VISOR_LAYER_E1_ANCHOR_Y = 0.0,
         RAIN_VISOR_LAYER_E1_ANCHOR_Z = 0.0,
-        RAIN_VISOR_LAYER_E1_MULTIVIEW = false, -- experiment A: manual source selection
-        RAIN_VISOR_LAYER_E1_REFLECTION_CAMERA = false, -- BVH colour from reflected current eye
-        RAIN_VISOR_LAYER_E1_REFLECTION_PLANE_Z = 0.10, -- representative visor plane, helmet local metres
-        RAIN_VISOR_LAYER_E1_REFLECTION_PLANE_PITCH = 0,
+        RAIN_VISOR_LAYER_E1_MULTIVIEW = true, -- experiment A: manual source selection
+        RAIN_VISOR_LAYER_E1_REFLECTION_CAMERA = true, -- BVH colour from reflected current eye
+        RAIN_VISOR_LAYER_E1_REFLECTION_PLANE_Z = 0.164, -- representative visor plane, helmet local metres
+        RAIN_VISOR_LAYER_E1_REFLECTION_PLANE_PITCH = -17.8,
         RAIN_VISOR_LAYER_E1_REFLECTION_PLANE_YAW = 0,
         RAIN_VISOR_LAYER_E1_SOURCE_SLOT = 0, -- 0 centre / 1 left / 2 right
-        RAIN_VISOR_LAYER_E1_SOURCE_SPACING = 0.030, -- metres, helmet-local X
-        RAIN_VISOR_LAYER_E1_SIDE_QUALITY = 1,
-        RAIN_VISOR_LAYER_E1_SOURCE_FOV = 120.0,
-        RAIN_VISOR_LAYER_E1_SOURCE_QUALITY = 2, -- 0:384, 1:768, 2:1536, 3:3072 wide
+        RAIN_VISOR_LAYER_E1_SOURCE_SPACING = 0, -- metres, helmet-local X
+        RAIN_VISOR_LAYER_E1_SIDE_QUALITY = 3,
+        RAIN_VISOR_LAYER_E1_SOURCE_FOV = 75,
+        RAIN_VISOR_LAYER_E1_SOURCE_QUALITY = 1, -- 0:384, 1:768, 2:1536, 3:3072 wide
         RAIN_VISOR_LAYER_E1_SOURCE_SUN_WEIGHT = 1.0,
         RAIN_VISOR_LAYER_E1_PRIMARY = false,
         RAIN_VISOR_LAYER_E1_PRIMARY_MODE = 0, -- 0 final, 1 coverage, 2 Fresnel, 3 image, 4 relative gate
-        RAIN_VISOR_LAYER_E1_PRIMARY_GAIN = 1.0,
-        RAIN_VISOR_LAYER_E1_PRIMARY_MIP = 2.0,
-        RAIN_VISOR_LAYER_E1_PRIMARY_THRESHOLD = 1.0,
-        RAIN_VISOR_LAYER_E1_PRIMARY_KNEE = 0.5,
-        RAIN_VISOR_LAYER_E1_PRIMARY_MEAN_FLOOR = 0.01,
+        RAIN_VISOR_LAYER_E1_PRIMARY_GAIN = 2.54,
+        RAIN_VISOR_LAYER_E1_PRIMARY_MIP = 0.96,
+        RAIN_VISOR_LAYER_E1_PRIMARY_THRESHOLD = 0.56,
+        RAIN_VISOR_LAYER_E1_PRIMARY_KNEE = 0.97,
+        RAIN_VISOR_LAYER_E1_PRIMARY_MEAN_FLOOR = 0.001,
         RAIN_VISOR_LAYER_E1_HIGHLIGHT_FIXED_REFERENCE = false,
         RAIN_VISOR_LAYER_E1_HIGHLIGHT_ISOLATION = 0.0, -- remove reference luminance without shifting hue
-        RAIN_VISOR_LAYER_E1_PRIMARY_PARALLAX = true,
-        RAIN_VISOR_LAYER_E1_PRIMARY_TRACE_RANGE = 1.5,
+        RAIN_VISOR_LAYER_E1_PRIMARY_PARALLAX = false,
+        RAIN_VISOR_LAYER_E1_PRIMARY_TRACE_RANGE = 0.35,
         RAIN_VISOR_LAYER_E1_PRIMARY_TRACE_SAMPLES = 32, -- measured cost/quality baseline
-        RAIN_VISOR_LAYER_E1_PRIMARY_RESOLVE_BLUR = 1.5, -- reflection-space pixels; 0 bypasses resolve
-        RAIN_VISOR_LAYER_E1_PRIMARY_RESOLVE_SCALE = 0.75, -- linear resolution of traced reflection
+        RAIN_VISOR_LAYER_E1_PRIMARY_RESOLVE_BLUR = 0, -- reflection-space pixels; 0 bypasses resolve
+        RAIN_VISOR_LAYER_E1_PRIMARY_RESOLVE_SCALE = 0.84, -- linear resolution of traced reflection
         RAIN_VISOR_LAYER_REFERENCE_HOUSING = true,
         RAIN_VISOR_LAYER_NATIVE_HOUSING = true, -- KN5-authored native materials; no automatic replacements
         RAIN_VISOR_LAYER_NATIVE_SCENE_PASS = false, -- archived HDR capture/custom output experiment
@@ -1213,23 +1213,33 @@ local cfg = scriptSettings:mapConfig({
         RAIN_VISOR_LAYER_NATIVE_DIFFUSE = 0.6,
         RAIN_VISOR_LAYER_NATIVE_FRESNEL = 0.04,
         RAIN_VISOR_LAYER_NATIVE_FRESNEL_MAX = 0.5,
-        RAIN_VISOR_LAYER_E1_GEOMETRY_TRACE = false, -- preserved BVH comparison; resume capture-depth path
-        RAIN_VISOR_LAYER_E1_GEOMETRY_WIDTH = 512, -- colour reprojection experiment resolution
-        RAIN_VISOR_LAYER_E1_COLOUR_TOLERANCE = 0.003, -- source metric-depth agreement, metres
+        RAIN_VISOR_LAYER_E1_GEOMETRY_TRACE = true, -- preserved BVH comparison; resume capture-depth path
+        RAIN_VISOR_LAYER_E1_GEOMETRY_WIDTH = 511, -- colour reprojection experiment resolution
+        RAIN_VISOR_LAYER_E1_COLOUR_TOLERANCE = 0.0055, -- source metric-depth agreement, metres
         RAIN_VISOR_LAYER_OPTICS = true, -- E2/E3 prototype, inner glass only
         RAIN_VISOR_OPTICS_ENABLED = true,
         RAIN_VISOR_OPTICS_TIER = 2,
         RAIN_VISOR_OPTICS_DEBUG = 0,
-        RAIN_VISOR_OPTICS_WIDTH = 512,
+        RAIN_VISOR_OPTICS_WIDTH = 1536,
         RAIN_VISOR_OPTICS_DEBUG_OVERLAY = false,
         RAIN_VISOR_OPTICS_DEBUG_GAIN = 1,
-        RAIN_VISOR_OPTICS_EFFECT_GAIN = 4,
-        RAIN_VISOR_OPTICS_BRIGHT_RELATIVE = 4,
-        RAIN_VISOR_OPTICS_AMBIENT_AO = 0.85,
-        RAIN_VISOR_OPTICS_TRACE_RANGE = 1.5,
+        RAIN_VISOR_OPTICS_EFFECT_GAIN = 1,
+        RAIN_VISOR_OPTICS_BRIGHT_RELATIVE = 1,
+        RAIN_VISOR_OPTICS_AMBIENT_AO = 0.48,
+        RAIN_VISOR_OPTICS_TRACE_RANGE = 0.33,
         RAIN_VISOR_OPTICS_MATERIAL_NORMAL = 1,
         RAIN_VISOR_OPTICS_BAND_TRANSMISSION = 0.05,
-        RAIN_VISOR_OPTICS_AMBIENT = 0.15,
+        RAIN_VISOR_OPTICS_AMBIENT = 0.65,
+        RAIN_VISOR_OPTICS_ENV_GAIN = 1.0,   -- R-5a: pi x AO x visible-cone cubemap, physical at 1
+        RAIN_VISOR_OPTICS_ENGINE_AMBIENT = 1.0,   -- R-5a: engine ambient (txD x ksAmbient x ambient), as on the native housing
+        RAIN_VISOR_OPTICS_R5_LIGHT = true,
+        RAIN_VISOR_OPTICS_R5_GLOSS = true,
+        RAIN_VISOR_OPTICS_ENV_SH = true,   -- section 243 (R-5c): smooth L1 SH irradiance for the reflected interior's ambient
+        RAIN_VISOR_OPTICS_ENV_SH_MIP = 5,
+        RAIN_VISOR_OPTICS_ENV_CHROMA = 0.19,   -- section 238: reflected frame / band environment gloss
+        RAIN_VISOR_OPTICS_R5_MATERIALS = true,   -- R-5b (section 233): reflected band / fabric = direct-view materials
+        RAIN_VISOR_OPTICS_R5_FABRIC_DETAIL = true,   -- section 235: fleece detail tiles in the reflected fabric
+        RAIN_VISOR_OPTICS_R5_FABRIC_NORMAL = 1.0,    -- section 235: x the E-1 normal detail strength (rebake on change)   -- R-5a (TRAIL_REVIEW3 section 230): interior lighting = direct-view housing
         RAIN_VISOR_OPTICS_REFLECTION_GAIN = 1,
         RAIN_VISOR_OPTICS_DOUBLE_GAIN = 1,
         RAIN_VISOR_OPTICS_THICKNESS = 0.003,
@@ -1239,11 +1249,11 @@ local cfg = scriptSettings:mapConfig({
         RAIN_VISOR_OPTICS_PUPIL_MM = 3.0,
         RAIN_VISOR_OPTICS_PUPIL_MIN_MM = 2.0,
         RAIN_VISOR_OPTICS_PUPIL_MAX_MM = 7.0,
-        RAIN_VISOR_OPTICS_PUPIL_LUM_SCALE = 200,
+        RAIN_VISOR_OPTICS_PUPIL_LUM_SCALE = 300,
         RAIN_VISOR_OPTICS_PUPIL_TAU_CONSTRICT = 0.3,
         RAIN_VISOR_OPTICS_PUPIL_TAU_DILATE = 3.0,
-        RAIN_VISOR_OPTICS_LENS_SCALE = 1.0,
-        RAIN_VISOR_OPTICS_LENS_FOCUS_M = 0.0,
+        RAIN_VISOR_OPTICS_LENS_SCALE = 0.41,
+        RAIN_VISOR_OPTICS_LENS_FOCUS_M = 0.106,
         RAIN_VISOR_OPTICS_FRAME_BACK_DARK = true,   -- section 218
         RAIN_VISOR_OPTICS_BOUNCE_ENTRY_K = 4.0,
         RAIN_VISOR_OPTICS_SUN_NEAR_SKIP = 0.35,
@@ -1251,6 +1261,11 @@ local cfg = scriptSettings:mapConfig({
         RAIN_VISOR_OPTICS_SS_RANGE = 2.0,
         RAIN_VISOR_OPTICS_SS_THICKNESS = 0.15,
         RAIN_VISOR_OPTICS_REFL_TRACK_SHADOW = false,
+        RAIN_VISOR_OPTICS_REFL_WORLD_SHADOW = true,   -- section 231b: world shadow from the engine-lit probe
+        RAIN_VISOR_OPTICS_REFL_WORLD_SHADOW_MAP = true,   -- section 231d: per-texel shadow map, finest cascade
+        RAIN_VISOR_OPTICS_REFL_WORLD_SHADOW_CLOUDS = true,
+        RAIN_VISOR_OPTICS_WORLD_SHADOW_SKIP = 0.35,   -- section 231e
+        RAIN_VISOR_OPTICS_WORLD_SHADOW_KNEE = 0.5,
         -- R-2' visor layer stack (TRAIL_REVIEW3 section 226): 1 clear, 2 light smoke, 3 dark smoke, 4 iridium blue,
         -- 5 iridium gold, 6 user RGB
         RAIN_VISOR_OPTICS_STACK_PRESET = 1,
@@ -1286,13 +1301,13 @@ local cfg = scriptSettings:mapConfig({
 
 
 
-        RAIN_VISOR_LAYER_EXT_RELIEF = 1.0,
+        RAIN_VISOR_LAYER_EXT_RELIEF = 1.01,
         -- O1 DEPTH CLAIM (docs/RAINFX_V2_TRAIL_REVIEW3.md section 89): glass layers that own their pixel write depth after 'post'
         -- (alpha >= _A) so the CSP car glass drawn after every hookable stage cannot blend its water over them (RainFX2 does
         -- the same for its drops). Per mesh: the EXT band and the INT optics on; the faint full-area coat off (a full-area
         -- claim would remove the windscreen behind the whole visor).
         RAIN_VISOR_LAYER_DEPTH_CLAIM = true,
-        RAIN_VISOR_LAYER_DEPTH_CLAIM_A = 0.1,   -- user 2026-11-30: 0.05-0.5 look alike (band edge slightly wider); low = the whole drawn optics
+        RAIN_VISOR_LAYER_DEPTH_CLAIM_A = 0.05,   -- user 2026-11-30: 0.05-0.5 look alike (band edge slightly wider); low = the whole drawn optics
         RAIN_VISOR_LAYER_DEPTH_CLAIM_GLASS_EXT_FX = true,
         RAIN_VISOR_LAYER_DEPTH_CLAIM_GLASS_INT_FX = true,
         RAIN_VISOR_LAYER_DEPTH_CLAIM_GLASS_COAT_FX = false,
@@ -1320,7 +1335,7 @@ local cfg = scriptSettings:mapConfig({
         RAIN_VISOR_LAYER_RIM_CLIFF_W = 0.143,   -- R2h: cliff width (share of the band behind the liner, e-folding)
         RAIN_VISOR_LAYER_RIM_CLIFF_BLUR = 1.93, -- R2h: blur in the cliff (mip; thick material)
         RAIN_VISOR_LAYER_RIM_SMEAR_K = 1.03,    -- R2h: smear = the deviation a pixel spans x this
-        RAIN_VISOR_LAYER_RIM_STEP_TEX = 0.86,   -- R2e: step width in rim-field texels from the smooth inner edge
+        RAIN_VISOR_LAYER_RIM_STEP_TEX = 1.89,   -- R2e: step width in rim-field texels from the smooth inner edge
         -- V-D0 WHOLE-VISOR DEFOCUS (TRAIL_REVIEW3 sections 139-142, roadmap 8): thin-lens CoC as RAINFX_V2_DEFOCUS_PLAN
         -- section 2 (A 1.2 mm, zf 0.12 m = the drop-defocus prototype values); off by default (A/B)
         RAIN_VISOR_LAYER_VD = true,
@@ -1347,7 +1362,7 @@ local cfg = scriptSettings:mapConfig({
         RAIN_VISOR_LAYER_VD_CAM_START = false,
         RAIN_VISOR_LAYER_VD_CAM_OTHER = false,
         RAIN_VISOR_LAYER_VD_EXCLUDE_RIM = true,  -- section 141: the INT rim lens body keeps its (far) refraction image sharp
-        RAIN_VISOR_LAYER_VD_COVER = 0.25,        -- V-D0c: |S - B| / brightness at which a visor layer fully covers (0 = additive)
+        RAIN_VISOR_LAYER_VD_COVER = 1e-05,        -- V-D0c: |S - B| / brightness at which a visor layer fully covers (0 = additive)
         RAIN_VISOR_LAYER_VD_DEBUG = 0,
         -- V-D EVAL (TRAIL_REVIEW3 section 207): tools that judge V-D savings before they are built (all off: no cost)
         RAIN_VISOR_LAYER_VD_EVAL_CLASS = false,  -- hybrid class shares (sampled, 2 Hz); debug 7 = class map
@@ -1360,12 +1375,12 @@ local cfg = scriptSettings:mapConfig({
         RAIN_VISOR_LAYER_VD_AB_GAIN = 20.0,      -- debug 8 view gain
         RAIN_VISOR_LAYER_RIM_STEP_K = 0.72,     -- R2e: step strength (0 = only the lens)
         RAIN_VISOR_LAYER_RIM_STEP_N = 1,       -- R2f: risers (connected lines parallel to the smooth edge)
-        RAIN_VISOR_LAYER_RIM_RISER = 0.61,     -- R2f: riser share of each step cell
+        RAIN_VISOR_LAYER_RIM_RISER = 0.57,     -- R2f: riser share of each step cell
         RAIN_VISOR_LAYER_RIM_INC_K = 1.0,      -- R2e: incidence exponent (1 = physical 1 / cos; lower = sides bend like the top)
         RAIN_VISOR_LAYER_RIM_RADIAL_K = 0.0,   -- R2g: deviation direction: 0 = edge normal .. 1 = radial from the visor centre (bends lines)
         RAIN_VISOR_LAYER_RIM_CENTRE_U = 0.4982, RAIN_VISOR_LAYER_RIM_CENTRE_V = 0.5788,   -- R2g: window centroid in the INT UV (bake print)
-        RAIN_VISOR_LAYER_RIM_STEP_DEG = 10.7,  -- riser deviation (deg): the scene it fans into one line
-        RAIN_VISOR_LAYER_RIM_REFLECT = 1.0,    -- riser Fresnel reflection gain
+        RAIN_VISOR_LAYER_RIM_STEP_DEG = 14.2,  -- riser deviation (deg): the scene it fans into one line
+        RAIN_VISOR_LAYER_RIM_REFLECT = 0.29,    -- riser Fresnel reflection gain
         RAIN_VISOR_LAYER_RIM_SPEC = 4.8,       -- riser sun glint
         RAIN_VISOR_LAYER_RIM_BLUR = 1.27,       -- lens blur right after the step (mip)
         RAIN_VISOR_LAYER_RIM_SIGN = 1.0,       -- R2b: +1 = the rim shows the scene beyond it (top rim: the sky / halo above)
@@ -1376,26 +1391,43 @@ local cfg = scriptSettings:mapConfig({
         -- housing (engine ambient is uniform, so the materials keep ksAmbient ~0.05); needs the E7 cached-optics bake
         RAIN_VISOR_LAYER_H1_FILL = true,
         RAIN_VISOR_LAYER_H1_GAIN = 0.0,
-        RAIN_VISOR_LAYER_H1_MIP = 3.9,      -- cubemap mip per tap (C1e: 6 taps over the visible cone, so less blur per tap)
-        RAIN_VISOR_LAYER_H1_SPEC = 0.0,     -- sky gloss on the frame (x ksSpecular x Fresnel x reflected visibility)
-        RAIN_VISOR_LAYER_H1_SPEC_BAND = 0.22, -- section 189 (R0): the same sky gloss on the rubber band (BAND_INNER), own gain (193: tuned)
+        RAIN_VISOR_LAYER_H1_MIP = 4,      -- cubemap mip per tap (C1e: 6 taps over the visible cone, so less blur per tap)
+        RAIN_VISOR_LAYER_H1_SPEC = 0.88,     -- sky gloss on the frame (x ksSpecular x Fresnel x reflected visibility)
+        RAIN_VISOR_LAYER_H1_SPEC_BAND = 1.66, -- section 189 (R0): the same sky gloss on the rubber band (BAND_INNER), own gain (193: tuned)
         RAIN_VISOR_LAYER_BAND_NM = 1.0,     -- section 191 (R1): band normal map strength in the fill pass (0 = off, A/B)
         RAIN_VISOR_LAYER_BAND_NM_FLIP_Y = false,
         RAIN_VISOR_LAYER_BAND_GLOSS_MIP = -1, -- band sky gloss cubemap mip (-1 = from ksSpecularEXP 63 -> 1.2)
+        RAIN_VISOR_LAYER_SS_GLOSS = true,      -- section 237 (SS-1): frame / band gloss from the current frame along R (cubemap fallback)
+        RAIN_VISOR_LAYER_SS_MIP_BIAS = 1.5,
+        RAIN_VISOR_LAYER_SS_GAIN = 0.31,
+        RAIN_VISOR_LAYER_SS_MIN_DEPTH = 1.5,
+        RAIN_VISOR_LAYER_SS_EDGE = 0.08,
+        RAIN_VISOR_LAYER_EA1_LEAK = true,   -- section 242 (E-A1b): engine sun removed where the helmet shades the E-1 cloth
+        RAIN_VISOR_LAYER_EA1_LEAK_AMBIENT = 0.25,
+        RAIN_VISOR_LAYER_EA1_LEAK_GAIN = 1.0,
+        RAIN_VISOR_LAYER_NIGHT_OCC_ON = true,   -- section 239 (N-1): native housing x opening visibility at night
+        RAIN_VISOR_LAYER_NIGHT_OCC = 1.0,
+        RAIN_VISOR_LAYER_NIGHT_OCC_REF = 0.82,
+        RAIN_VISOR_LAYER_NIGHT_OCC_FLOOR = 0.1,
+        RAIN_VISOR_LAYER_NIGHT_OCC_DEBUG = false,
         RAIN_VISOR_LAYER_BAND_MAT = true,   -- section 192 (R1b): black rubber (albedo + GGX) for the band's sun; false = native
-        RAIN_VISOR_LAYER_BAND_ALBEDO = 0.045, -- linear albedo (native txD 0.102 x ksDiffuse 0.4 x pi = 0.13)
+        RAIN_VISOR_LAYER_BAND_ALBEDO = 0.005, -- linear albedo (native txD 0.102 x ksDiffuse 0.4 x pi = 0.13)
         RAIN_VISOR_LAYER_BAND_ROUGH = 0.09, -- GGX roughness (section 193: tuned; keeps the thin low-sun highlight)
         RAIN_VISOR_LAYER_BAND_F0 = 0.04,
         RAIN_VISOR_LAYER_H1_VIS_K = 1.27,    -- reflected-direction visibility from the opening SH (sharpness; section 193: tuned)
         RAIN_VISOR_LAYER_H1_BENT = 1.0,     -- environment along the bent normal (1) or the surface normal (0)
         RAIN_VISOR_LAYER_H1_DEBUG = 0,      -- 1 fill only (opaque) / 2 AO, reflected visibility, open fraction
-        RAIN_VISOR_LAYER_H1_GAMMA = 1.77,    -- C1b: albedo as CSP uses txDiffuse (1); 2.2 = linearised
+        RAIN_VISOR_LAYER_H1_GAMMA = 1,    -- C1b: albedo as CSP uses txDiffuse (1); 2.2 = linearised
         RAIN_VISOR_LAYER_H1_WIDEN = 1.39,    -- C1b: direct bake frustum x this (head turns inside the helmet keep data)
         RAIN_VISOR_LAYER_H1_RANGE = 0.4,    -- C1d: direct bake trace range (m); the reflection range 0.12 m missed the chin bar
         -- H2a HOUSING SUN (TRAIL_REVIEW3 section 122): per-frame BVH sun visibility at direct-bake resolution; the fill pass
         -- draws the sun on the fill meshes and their native sun terms are zeroed at runtime (needs H1_FILL)
         RAIN_VISOR_LAYER_H2_SUN = true,
         RAIN_VISOR_LAYER_H2_NATIVE_SUN_OFF = true,   -- off = A/B (engine sun AND ours: double sun, diagnostic only)
+        RAIN_VISOR_LAYER_H2_NIGHT_HANDOVER = true,   -- section 234: low sun -> native terms back (engine dynamic lights at night)
+        RAIN_VISOR_LAYER_H2_NIGHT_LUM_LO = 0.05,     -- sun luminance at / below which the engine draws everything
+        RAIN_VISOR_LAYER_H2_NIGHT_LUM_HI = 0.5,      -- sun luminance at / above which our BVH sun draws it all
+        RAIN_VISOR_LAYER_H2_AMBIENT_KEEP = 1.0,      -- section 236: native ksAmbient x this on the fill meshes (A/B)
         RAIN_VISOR_LAYER_H2_SUN_GAIN = 1.0,
         RAIN_VISOR_LAYER_H2_SPEC = 1.0,              -- native ksSpecular / sunSpecular Blinn gain in our sun term
         RAIN_VISOR_LAYER_H2_SUN_SOFT_DEG = 1.5,      -- jitter cone radius (penumbra; the helmet BVH is coarse)
@@ -1414,11 +1446,11 @@ local cfg = scriptSettings:mapConfig({
         RAIN_VISOR_LAYER_CSP_DETAIL = 0,             -- 0 ours (fabric_fleece_pbr.dds) / 1 CSP pbr_carpet / 2 CSP pbr_fabric
         RAIN_VISOR_LAYER_CSP_BRIGHTNESS = 0.175,       -- ksDiffuse (template "Brightness")
         RAIN_VISOR_LAYER_CSP_COLOR_SOURCE = 1,       -- pbColorSource: 1 DIFFUSE_NORMALIZED (template default), 0.1 DIFFUSE
-        RAIN_VISOR_LAYER_CSP_REFLECTANCE = 0.57,      -- Velvet_v2 (user 2026-12-04: 0.34 -> 0.57)
-        RAIN_VISOR_LAYER_CSP_SMOOTHNESS = 0.59,       -- InteriorPBRDetail
+        RAIN_VISOR_LAYER_CSP_REFLECTANCE = 0.55,      -- Velvet_v2 (user 2026-12-04: 0.34 -> 0.57)
+        RAIN_VISOR_LAYER_CSP_SMOOTHNESS = 0.34,       -- InteriorPBRDetail
         RAIN_VISOR_LAYER_CSP_SHEEN = 1.0,            -- pbClothSheenColor (grey)
         RAIN_VISOR_LAYER_CSP_SUBSURFACE = 0.5,       -- pbClothSubsurfaceColor (warm tint x this)
-        RAIN_VISOR_LAYER_CSP_DETAIL_SCALE = 18.1,      -- detailUVMultiplier (fleece texture: 18 = 0.04 mm / texel on the fabric)
+        RAIN_VISOR_LAYER_CSP_DETAIL_SCALE = 18,      -- detailUVMultiplier (fleece texture: 18 = 0.04 mm / texel on the fabric)
         RAIN_VISOR_LAYER_CSP_DETAIL_INTENSITY = 3.0, -- detailNormalBlend = -this (InteriorPBRDetail)
         RAIN_VISOR_LAYER_CSP_CLEAN_NORMAL = true,    -- E-1b (section 132): flat txNormal instead of the projection-baked map
         RAIN_VISOR_LAYER_CSP_NEUTRAL_MAPS = true,    -- E-1b: neutral txMaps (authored B 0.012 = reflectance x0.012)
@@ -1470,7 +1502,7 @@ local cfg = scriptSettings:mapConfig({
         RAIN_VISOR_LAYER_EA_WORLD_POS = 1,           -- E-A0c (section 167): shadow position 0 PosC / 1 + camera / 2 + shifted camera
         -- E-A1 (section 169): sun the engine shadow map takes from the E-1 housing, added back (BVH x far - engine)
         RAIN_VISOR_LAYER_EA1 = true,
-        RAIN_VISOR_LAYER_EA1_GAIN = 1.61,
+        RAIN_VISOR_LAYER_EA1_GAIN = 0.87,
         RAIN_VISOR_LAYER_EA1_FAR = 0.35,
         RAIN_VISOR_LAYER_EA1_DEBUG = 0,
         RAIN_VISOR_LAYER_EA2 = true,
@@ -1493,7 +1525,7 @@ local cfg = scriptSettings:mapConfig({
         RAIN_VISOR_LAYER_SCRATCH = true,
         RAIN_VISOR_LAYER_SCRATCH_PREVIEW = 0,       -- 0 off / 1 S0 texture (sharp) + coat UV grid / 2 lod heatmap
         RAIN_VISOR_LAYER_SCRATCH_W_RAINFX = true,   -- wear W from RainFX2 (coat wear, tear-off reset); off = SCRATCH_W
-        RAIN_VISOR_LAYER_SCRATCH_W = 0.5,
+        RAIN_VISOR_LAYER_SCRATCH_W = 0.29,
         RAIN_VISOR_LAYER_SCRATCH_GAIN = 0.256,       -- S3 (section 110): sun gain (user 2026-12-04: 0.775 -> 0.256)
         RAIN_VISOR_LAYER_SCRATCH_FLOOR = 0.011,      -- S3b (section 111): runtime strength floor (baked floor 0.03 already removed the faintest grain)
         RAIN_VISOR_LAYER_SCRATCH_BETA_MIN = 15.0,   -- S3: groove wall tilt range (deg; per unit + wobble along the groove)
@@ -1513,8 +1545,8 @@ local cfg = scriptSettings:mapConfig({
 
         RAIN_VISOR_LAYER_BAND_OPACITY = 1.00, -- top band blocks the scene (s55: was 0.92)
         RAIN_VISOR_LAYER_BAND_EXTERNAL_LIGHT = false,
-        RAIN_VISOR_LAYER_BAND_UNLIT_BRIGHTNESS = 0.149,
-        RAIN_VISOR_LAYER_BAND_ALPHA_MIN = 0.064, -- txDIFF alpha where the band starts (BC alpha < 1)
+        RAIN_VISOR_LAYER_BAND_UNLIT_BRIGHTNESS = 0.0001,
+        RAIN_VISOR_LAYER_BAND_ALPHA_MIN = 0.09, -- txDIFF alpha where the band starts (BC alpha < 1)
         RAIN_VISOR_LAYER_BORDER_GREY = 0.00,  -- BODY_INT_BORDER_GLASSLINE
         RAIN_VISOR_LAYER_CULL_FLIP = false,   -- single-sided parts: cull front
         -- V2 housing materials (docs/RAINFX_VISOR_LAYER.md §8)

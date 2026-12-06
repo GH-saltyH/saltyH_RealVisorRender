@@ -66,8 +66,24 @@ float4 main(PS_IN pin) {
     float3 RLocal=normalize(mul(float4(R,0),gOptPoseInverse).xyz);
     float visR=saturate(dot(sh,float4(.28209479,.48860251*RLocal))*gFillVisK);
     float F=.04+.96*pow(1-saturate(dot(n,V)),5);
-    float3 gloss=max(txReflectionCubemap.SampleLevel(samLinearSimple,float3(-R.x,R.y,R.z),gFillSpecMip).rgb,0)
-        *F*visR*gFillKs*gFillSpec;
+    float3 envR=max(txReflectionCubemap.SampleLevel(samLinearSimple,float3(-R.x,R.y,R.z),gFillSpecMip).rgb,0);
+    // Section 237 (SS-1): screen-space environment for the gloss. The CSP cubemap is updated rarely and far from the car, so
+    // at night the band showed a static sky highlight, never the track lights / billboards passing by. The CURRENT frame
+    // (half-res copy of dynamic::hdr taken right before this pass, A = far mask: 0 on the helmet / cockpit closer than
+    // gSSMinDepth) is read along R projected like a direction at infinity (same mapping as the sun UV); off-screen, near
+    // geometry or the screen edge fade back to the cubemap.
+    float ssW=0;
+    if(gSSOn>.5) {
+        float z=dot(R,gSSLook);
+        if(z>.02) {
+            float2 su=float2(.5+dot(R,gSSSide)/z/gSSTan/gSSAspect*.5,.5-dot(R,gSSUp)/z/gSSTan*.5);
+            float2 edge=saturate(min(su,1-su)/max(gSSEdge,1e-3));
+            float4 s=txFillScene.SampleLevel(samLinearClamp,saturate(su),max(gFillSpecMip+gSSMipBias,0));
+            ssW=edge.x*edge.y*saturate(s.a)*saturate(z*5);
+            envR=lerp(envR,max(s.rgb,0)*gSSGain,ssW);
+        }
+    }
+    float3 gloss=envR*F*visR*gFillKs*gFillSpec;
     // H2a SUN (section 122): the engine's sun on these meshes is set to 0 at runtime; the sun is drawn here with the
     // BVH shadow-ray visibility of the direct bake (visorOpticsSunVis.hlsl), x the external (car / track) shadow scalar.
     // Same terms as the native ksPerPixel shading (txDiffuse x ksDiffuse x N.L x light, Blinn ksSpecular / sunSpecular),
@@ -170,6 +186,7 @@ float4 main(PS_IN pin) {
         dbgTip=tip;dbgSheen=dot(Esun*(glint+forward),1./3);dbgAlb=alb;
     }
     if(diag)return float4(0,.25,0,1);                                                  // dark green: valid
+    if(gFillDebug>7.5)return float4(ssW,gSSOn,0,1);                                  // section 237: R screen-space share (0 = cubemap)
     if(gFillDebug>6.5)return float4(saturate(abs(dbgNM)*2),gFillNM>0 ? .15 : 0,1);   // section 191: normal map |x| |y| at this UV
     if(gFillDebug>5.5)return float4(gloss,1);                                         // section 189: sky gloss only (x its gain)
     if(gFillDebug>4.5)return float4(saturate(dbgAlb.g*12),dbgTip,saturate(dbgSheen),1);   // H2b: R albedo x12 / G tip mask / B sun sheen

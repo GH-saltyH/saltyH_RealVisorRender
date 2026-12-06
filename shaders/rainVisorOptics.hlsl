@@ -7,6 +7,36 @@ float optSH(float4 coefficients,float3 direction) {
     return saturate(dot(coefficients,float4(.28209479,.48860251*direction)));
 }
 #if OPT_LIGHTING
+// section 231d: the engine cascade shadow lookup of E-A0 / E-A1 (e1SunFill engineShadowVis, sections 165-169), FINEST
+// cascade that contains the point. The template's getApproximateSceneShadow reads only cascade 3, whose texel spans the
+// whole helmet interior -> the reflection darkened evenly instead of showing the edge (game, section 231c). Input: the
+// ABSOLUTE world position (section 168: PosC + gCameraPosition works, PosC alone falls outside cascades 0-2).
+static int optShadowCascade=-1;   // section 231e: the cascade the last lookup used (debug 31)
+float optEngineShadow(float3 worldPos) {
+    float3 t0=mul(float4(worldPos,1),__inner_ksShadowMatrix0).xyz;
+    float3 tc[4];
+    tc[0]=t0;
+    tc[1]=t0*__inner_shadowsMatrixModifier1M+__inner_shadowsMatrixModifier1A;
+    tc[2]=t0*__inner_shadowsMatrixModifier2M+__inner_shadowsMatrixModifier2A;
+    tc[3]=t0*__inner_shadowsMatrixModifier3M+__inner_shadowsMatrixModifier3A;
+    int cascade=-1;
+    [unroll]for(int i=3;i>=0;--i)if(all(abs(tc[i].xy)<1))cascade=i;
+    optShadowCascade=cascade;
+    float v=1;
+    if(cascade>=0) {
+        float3 t=tc[0];float bias=__inner_shadowsBias.x;
+        if(cascade==1){t=tc[1];bias=__inner_shadowsBias.y;}
+        else if(cascade==2){t=tc[2];bias=__inner_shadowsBias.z;}
+        else if(cascade==3){t=tc[3];bias=__inner_shadowsBias.w;}
+        float2 uv=t.xy*float2(.5,-.5)+.5;
+        float cmp=t.z-bias;   // the sample point sits in free air (offset toward the sun): plain cascade bias
+        v=.25*(__inner_txShadowArray.SampleCmpLevelZero(samShadow,float3(uv,cascade),cmp,int2(-1,-1))
+            +__inner_txShadowArray.SampleCmpLevelZero(samShadow,float3(uv,cascade),cmp,int2( 1,-1))
+            +__inner_txShadowArray.SampleCmpLevelZero(samShadow,float3(uv,cascade),cmp,int2(-1, 1))
+            +__inner_txShadowArray.SampleCmpLevelZero(samShadow,float3(uv,cascade),cmp,int2( 1, 1)));
+    }
+    return v;
+}
 float4 main(PS_IN pin) {
     float4 hit=txOptHit.SampleLevel(samPointClamp,pin.Tex,0);
     if(hit.a<.5)return 0;
@@ -17,6 +47,27 @@ float4 main(PS_IN pin) {
     float specStrength=surface.a<0?-1-surface.a:surface.a;
     bool shellInside=surface.a<0 && (int)hit.a==1 && gOptFrameBackOn>.5;
     if(shellInside){material.rgb=gOptFrameBackAlbedo;specStrength=0;}
+    // R-5a (section 230): the reflected interior uses the SAME diffuse as the housing seen directly (H2a: txD x ksDiffuse,
+    // the engine's own units). The material bake stores pow(txD, 2.2); undo it and apply the mesh's ksDiffuse by hit id.
+    // Off (gOptR5 0) = the old linear albedo (A/B until accepted).
+    float3 albedo=material.rgb,engineAmbient=0;
+    int hitId=clamp((int)hit.a,1,8);
+    bool bandMat=gOptBandMat>.5 && hitId==2 && !shellInside;   // R-5b (section 233)
+    if(gOptR5>.5 && !shellInside) {
+        int id=hitId;
+        float kd=id<=4?gOptKdA[id-1]:gOptKdB[id-5],ka=id<=4?gOptKaA[id-1]:gOptKaB[id-5];
+        float3 txD=pow(max(material.rgb,0),1/2.2);
+        // R-5b (section 233): the fabric as the engine draws it now (E-1 CSP cloth: our flat input txDiffuse x ksDiffuse =
+        // brightness), not the legacy striped texture; mirror specular off (cloth sheen, no Blinn)
+        if(gOptFabricFlat>.5 && id==3){txD=gOptFabricTxD;specStrength=0;}
+        albedo=txD*kd;
+        // R1b black rubber (section 192): band albedo is physical (albedo / pi = the engine's txD x ksDiffuse units). The
+        // engine ambient keeps the native txD x ksAmbient, as on the band seen directly.
+        if(bandMat)albedo=gOptBandAlbedo/3.14159265;
+        // the engine's own uniform ambient on the housing (txD x ksAmbient x ambient colour; kept on the native meshes,
+        // section 122): the direct view always has it, so the reflection gets it too (canvas template cbLighting)
+        engineAmbient=txD*ka*max(gAmbientColor,0)*gOptEngineAmbientK;
+    }
     float3 n=optDecode(surface.rg);
     float4 visibilitySH=txOptSH.SampleLevel(samPointClamp,pin.Tex,0);
     float aperture=optSH(visibilitySH,gOptLocalLight);
@@ -52,7 +103,37 @@ float4 main(PS_IN pin) {
     // section 223: the track raycast is ALSO a one-point test (camera -> sun) and read 0 in the game while the sun reached
     // the interior: opt-in only (gOptReflTrackShadow), default 1
     float externalTrack=gOptReflTrackShadow>.5?txOptSunVisibility.SampleLevel(samPointClamp,float2(.5,.5),0).g:1;
-    float sunVis=gOptReflSunOn>.5?traced*externalTrack:oldGate*external;
+    // section 231: WORLD shadows (grandstand roof, bridge, buildings, clouds). The BVH knows only the helmet, the screen-space
+    // ray reaches gOptWorldShadowSkip (= SS ray length) and only what is on screen, the track raycast is opt-in -> the
+    // reflected sun stayed lit in a grandstand's shadow while the direct housing (probe) went dark. The engine's shadow map
+    // (template getApproximateSceneShadow: coarsest cascade + cloud shadow) is read per hit point at p + L x skip: with
+    // parallel sun light that point is shadowed only by occluders FARTHER than skip, so the helmet / halo (BVH, SS ray)
+    // are not counted twice and the coarse cascade never self-shadows the helmet.
+    // section 231b: the shadow map read 1 everywhere in this canvas pass (game debug 26 B, sunlit = shade) -> not bound /
+    // not filled here. The world shadow now comes from the engine-lit probe (visorOpticsSun B: the helmet exterior rendered
+    // by the engine from the sun, measured / expected). A knee keeps it to LARGE occluders: a grandstand / bridge shades the
+    // whole helmet (probe -> 0), a halo / pillar shades part of it (probe ~.6-.8) and is already per texel (screen ray).
+    // section 231c: the probe is ONE number -> the whole reflection dimmed evenly while the head crossed the shadow edge
+    // (game). The shadow map lookup was right but fed the wrong space: in a canvas (updateSceneWithShader) pass the
+    // template helper takes the camera-SHIFTED world position (CSP weather volumetric_fog.fx: gCameraShiftedPosition +
+    // camera-relative), not posC as in render.mesh. Map on = per texel (edge follows the hit point); off = probe scalar.
+    float worldShadow=1;
+    if(gOptWorldShadowMapOn>.5) {
+        float3 lightW=normalize(mul(float4(gOptLocalLight,0),gOptPose).xyz);
+        float3 worldPos=mul(float4(hit.xyz,1),gOptPose).xyz;   // absolute world (getWorldTransformationRaw)
+        // section 231d: finest cascade per texel, then the cloud shadow alone from the template (cascade 3 x clouds would
+        // bring the coarse blur back: getApproximateSceneShadow(p,true) / (p,false) = the cloud factor)
+        float3 p=worldPos+lightW*gOptWorldShadowSkip;
+        worldShadow=optEngineShadow(p);
+        if(gOptWorldShadowClouds>.5) {
+            float3 ps=p-worldPos+gCameraShiftedPosition+mul(float4(hit.xyz-gOptEyeLocal,0),gOptPose).xyz;
+            float noCloud=getApproximateSceneShadow(ps,false);
+            worldShadow*=noCloud>1e-3?saturate(getApproximateSceneShadow(ps,true)/noCloud):1;
+        }
+    } else if(gOptWorldShadowOn>.5) {
+        worldShadow=saturate(txOptSunVisibility.SampleLevel(samPointClamp,float2(.5,.5),0).b/max(gOptWorldShadowKnee,1e-3));
+    }
+    float sunVis=(gOptReflSunOn>.5?traced*externalTrack:oldGate*external)*worldShadow;
     float3 worldN=normalize(mul(float4(n,0),gOptPose).xyz);
     float hemi=saturate(worldN.y*.5+.5);
     float4 average=txOptScene.SampleLevel(samLinearClamp,float2(.5,.5),gOptSceneMaxMip);
@@ -65,6 +146,37 @@ float4 main(PS_IN pin) {
     // making a fully occluded single-bounce hemisphere extinguish the fill.
     float3 ambient=sky*frameLum*gOptAmbient*skyAccess
         *lerp(1,ao,saturate(gOptAmbientAO))*lerp(.35,1,hemi);
+    // R-5a (section 230): ambient = the direct-view housing fill H1 (visorHousingFill.hlsl, C1e): the CSP reflection cubemap
+    // integrated over the VISIBLE cone of this hit point (6 taps around the SH bent normal, weighted by the opening
+    // visibility SH x cosine), x pi x AO -- same keys (H1 gain / mip / vis k / bent). Replaces frameLum (screen mean x sky
+    // chroma), which knew neither the direction nor the night: the cubemap carries the sky, the sunlit car / ground and,
+    // at night, the track and car lights. This pass binds 9 textures, so the template cubemap slot t13 is free.
+    if(gOptR5>.5) {
+        float3 shW=mul(float4(visibilitySH.yzw,0),gOptPose).xyz;
+        float3 bent=dot(visibilitySH.yzw,visibilitySH.yzw)>1e-8?normalize(shW):worldN;
+        bent=normalize(lerp(worldN,bent,saturate(gOptEnvBent)));
+        if(gOptEnvSHOn>.5) {
+            // R-5c (section 243): cosine-convolved L1 irradiance of the cubemap (visorEnvSH.hlsl) along the bent normal x AO;
+            // chroma between the engine ambient colour (0, what the housing seen directly gets) and the cubemap's (1)
+            float3 c0=txOptEnvSH.Load(int3(0,0,0)).rgb,cx=txOptEnvSH.Load(int3(1,0,0)).rgb;
+            float3 cy=txOptEnvSH.Load(int3(2,0,0)).rgb,cz=txOptEnvSH.Load(int3(3,0,0)).rgb;
+            float3 E=max(.88622693*c0+1.0233267*(cx*bent.x+cy*bent.y+cz*bent.z),0);
+            float3 lw=float3(.2126,.7152,.0722);
+            float3 amb=max(gAmbientColor,0);float al=dot(amb,lw),el=dot(E,lw);
+            E=lerp(al>1e-6?amb/al*el:el.xxx,E,saturate(gOptEnvChroma));
+            ambient=ao*E*gOptEnvGain;
+        } else {
+        float3 tA=normalize(cross(abs(bent.y)<.9?float3(0,1,0):float3(1,0,0),bent)),tB=cross(bent,tA);
+        float3 envSum=0;float wSum=0;
+        [unroll]for(int k=0;k<6;k++) {
+            float a=k*1.0471976;
+            float3 dir=k==0?bent:normalize(bent*.6+(tA*cos(a)+tB*sin(a))*.8);
+            float w=saturate((.28209479*visibilitySH.x+.48860251*dot(shW,dir))*gOptEnvVisK)*saturate(dot(worldN,dir))+1e-4;
+            envSum+=max(txReflectionCubemap.SampleLevel(samLinearSimple,float3(-dir.x,dir.y,dir.z),gOptEnvMip).rgb,0)*w;wSum+=w;
+        }
+        ambient=3.14159265*ao*envSum/wSum*gOptEnvGain;
+        }
+    }
     float nDotL=saturate(dot(n,gOptLocalLight));
     float3 direct=gOptSun*sunVis*nDotL*gOptTint;
     // Specular is viewed from the reflecting visor point, not directly from
@@ -83,20 +195,63 @@ float4 main(PS_IN pin) {
     float exponent=max(2/max(material.a*material.a,.001)-2,0);
     float specular=halfLength>1e-12 && dot(n,viewDirection)>0
         ? max(specStrength,0)*pow(saturate(dot(n,halfVector)),exponent)*nDotL : 0;
+    // R-5b (section 233): the band's sun highlight = the direct view's R1b GGX (visorHousingFill: Trowbridge-Reitz,
+    // Smith-Schlick G, Schlick F; D G F / (4 N.L N.V) x N.L) instead of the native narrow Blinn
+    if(bandMat) {
+        float nh=saturate(dot(n,halfVector)),nl=nDotL,nv=max(saturate(dot(n,viewDirection)),1e-3);
+        float ra=max(gOptBandRough*gOptBandRough,.002),ra2=ra*ra;
+        float dd=nh*nh*(ra2-1)+1;float bD=ra2/(3.14159265*dd*dd);
+        float bk=ra*.5;float bG=nl/(nl*(1-bk)+bk)*nv/(nv*(1-bk)+bk);
+        float bF=gOptBandF0+(1-gOptBandF0)*pow(1-saturate(dot(viewDirection,halfVector)),5);
+        specular=halfLength>1e-12?bD*bG*bF/max(4*nl*nv,1e-4)*nl:0;
+    }
     // The highlight carries light colour rather than diffuse albedo. Use
     // authored ksSpecular/gloss, with the same SH and external shadow masks.
     float3 highlight=gOptSun*sunVis*specular*gOptTint;
+    // section 238: environment gloss on the REFLECTED frame / band = the direct view's H1 gloss (visorHousingFill.hlsl):
+    // CSP cubemap along R (+ the section 237 screen-space frame, same half-res source) x Fresnel x visibility(R, SH) x
+    // ksSpecular x H1 spec gain. Before, the band seen directly carried the cubemap / light streaks and its reflection none.
+    // R reflects the ray from the visor point (viewDirection), not from the eye.
+    float3 envGloss=0;float ssShare=0;
+    if(gOptGlossOn>.5 && !shellInside && (hitId==1 || hitId==2) && dot(n,viewDirection)>0) {
+        float3 Rl=reflect(-viewDirection,n);
+        float3 Rw=normalize(mul(float4(Rl,0),gOptPose).xyz);
+        float gMip=hitId==2?gOptGlossMipBand:gOptGlossMipFrame;
+        float3 envR=max(txReflectionCubemap.SampleLevel(samLinearSimple,float3(-Rw.x,Rw.y,Rw.z),gMip).rgb,0);
+        if(gOptSSOn>.5) {
+            float z=dot(Rw,gOptSSLook);
+            if(z>.02) {
+                float2 su=float2(.5+dot(Rw,gOptSSSide)/z/gOptSSTan/gOptSSAspect*.5,.5-dot(Rw,gOptSSUp)/z/gOptSSTan*.5);
+                float2 edge=saturate(min(su,1-su)/max(gOptSSEdge,1e-3));
+                float4 s=txOptSSScene.SampleLevel(samLinearClamp,saturate(su),max(gMip+gOptSSMipBias,0));
+                ssShare=edge.x*edge.y*saturate(s.a)*saturate(z*5);
+                envR=lerp(envR,max(s.rgb,0)*gOptSSGain,ssShare);
+            }
+        }
+        float visR=saturate(dot(visibilitySH,float4(.28209479,.48860251*Rl))*gOptEnvVisK);
+        float F=.04+.96*pow(1-saturate(dot(n,viewDirection)),5);
+        envGloss=envR*F*visR*(hitId==2?gOptGlossBand:gOptGlossFrame);
+    }
+    highlight+=envGloss;
+    if((int)gOptDebug==32)return float4(envGloss*4,ssShare);
     // The indirect base is allowed at a shaded hit with an open hemisphere,
     // but is not an unconditional sunlight floor when the opening faces away.
-    float3 bounce=gOptSun*gOptBounce*(gOptReflSunOn>.5?externalTrack:external)*entry
+    float3 bounce=gOptSun*gOptBounce*(gOptReflSunOn>.5?externalTrack:external)*entry*worldShadow
         *lerp(saturate(gOptBounceBase)*openFraction,1,aperture)*gOptTint;
-    float3 radiance=material.rgb*(ambient+direct+bounce)+highlight;
+    float3 radiance=albedo*(ambient+direct+bounce)+highlight+engineAmbient;
     // section 229: the native HDR source (a second camera capture of the interior added as local light) is removed;
     // night / local lighting is a later stage. Radiance alpha stays 0.
-    if((int)gOptDebug==15)radiance=material.rgb*ambient;
+    if((int)gOptDebug==15)radiance=albedo*ambient;
     // section 220 debug 26: the reflected interior's sun gate (BVH traced x track raycast when on); section 229: the old
     // SH x opening cone gate is only the fallback before the first trace (red = fallback active)
-    if((int)gOptDebug==26)return float4(gOptReflSunOn>.5?sunVis.xxx:float3(sunVis,0,0),0);
+    // debug 26 (section 231): R = final reflected sun gate, G = helmet / near (BVH x SS ray x track), B = world shadow (probe knee)
+    if((int)gOptDebug==26)return float4(sunVis,gOptReflSunOn>.5?traced*externalTrack:0,worldShadow,0);
+    // debug 31 (section 231e): cascade of the world shadow lookup (0 red / 1 green / 2 blue / 3 yellow / none grey) x (.25 + .75 shadow)
+    if((int)gOptDebug==31) {
+        float3 c=optShadowCascade==0?float3(1,0,0):optShadowCascade==1?float3(0,1,0):optShadowCascade==2?float3(0,0,1)
+            :optShadowCascade==3?float3(1,1,0):float3(.5,.5,.5);
+        return float4(c*(.25+.75*worldShadow),0);
+    }
     // section 217: seen through the visor (Hit.a = id + .2 (1 - T)): attenuated by the glass / printed band crossing
     radiance*=saturate(1-5*frac(hit.a));
     return float4(radiance,0);
@@ -119,10 +274,6 @@ float4 main(PS_IN pin) {
         float sceneZ=sd>.99999?10000:gOptDepthNear*gOptDepthFar/max(gOptDepthFar-sd*(gOptDepthFar-gOptDepthNear),1e-7);
         depthMargin=sceneZ-(dot(pin.PosC,gOptCameraLook)-gOptDepthTolerance);
         if((int)gOptDebug!=24)clip(depthMargin);
-    }
-    if(gOptNativeOn>.5) {
-        float depth=txOptNativeDepth.Load(int3((int2)(pin.PosH.xy*gOptNativePixelScale),0)).r;
-        clip(depth>0 ? -1 : 1);
     }
     float3 n=normalize(pin.NormalW),v=normalize(-pin.PosC);
     float cosine=saturate(abs(dot(n,v))),f=.04+.96*pow(1-cosine,5);
@@ -201,6 +352,16 @@ float4 main(PS_IN pin) {
     }
     if(earlyOut)return early;
     float3 interior=result;
+    // section 241 debug 33: Weber contrast of the interior reflection over the background behind it (luminance ratio),
+    // grey = ratio x 10 (white = 10 %), red = above 10 %. Physical overcast estimate: face over road ~3-6 %, liner ~0.5 %,
+    // anything over the sky < 0.5 %.
+    if((int)gOptDebug==33) {
+        float3 lw=float3(.2126,.7152,.0722);
+        float back=dot(max(optHDR(screenUV,0),0),lw);
+        float c=dot(max(interior,0),lw)/max(back,1e-5);
+        float3 average=optHDR(float2(.5,.5),gOptSceneMaxMip);
+        return float4(float3(saturate(c*10),saturate(c*10)*(c>.1?0:1),saturate(c*10)*(c>.1?0:1))*max(1,dot(average,lw)),1);
+    }
     // Legacy E1 dust / smudge / scratch glare removed (docs/RAINFX_V2_TRAIL_REVIEW3.md section 107): the COAT scratch / dust
     // (rainVisorLayer.hlsl S1) replaces it.
     float sunVis=txOptSunVisibility.SampleLevel(samPointClamp,float2(.5,.5),0).r;
@@ -223,7 +384,7 @@ float4 main(PS_IN pin) {
         if(mode==3)debug=optSH(txOptSH.SampleLevel(samPointClamp,bakeUV,0),gOptLocalLight).xxx;
         // Radiance is already HDR. Compressing it here causes a second
         // tonemap in the game and hides even bright reflected surfaces.
-        if(mode==10 || mode==26)return float4(max(txOptRadiance.SampleLevel(samLinearClamp,bakeUV,0).rgb,0),1);
+        if(mode==10 || mode==26 || mode==31 || mode==32)return float4(max(txOptRadiance.SampleLevel(samLinearClamp,bakeUV,0).rgb,0),1);   // 31: section 231e
         if(mode==12)return float4(max(interior,0),1);
         if(mode==13)return float4(max(result-interior,0),1);
         if(mode==15)return float4(max(txOptRadiance.SampleLevel(samLinearClamp,bakeUV,0).rgb,0),1);

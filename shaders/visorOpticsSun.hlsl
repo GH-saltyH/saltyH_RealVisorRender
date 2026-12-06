@@ -1,10 +1,11 @@
 float4 main(PS_IN pin) {
-    float visibility=gOptExternalShadow;
+    float visibility=gOptExternalShadow,probe=1;
     if(gOptProbeReady>.5) {
         float3 measured=txOptProbe.SampleLevel(samLinearClamp,float2(.5,.5),5).rgb;
         float cosine=txOptProbeExpected.SampleLevel(samLinearClamp,float2(.5,.5),5).r;
         float expected=.05*gOptSunLum*cosine*gOptProbeGain;
         if(expected>1e-5)visibility=saturate(dot(max(measured,0),float3(.2126,.7152,.0722))/expected);
+        probe=visibility;   // section 231b: the engine-lit probe alone (world + car shadows on the helmet exterior)
     }
     if(gOptSunOnScreen>.5) {
         // section 221: only FAR occluders (car, halo, track) count. The helmet itself (brow / housing / visor band, within
@@ -24,5 +25,7 @@ float4 main(PS_IN pin) {
     // section 222: G = the track raycast alone (large static occluders: grandstand, bridge). The reflected interior takes
     // its on-screen / car occluders per texel (visorOpticsSunVis screen-space ray), not from this one-point scalar.
     float track=lerp(previous.g,gOptExternalShadow,gOptSunBlend);
-    return float4(visibility,track,visibility,1);
+    // section 231b: B = the probe alone (no on-screen test), read by the reflected sun as the WORLD shadow
+    float probeB=lerp(previous.b,probe,gOptSunBlend);
+    return float4(visibility,track,probeB,1);
 }
