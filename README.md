@@ -9,6 +9,8 @@ Assetto Corsa(CSP)용 Lua 앱이다. 운전자 시점의 헬멧 바이저를 KN5
 ## 기능
 
 ### 빗물(RainFX2)
+<img width="800" alt="image" src="https://github.com/user-attachments/assets/8bc8d5ef-c5a7-4114-b038-810d84df1d71" />
+
 - 셀 기반 물방울 시뮬레이션과 비 세기별 크기 분포
 - 방울별 접촉각에 따른 테두리 굴절과 가파른 테두리 음영
 - 방울 렌즈 상과 좌표 정밀도 노이즈 제거
@@ -27,6 +29,8 @@ Assetto Corsa(CSP)용 Lua 앱이다. 운전자 시점의 헬멧 바이저를 KN5
 - 건조 판정, 건조 잠들기, 잠든 동안 그리기 생략
 
 ### 바이저 광학
+<img width="800" alt="image" src="https://github.com/user-attachments/assets/9b8f9f6b-5198-445d-830f-184d4d9da659" />
+
 - INT 테두리 림 렌즈
 - EXT 밴드 경계선 제거
 - 광학 덮개 깊이
@@ -44,6 +48,8 @@ Assetto Corsa(CSP)용 Lua 앱이다. 운전자 시점의 헬멧 바이저를 KN5
 - DLSS 잔상 시험 토글
 
 ### 하우징 / 실내
+<img width="800" alt="image" src="https://github.com/user-attachments/assets/b4197525-d2b6-4922-b138-d0fd08cee274" />
+
 - 개구부 보충광
 - BVH 해 가시성 버퍼
 - CSP cloth 패브릭 재질
