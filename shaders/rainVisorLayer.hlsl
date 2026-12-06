@@ -15,7 +15,6 @@
                    gLayerBandOpacity), faint film elsewhere (V1)
       2 glass    : faint film (GLASS_COATING) (V1)
       3 inner    : E2/E3 masked scene refraction
-      4 E1       : bright-source Fresnel ghost prototype (post-rain HDR)
 
     Light model (LDR, the frame is already tone mapped), s45:
       ambient = hemisphere chroma (horizon -> sky, from WeatherFX colours,
@@ -61,6 +60,8 @@ float4 rainLayerTextureRepeat(Texture2D tx, float2 uv)
 // framebuffer feedback and keeps opaque-band pixels from sampling outside.
 float rainLayerBandCoverage(float alpha)
 {
+    // BAND-SDF-1: ext_txBand_sdf alpha = 0.5 + signed distance / 12 texels (edge at 0.5)
+    if (gLayerBandSDF > 0.5) return step(0.5, alpha);
     float lo = saturate(gLayerBandAlphaMin);
     return smoothstep(lo, min(lo + 0.04, 1.0), alpha);
 }
@@ -85,23 +86,26 @@ float4 rainLayerSample(Texture2D tx, float2 uv)
 // Schüler cotangent frame from screen derivatives.
 float3x3 rainLayerTBN(float3 n, float3 p, float2 uv)
 {
-    float3 dp1 = ddx(p);
-    float3 dp2 = ddy(p);
-    float2 duv1 = ddx(uv);
-    float2 duv2 = ddy(uv);
-    float3 dp2perp = cross(dp2, n);
-    float3 dp1perp = cross(n, dp1);
-    float3 t = dp2perp * duv1.x + dp1perp * duv2.x;
-    float3 b = dp2perp * duv1.y + dp1perp * duv2.y;
-    float invmax = rsqrt(max(max(dot(t, t), dot(b, b)), 1e-20));
-    return float3x3(t * invmax, b * invmax, n);
+    float3 dp1=ddx(p),dp2=ddy(p);
+    float2 q1=ddx(uv),q2=ddy(uv);
+    float det=q1.x*q2.y-q1.y*q2.x;
+    float safeDet=abs(det)>1e-12 ? det : (det<0 ? -1e-12 : 1e-12);
+    float3 t=(dp1*q2.y-dp2*q1.y)/safeDet;
+    float3 rawB=(dp2*q1.x-dp1*q2.x)/safeDet;
+    t-=n*dot(t,n);
+    if(dot(t,t)<1e-12)t=cross(abs(n.y)<.9?float3(0,1,0):float3(1,0,0),n);
+    t*=rsqrt(max(dot(t,t),1e-12));
+    float3 b=cross(n,t);b*=dot(b,rawB)<0 ? -1 : 1;
+    return float3x3(t,b,n);
 }
 
 float3 rainLayerNormal(float3 n, float3 p, float2 uv)
 {
     if (gLayerUseNormal < 0.5 || gLayerNormalStrength <= 0.0)
         return n;
-    float2 xy = rainLayerSample(txLayerNormal, uv).rg * 2.0 - 1.0;
+    float2 xy = (gLayerKind < 0.5 && gLayerReferenceHousing > 0.5
+        ? rainLayerTextureRepeat(txLayerNormal, uv)
+        : rainLayerSample(txLayerNormal, uv)).rg * 2.0 - 1.0;
     if (gLayerNormalFlipG > 0.5)
         xy.y = -xy.y;
     xy *= gLayerNormalStrength;
@@ -144,110 +148,58 @@ float3 rainLayerAmbient(float3 n, float frameLum)
         * lerp(gLayerAmbFloor, 1.0, up);
 }
 
-float rainLayerE1Fresnel(float cosine)
+// Local ksPerPixelMultiMap reference: utils_ps.fx LightingParams.applyTxMaps
+// and ext_lighting_models default Blinn-Phong. Engine AO, cubemap and local
+// light/shadow resources are not exposed here; keep the existing light inputs.
+float3 rainLayerReferenceHousing(PS_IN pin,float3 ng,float3 view,float frameLum,float3 sunL)
 {
-    float x = 1.0 - saturate(abs(cosine));
-    float x2 = x * x;
-    return gLayerE1F0 + (1.0 - gLayerE1F0) * x2 * x2 * x;
-}
-float3 rainLayerE1CurveNormal(float3 n, float3 displacement)
-{
-    float3 side = gLayerCameraSide - n * dot(gLayerCameraSide, n);
-    float3 up = gLayerCameraUp - n * dot(gLayerCameraUp, n);
-    side /= max(length(side), 1e-5);
-    up /= max(length(up), 1e-5);
-    return normalize(n - side * dot(displacement, side) / max(gLayerE1Radius.x, 0.04)
-        - up * dot(displacement, up) / max(gLayerE1Radius.y, 0.04));
-}
-float3 rainLayerE1Source(float2 uv, float energy, float mip)
-{
-    if (any(uv <= 0.0) || any(uv >= 1.0)) return float3(0.0, 0.0, 0.0);
-    float3 reflected = max(txLayerSource.SampleLevel(samLinearClamp, uv, mip).rgb, 0.0) * energy;
-    float lum = dot(reflected, float3(0.2126, 0.7152, 0.0722));
-    float gate = smoothstep(gLayerE1Threshold,
-        gLayerE1Threshold + max(gLayerE1Knee, 1e-6), lum);
-    float edge = min(min(uv.x, uv.y), min(1.0 - uv.x, 1.0 - uv.y));
-    return reflected * gate * smoothstep(0.0, max(gLayerE1SourceFeather, 0.001), edge);
+    float3 n=rainLayerNormal(ng,pin.PosC,pin.Tex);
+    float3 diffuse=gLayerUseDiffuse>0.5
+        ? rainLayerTextureRepeat(txLayerDiffuse,pin.Tex).rgb : gLayerColor;
+    float3 maps=gLayerUseMaps>0.5
+        ? rainLayerTextureRepeat(txLayerMaps,pin.Tex).rgb : float3(1,1,1);
+    float nl=saturate(dot(n,gLayerLightDir));
+    float nv=saturate(dot(n,view));
+    // Keep the user's gloss control, but map G multiplies the base exponent
+    // linearly (+1), rather than being squared inside an invented lobe gain.
+    float baseExponent=lerp(4,256,saturate(gLayerGloss));
+    float exponent=saturate(maps.g)*baseExponent+1;
+    float3 halfVector=view+gLayerLightDir;
+    float halfLength=dot(halfVector,halfVector);
+    float nh=halfLength>1e-12 ? saturate(dot(n,halfVector*rsqrt(max(halfLength,1e-12)))) : 0;
+    float specular=pow(nh,exponent)*nl*max(gLayerSpec,0)*max(maps.r,0);
+    float3 ambient=rainLayerAmbient(n,frameLum)+gLayerBounce
+        +gLayerAmbHorizon*(gLayerBounceFrame*frameLum);
+    float3 direct=sunL*nl;
+    float3 result=diffuse*(ambient+direct)+sunL*specular;
+    if(gLayerMat>1.5) {
+        // Fabric's optional fibre term remains a material extension. It no
+        // longer creates wrapped direct light on the light-facing opposite side.
+        float sheen=pow(1-nv,max(gLayerSheenPower,0.001))*max(gLayerSheen,0);
+        result+=sheen*(ambient+direct)*lerp(diffuse,1,0.35)*saturate(maps.g);
+        result+=sunL*nl*max(gLayerFabricLitLift,0)*max(gLayerSpec,0)*max(maps.r,0);
+    } else {
+        float fresnel=0.04+0.96*pow(1-nv,5);
+        // B scales reflection directly, including zero; this is an ambient
+        // environment proxy until directional cubemap lighting is connected.
+        result+=ambient*fresnel*max(gLayerSpec,0)*max(maps.b,0);
+    }
+    return max(result,0);
 }
 
-float4 main(PS_IN pin)
+float4 rvLayerMain(PS_IN pin)   // O1 (docs/RAINFX_V2_TRAIL_REVIEW3.md section 89): the colour path; main() below wraps it
 {
+    if(gLayerNativeOn>.5 && gLayerKind>.5) {
+        float depth=txLayerNativeDepth.Load(int3((int2)(pin.PosH.xy*gLayerNativePixelScale),0)).r;
+        // Exterior ownership is coverage, not translucent depth blending.
+        // FX and native meshes are independently modelled and can interleave.
+        clip(depth>0 ? -1 : 1);
+    }
     float3 toEye = normalize(-pin.PosC);
     float3 outwardNormal = normalize(pin.NormalW);
     float3 ng = outwardNormal;
     if (dot(ng, toEye) < 0.0)
         ng = -ng;                       // two-sided
-    if (gLayerKind > 3.5)
-    {
-        if (gLayerE1 < 0.5) return float4(0.0, 0.0, 0.0, 0.0);
-        float3 direction = reflect(-toEye, ng);
-        float energy = rainLayerE1Fresnel(dot(ng, toEye));
-        if (gLayerE1Exterior > 0.5)
-        {
-            // Artistic exterior observer on the opposite side of the surface.
-            // Two-sided drawing alone cannot turn an interior ray forward.
-            // Retain authored normal; virtual shell travel controls curvature.
-            float virtualIOR = max(gLayerE1VirtualIOR, 1.01);
-            float3 faceNormal = dot(outwardNormal, toEye) > 0.0 ? -outwardNormal : outwardNormal;
-            float3 shellRay = refract(toEye, faceNormal, 1.0 / virtualIOR);
-            float travel = gLayerE1Thickness * gLayerE1PathGain
-                / max(abs(dot(shellRay, faceNormal)), 0.1);
-            float3 curvedNormal = rainLayerE1CurveNormal(outwardNormal, shellRay * travel);
-            direction = reflect(toEye, curvedNormal);
-            energy = rainLayerE1Fresnel(dot(curvedNormal, toEye));
-        }
-        else if (gLayerE1Double > 0.5)
-        {
-            // Continuous virtual shell, anchored to the mesh normal. Energy
-            // uses material IOR; artistic bending uses a separate index/path.
-            float virtualIOR = max(gLayerE1VirtualIOR, 1.01);
-            float thickness = gLayerE1Thickness * gLayerE1PathGain;
-            float3 insideRay = refract(-toEye, ng, 1.0 / virtualIOR);
-            float distanceToShell = thickness / max(abs(dot(insideRay, ng)), 0.1);
-            float3 displacement = insideRay * distanceToShell;
-            float3 outerNormal = rainLayerE1CurveNormal(ng, displacement);
-            float3 backwardRay = reflect(insideRay, outerNormal);
-            displacement += backwardRay * thickness / max(abs(dot(backwardRay, outerNormal)), 0.1);
-            float3 innerNormal = rainLayerE1CurveNormal(ng, displacement);
-            float3 forwardRay = reflect(backwardRay, innerNormal);
-            direction = refract(forwardRay, innerNormal, virtualIOR);
-            float f1 = rainLayerE1Fresnel(dot(insideRay, outerNormal));
-            float f2 = rainLayerE1Fresnel(dot(backwardRay, innerNormal));
-            energy = f1 * f2 * (1.0 - energy) * (1.0 - energy);
-        }
-        float forward = dot(direction, gLayerCameraLook);
-        float aspect = gLayerInvShotSize.y / max(gLayerInvShotSize.x, 1e-8);
-        float2 projected = float2(dot(direction, gLayerCameraSide) / aspect,
-            -dot(direction, gLayerCameraUp)) / max(forward * gLayerCameraTanFov, 1e-6);
-        float2 sourceUV = projected * gLayerE1Compression * 0.5 + 0.5;
-        float2 dx = ddx(sourceUV) / gLayerInvShotSize;
-        float2 dy = ddy(sourceUV) / gLayerInvShotSize;
-        float footprint = max(max(length(dx), length(dy)), max(gLayerE1BlurPx * 0.5, 1.0));
-        float mip = clamp(log2(max(footprint, 1.0)), 0.0, 4.0);
-        bool valid = forward > 0.001 && dot(direction, direction) > 0.5
-            && all(sourceUV > 0.0) && all(sourceUV < 1.0);
-        if (gLayerE1Debug > 0.5)
-        {
-            // Diagnose ray rejection independently of material UV and HDR.
-            if (dot(direction, direction) <= 0.5) return float4(1.0, 0.7, 0.0, 1.0); // TIR
-            if (forward <= 0.001) return float4(0.7, 0.0, 0.0, 1.0); // backward
-            if (sourceUV.x <= 0.0 || sourceUV.x >= 1.0) return float4(0.0, 0.25, 1.0, 1.0);
-            if (sourceUV.y <= 0.0 || sourceUV.y >= 1.0) return float4(0.8, 0.0, 0.8, 1.0);
-            return float4(0.0, 0.35 + 0.65 * saturate(energy * 100.0), 0.0, 1.0);
-        }
-        // Reject impossible rays, but let the blur footprint cross source
-        // bounds. Each tap fades independently; no rectangular centre gate.
-        if (forward <= 0.001 || dot(direction, direction) <= 0.5)
-            return float4(0.0, 0.0, 0.0, 0.0);
-        float2 radius = gLayerInvShotSize * gLayerE1BlurPx;
-        // Threshold each source tap before optical blur; no global haze.
-        float3 image = rainLayerE1Source(sourceUV, energy, mip) * 0.5;
-        image += rainLayerE1Source(sourceUV + float2(radius.x, 0.0), energy, mip) * 0.125;
-        image += rainLayerE1Source(sourceUV - float2(radius.x, 0.0), energy, mip) * 0.125;
-        image += rainLayerE1Source(sourceUV + float2(0.0, radius.y), energy, mip) * 0.125;
-        image += rainLayerE1Source(sourceUV - float2(0.0, radius.y), energy, mip) * 0.125;
-        return float4(image * gLayerE1Gain, 0.0);
-    }
     float frameLum = dot(txLayerSource.SampleLevel(samLinearClamp,
         float2(0.5, 0.4), gLayerAmbientMip).rgb,
         float3(0.2126, 0.7152, 0.0722));
@@ -266,6 +218,10 @@ float4 main(PS_IN pin)
 
     if (gLayerKind < 0.5)
     {
+        if(gLayerReferenceHousing>0.5) {
+            float3 result=rainLayerReferenceHousing(pin,ng,toEye,frameLum,sunL);
+            return float4(gLayerHDR>0.5 ? result : saturate(result),1);
+        }
         float3 n = rainLayerNormal(ng, pin.PosC, pin.Tex);
         amb = rainLayerAmbient(n, frameLum);
         // s47: non-directional scattered light (interior parts): sun light
@@ -334,134 +290,144 @@ float4 main(PS_IN pin)
         float3 bandLight = gLayerBandExternalLight > 0.5
             ? amb + sunL * saturate(dot(ng, gLayerLightDir))
             : gLayerBandUnlitBrightness.xxx;
-        // Use mesh UV directly with repeat texture addressing.
-        float2 relief = rainLayerTextureRepeat(txLayerNormal, pin.Tex).rg * 2.0 - 1.0;
-        float coverage = saturate(rainLayerTextureRepeat(txLayerOutline, pin.Tex).r);
+        // R4 (section 101): the legacy E2/E3 rim optics (normal-map bevel, outline mask, interior lens) are removed; the lens
+        // field only supplies the authored convex-tint area (a).
         float4 lensField = rainLayerTextureRepeat(txLayerLens, pin.Tex);
-        // The mask is the allowed area; only sharp authored normal peaks draw
-        // the bevel. This narrows the line without moving or scaling mesh UV.
-        float ridge = pow(smoothstep(0.03, max(gLayerOpticsRimPeak, 0.031), length(relief)),
-            max(gLayerOpticsRimSharpness, 1.0));
-        if (gLayerOpticsMaskPreview > 0.5)
-            return float4((coverage * ridge).xxx, 1.0);
-        if (coverage <= 0.0)
-            return float4(0.0, 0.0, 0.0, 0.0);
-        if (gLayerNormalFlipG > 0.5) relief.y = -relief.y;
-        float2 rawRelief = relief;
-        // BC neutral-normal error should not light an otherwise flat region.
-        float reliefSupport = smoothstep(0.015, 0.08, length(relief));
-        // E3 direction uses the authored rim normal independently of E2 gain.
-        float2 lensSlope = relief * gLayerOpticsLensGain;
-        lensSlope /= max(1.0, length(lensSlope));
-        float3 perturbation = mul(float3(lensSlope, 0.0), tbn);
-        relief *= gLayerOpticsNormal;
-        float3 rn = mul(normalize(float3(relief, 1.0)), tbn);
-        rn = dot(rn, rn) > 1e-12 ? normalize(rn) : ng;
-        float2 direction = float2(dot(perturbation, gLayerCameraSide),
-            -dot(perturbation, gLayerCameraUp));
-        float2 pixel = gLayerInvShotSize;
-        float2 lo = pixel * 0.5;
-        float2 hi = 1.0 - lo;
-        float2 uv = clamp(pin.PosH.xy * pixel, lo, hi);
-        float2 shifted = clamp(uv + direction * gLayerOpticsRefractionPx * pixel, lo, hi);
-        float3 base = rainLayerOpticsScene(uv, uv, bandTex, bandTexDx, bandTexDy, bandLight, bandFloor);
-        float3 warped = rainLayerOpticsScene(shifted, uv, bandTex, bandTexDx, bandTexDy, bandLight, bandFloor);
-        if (gLayerOpticsBlurPx > 0.0)
+        // R1 RIM FIELD (docs/RAINFX_V2_TRAIL_REVIEW3.md sections 90a, 91; docs/tools/build_visor_rim_field.py): rg = outward unit
+        // direction (UV, toward the frame / Zylon side), b = s (0 at the crease / step on the band's outer edge .. 1 at its inner
+        // edge), a = support. Preview: red = crease .. blue = inner edge, green = outward points UP on screen (top rim), white
+        // isolines every 0.1 s.
+        float4 rimField = rainLayerTextureRepeat(txLayerRim, pin.Tex);
+        // R2c (section 94): a = signed distance (texels) to the band boundary -> coverage anti-aliased in screen space (the binary
+        // outline, magnified on the near side of the visor, showed stair steps on the inner liner)
+        float rimAA = saturate(0.5 + rimField.a / max(fwidth(rimField.a), 1e-3));
+        if (gLayerRimPreview > 0.5)
         {
-            // Keep the main image crisp; a weak asymmetric pair across the
-            // normal creates hairline tearing instead of a four-way box blur.
-            float2 axis = direction * rsqrt(max(dot(direction, direction), 1e-8));
-            float2 spread = axis * pixel * gLayerOpticsBlurPx;
-            float3 splitA = rainLayerOpticsScene(clamp(shifted + spread, lo, hi), uv, bandTex, bandTexDx, bandTexDy, bandLight, bandFloor);
-            float3 splitB = rainLayerOpticsScene(clamp(shifted - spread * 0.5, lo, hi), uv, bandTex, bandTexDx, bandTexDy, bandLight, bandFloor);
-            warped = warped * 0.75 + splitA * 0.15 + splitB * 0.10;
+            float3 rimT = mul(float3(rimField.rg, 0.0), tbn);
+            float2 rimScr = float2(dot(rimT, gLayerCameraSide), -dot(rimT, gLayerCameraUp));
+            rimScr /= max(length(rimScr), 1e-4);
+            float iso = 1.0 - smoothstep(0.0, 0.012, abs(frac(rimField.b * 10.0 + 0.5) - 0.5));
+            float3 pc = float3(1.0 - rimField.b, saturate(-rimScr.y), rimField.b);
+            pc = lerp(pc, float3(1, 1, 1), iso * 0.6);
+            float pa = rimAA;
+            return float4(pc * pa, pa);
         }
-        // E2 responds to light and view direction. Subtract the flat-surface
-        // lobe so flat glass stays neutral instead of receiving a white wash.
-        float3 hRaw = gLayerLightDir + toEye;
-        float3 h = hRaw * rsqrt(max(dot(hRaw, hRaw), 1e-12));
-        float exponent = lerp(8.0, 256.0, saturate(gLayerOpticsReliefGloss));
-        float specN = pow(saturate(dot(rn, h)), exponent) * saturate(dot(rn, gLayerLightDir));
-        float specFlat = pow(saturate(dot(ng, h)), exponent) * saturate(dot(ng, gLayerLightDir));
-        float3 highlight = sunL * max(specN - specFlat, 0.0)
-            * gLayerOpticsReliefSpec * reliefSupport
-            * (gLayerBandExternalLight > 0.5 ? 1.0 : 1.0 - bandFloor);
-        // A bevel still has contrast under a featureless sky. Fresnel and
-        // optical transmission supply this cue independently of sun N.L.
-        float fresnel = 0.04 + 0.96 * pow(1.0 - saturate(dot(rn, toEye)), 5.0);
-        float viewBevel = clamp(dot(rn - ng, toEye), -1.0, 1.0);
-        float skyBevel = clamp(rn.y - ng.y, -1.0, 1.0);
-        float transmission = saturate(1.0 - gLayerOpticsTransmissionLoss
-            + (viewBevel + skyBevel) * gLayerOpticsReliefShade);
-        float reflection = saturate(gLayerOpticsReflection * (0.15 + fresnel));
-        float2 reflectionUV = clamp(uv - direction * gLayerOpticsReflectionPx * pixel, lo, hi);
-        float3 environment = rainLayerOpticsScene(reflectionUV, uv, bandTex, bandTexDx, bandTexDy, bandLight, bandFloor);
-        float3 rim = lerp(warped * transmission, environment, reflection) + highlight;
-        float3 interiorDelta = float3(0.0, 0.0, 0.0);
-        if (gLayerOpticsInterior > 0.5 && ridge < 1.0)
+        // R2 RIM MODEL (docs/RAINFX_V2_TRAIL_REVIEW3.md sections 90a, 92, 93; Bell SE07 3 mm polycarbonate + laminated tear-off stack).
+        // R2b (section 93, game review: the step belongs on the band's INNER liner, and the image must JUMP there): going out from
+        // the clear window, the curved rim starts with a thin steep STEP at the band's inner edge (u = 1 - s = 0; stacked film
+        // edges / the lens rim, risers of gLayerRimStepDeg), right behind it the scene jumps by DevDeg toward the outside (top rim:
+        // up to the halo / sky), and the convex lens bends ever more toward the outer edge (R2d): delta(u) = DevDeg + (EndDeg - DevDeg) u'^p.
+        // The window inside the band is not deviated (delta 0) -> a visible discontinuity at the step, as in the references. A riser
+        // fans the scene over [0, max(StepDeg, DevDeg)] into one line (a light there -> white line, dark -> shadow line) and reflects
+        // by Fresnel at its tilted normal (+ sun glint). Transmission comes from the optics capture (COAT tint already in it) ->
+        // a tinted visor's line reads brighter by itself. Sign +1 = the scene beyond the rim (outward) is seen.
+        // R3: the rim REPLACES the destination (alpha = support) -> the O1 depth claim (section 89) covers it.
         {
-            // Rounded convex lens across the original WHITE band. Black
-            // holes remain black. No sine warp or inferred enclosed region.
-            float2 interiorSlope = lensField.rg + rawRelief * gLayerOpticsInteriorNormal;
-            interiorSlope /= max(length(interiorSlope), 1.0);
-            float3 interiorTangent = mul(float3(interiorSlope, 0.0), tbn);
-            float2 interiorDirection = float2(dot(interiorTangent, gLayerCameraSide),
-                -dot(interiorTangent, gLayerCameraUp));
-            float2 offset = interiorDirection * (gLayerOpticsInteriorPx
-                + lensField.b * gLayerOpticsInteriorBendPx);
-            float2 interiorUV = clamp(uv + offset * pixel, lo, hi);
-            float3 interior = rainLayerOpticsScene(interiorUV, uv, bandTex, bandTexDx, bandTexDy, bandLight, bandFloor);
-            if (gLayerOpticsInteriorSplitPx > 0.0)
+            // R2e (section 96, game review): the step is measured from the SMOOTH band edge in texels (signed distance a), not
+            // from the normalized s -- the iso-lines of s are not parallel to the edge and the discrete risers drew a chain of
+            // bracket-like pieces; the step now starts exactly at the coverage edge (sd = 0) and is ONE smooth refracting
+            // ramp (no drawn lines). The lens blur ramps in right behind the step instead of growing with the deviation.
+            float ru = 1.0 - saturate(rimField.b);                       // 0 at the inner liner .. 1 at the outer edge
+            float sdT = rimField.a;                                       // texels to the nearest band edge (> 0 inside)
+            float inner = ru < 0.5 ? 1.0 : 0.0;                           // the step belongs to the inner liner only
+            float stepT = saturate(sdT / max(gLayerRimStepTex, 0.05));    // 0 at the edge .. 1 behind the step
+            // R2f (section 97): the risers come back as CONNECTED lines -- their phase is the smooth edge distance (parallel to
+            // the edge), not the normalized s (whose iso-lines kinked into bracket pieces); AA by the screen footprint
+            float ph = stepT * gLayerRimStepN;
+            float aa = max(fwidth(ph), 1e-4);
+            float duPix = fwidth(ru);                                     // R2h: u per screen pixel (before any branch)
+            float ra = rimAA;
+            if (ra <= 0.0) return float4(0.0, 0.0, 0.0, 0.0);
+            float3 rimT = mul(float3(rimField.rg, 0.0), tbn);
+            rimT -= ng * dot(rimT, ng);
+            rimT = dot(rimT, rimT) > 1e-10 ? normalize(rimT) : float3(0, 1, 0);
+            float2 rimScr = float2(dot(rimT, gLayerCameraSide), -dot(rimT, gLayerCameraUp));
+            rimScr /= max(length(rimScr), 1e-4);
+            // R2g (section 99, game review vs the reference: the image is shifted but not BENT -- a vertical halo leg crossing the
+            // top rim stays straight because the shift ran along the local edge normal only). The rim is part of a shell curved
+            // around the eye: its tilt points away from the visor's optical centre, so the deviation has a lateral component off
+            // the centre line -> straight lines kink at the step and curve through the lens. Direction = blend of the edge normal
+            // and the radial direction from the visor centre (UV of the window centroid, both in rim-field texels).
+            float2 radT = (frac(pin.Tex) - gLayerRimCentreUV) * float2(2048.0, 512.0);   // (the field repeats like the UV)
+            radT /= max(length(radT), 1e-4);
+            float2 dirT = lerp(rimField.rg, radT, saturate(gLayerRimRadialK));
+            float3 dirW = mul(float3(dirT, 0.0), tbn);
+            dirW -= ng * dot(dirW, ng);
+            float2 dirScr = float2(dot(dirW, gLayerCameraSide), -dot(dirW, gLayerCameraUp));
+            dirScr /= max(length(dirScr), 1e-4);
+            float cosV = max(saturate(dot(ng, toEye)), 0.3);
+            // prism deviation grows with incidence; R2e: exponent gLayerRimIncK (1 = physical 1 / cos, 0 = none) so the grazing
+            // top rim does not overshoot while the sides still bend visibly
+            float kInc = pow(1.0 / cosV, gLayerRimIncK);
+            float2 pixel = gLayerInvShotSize;
+            float2 lo = pixel * 0.5, hi = 1.0 - lo;
+            float2 uv = clamp(pin.PosH.xy * pixel, lo, hi);
+            float2 stepDir = dirScr * gLayerRimSign * gLayerRimTanToUV;   // +1: look outward (top rim: the sky side); R2g radial blend
+            // R2c (section 94): soft compression toward the room left on the source in that direction
+            float2 room = float2(stepDir.x > 0.0 ? hi.x - uv.x : uv.x - lo.x, stepDir.y > 0.0 ? hi.y - uv.y : uv.y - lo.y);
+            float2 adir = max(abs(stepDir), 1e-6);
+            float tMax = max(min(room.x / adir.x, room.y / adir.y), 1e-4);
+            // R2h CLIFF + GENTLE LENS (section 100, user reading of a low-sun reference: right behind the liner the surface drops
+            // like a CLIFF -> violent refraction and smear, like a drop's rim; then a gentle convex stretch toward the outer edge):
+            //   delta(u) = CliffDeg exp(-u / CliffW) + GentleDeg u^p
+            // the cliff term falls fast (strong minification -> the pixel spans a wide range of deviation = a smear); the gentle
+            // term grows outward (magnification -> stretched). Smear = 4 taps over the deviation the pixel footprint covers
+            // (|d delta / du| x fwidth(u) x SmearK); blur = CliffBlur in the cliff (thick material) + Blur in the gentle lens.
+            float cliff = exp(-saturate(ru) / max(gLayerRimCliffW, 1e-3));
+            float gentle = pow(saturate(ru), gLayerRimPower);
+            float dDeg = gLayerRimDevDeg * cliff + gLayerRimEndDeg * gentle;
+            float dDdu = -gLayerRimDevDeg * cliff / max(gLayerRimCliffW, 1e-3)
+                + gLayerRimEndDeg * gLayerRimPower * pow(max(saturate(ru), 1e-3), gLayerRimPower - 1.0);
+            float spanDeg = min(abs(dDdu) * duPix * gLayerRimSmearK, 3.0 * max(gLayerRimDevDeg, 1.0));
+            float lodB = gLayerRimCliffBlur * cliff + gLayerRimBlur * (1.0 - cliff) * lerp(1.0, smoothstep(0.0, 1.0, stepT), inner);
+            float3 body = float3(0, 0, 0);
+            float2 uvB = uv;
+            [unroll] for (int m = 0; m < 4; ++m)
             {
-                float2 axis = offset * rsqrt(max(dot(offset, offset), 1e-8));
-                float2 split = axis * pixel * gLayerOpticsInteriorSplitPx;
-                float3 tear = rainLayerOpticsScene(clamp(interiorUV + split, lo, hi), uv, bandTex, bandTexDx, bandTexDy, bandLight, bandFloor);
-                interior = lerp(interior, tear, 0.15);
+                float dm = radians(max(dDeg + spanDeg * ((m + 0.5) * 0.25 - 0.5), 0.0)) * kInc;
+                float tm = tMax * (1.0 - exp(-tan(dm) / tMax));
+                float2 uvM = clamp(uv + stepDir * tm, lo, hi);
+                if (m == 1) uvB = uvM;
+                float3 cm = gLayerRimBandOverlay > 0.5
+                    ? rainLayerOpticsScene(uvM, uv, bandTex, bandTexDx, bandTexDy, bandLight, bandFloor)
+                    : txLayerSource.SampleLevel(samLinearClamp, uvM, 0).rgb;
+                if (lodB > 0.05) cm = lerp(cm, txLayerSource.SampleLevel(samLinearClamp, uvM, lodB).rgb, saturate(lodB));
+                body += cm * 0.25;
             }
-            if (gLayerOpticsInteriorBlurPx > 0.0 && gLayerOpticsInteriorBlurAmount > 0.0)
+            float3 rimC = body;
+            // the step zone [0, StepTex) at the inner edge: N risers fanning [0, max(StepDeg, jump)] (R2f)
+            float wStep = inner * (stepT < 1.0 ? 1.0 : 0.0);
+            if (wStep > 0.5)
             {
-                // Explicit nine-tap Gaussian blur: true defocus, independent
-                // of displacement. Weights sum to one, preserving scene tone.
-                float2 radius = pixel * gLayerOpticsInteriorBlurPx;
-                float3 blurred = interior * 0.25;
-                blurred += rainLayerOpticsScene(clamp(interiorUV + float2(radius.x, 0), lo, hi), uv, bandTex, bandTexDx, bandTexDy, bandLight, bandFloor) * 0.125;
-                blurred += rainLayerOpticsScene(clamp(interiorUV - float2(radius.x, 0), lo, hi), uv, bandTex, bandTexDx, bandTexDy, bandLight, bandFloor) * 0.125;
-                blurred += rainLayerOpticsScene(clamp(interiorUV + float2(0, radius.y), lo, hi), uv, bandTex, bandTexDx, bandTexDy, bandLight, bandFloor) * 0.125;
-                blurred += rainLayerOpticsScene(clamp(interiorUV - float2(0, radius.y), lo, hi), uv, bandTex, bandTexDx, bandTexDy, bandLight, bandFloor) * 0.125;
-                blurred += rainLayerOpticsScene(clamp(interiorUV + radius, lo, hi), uv, bandTex, bandTexDx, bandTexDy, bandLight, bandFloor) * 0.0625;
-                blurred += rainLayerOpticsScene(clamp(interiorUV - radius, lo, hi), uv, bandTex, bandTexDx, bandTexDy, bandLight, bandFloor) * 0.0625;
-                blurred += rainLayerOpticsScene(clamp(interiorUV + float2(radius.x, -radius.y), lo, hi), uv, bandTex, bandTexDx, bandTexDy, bandLight, bandFloor) * 0.0625;
-                blurred += rainLayerOpticsScene(clamp(interiorUV + float2(-radius.x, radius.y), lo, hi), uv, bandTex, bandTexDx, bandTexDy, bandLight, bandFloor) * 0.0625;
-                interior = lerp(interior, blurred, saturate(gLayerOpticsInteriorBlurAmount));
+                float dStep = radians(max(gLayerRimStepDeg, gLayerRimDevDeg)) * kInc;
+                float3 fan = float3(0, 0, 0);
+                [unroll] for (int k = 0; k < 4; ++k)
+                {
+                    float dk = dStep * (k + 0.5) * 0.25;
+                    float2 uvK = clamp(uv + stepDir * (tMax * (1.0 - exp(-tan(dk) / tMax))), lo, hi);
+                    fan += gLayerRimBandOverlay > 0.5
+                        ? rainLayerOpticsScene(uvK, uv, bandTex, bandTexDx, bandTexDy, bandLight, bandFloor)
+                        : txLayerSource.SampleLevel(samLinearClamp, uvK, 0).rgb;
+                }
+                fan *= 0.25;
+                // facet normal: tilted outward by the facet angle (prism: deviation ~ (n - 1) x tilt)
+                float tilt = min(radians(gLayerRimStepDeg) / 0.49, 1.4);
+                float3 nf = normalize(ng * cos(tilt) + rimT * sin(tilt));
+                float cf = saturate(dot(nf, toEye));
+                float Rf = 0.04 + 0.96 * pow(1.0 - cf, 5.0);
+                float3 hR = normalize(gLayerLightDir + toEye);
+                float glint = pow(saturate(dot(nf, hR)), 64.0) * saturate(dot(nf, gLayerLightDir));
+                float3 stepC = fan * (1.0 - Rf) + (amb * Rf + sunL * glint * gLayerRimSpec) * gLayerRimReflect;
+                // N risers inside the step ramp: riser share gLayerRimRiser of each cell (AA; sub-pixel -> the mean share)
+                float fr = frac(ph);
+                float riser = aa > 0.5 ? gLayerRimRiser
+                    : (1.0 - smoothstep(gLayerRimRiser - aa, gLayerRimRiser + aa, fr)) * (1.0 - smoothstep(1.0 - aa, 1.0, fr));
+                rimC = lerp(body, stepC, inner * (stepT < 1.0 ? riser : 0.0) * saturate(gLayerRimStepK));
             }
-            if (gLayerOpticsInteriorSoftPx > 0.0 && gLayerOpticsInteriorSoftAmount > 0.0)
-            {
-                // Prefilter each tap before averaging: unlike the sparse sharp
-                // copies above, this removes detail rather than duplicating it.
-                float radiusPx = gLayerOpticsInteriorSoftPx;
-                float lod = clamp(log2(max(radiusPx,1.0)),0.0,5.0);
-                float2 radius = pixel * radiusPx * 0.5;
-                float3 soft = txLayerSource.SampleLevel(samLinearClamp,interiorUV,lod).rgb * 0.25;
-                soft += txLayerSource.SampleLevel(samLinearClamp,clamp(interiorUV+float2(radius.x,0),lo,hi),lod).rgb * 0.125;
-                soft += txLayerSource.SampleLevel(samLinearClamp,clamp(interiorUV-float2(radius.x,0),lo,hi),lod).rgb * 0.125;
-                soft += txLayerSource.SampleLevel(samLinearClamp,clamp(interiorUV+float2(0,radius.y),lo,hi),lod).rgb * 0.125;
-                soft += txLayerSource.SampleLevel(samLinearClamp,clamp(interiorUV-float2(0,radius.y),lo,hi),lod).rgb * 0.125;
-                soft += txLayerSource.SampleLevel(samLinearClamp,clamp(interiorUV+radius,lo,hi),lod).rgb * 0.0625;
-                soft += txLayerSource.SampleLevel(samLinearClamp,clamp(interiorUV-radius,lo,hi),lod).rgb * 0.0625;
-                soft += txLayerSource.SampleLevel(samLinearClamp,clamp(interiorUV+float2(radius.x,-radius.y),lo,hi),lod).rgb * 0.0625;
-                soft += txLayerSource.SampleLevel(samLinearClamp,clamp(interiorUV+float2(-radius.x,radius.y),lo,hi),lod).rgb * 0.0625;
-                interior = lerp(interior,soft,saturate(gLayerOpticsInteriorSoftAmount));
-            }
-            interiorDelta = interior - base;
+            rimC *= 1.0 - saturate(gLayerOpticsConvexTint) * saturate(lensField.a);
+            rimC *= max(gLayerOpticsBrightness, 0.0);
+            return float4(max(rimC, 0.0) * ra, ra);
         }
-        // Clear glass adds a scene difference to preserve existing rain.
-        // Band overlap REPLACES the covered destination: an alpha-zero delta
-        // assumes an identical base, and cannot guarantee outside occlusion.
-        float3 opticalImage = rim * ridge + (base + interiorDelta) * (1.0 - ridge);
-        opticalImage *= max(gLayerOpticsBrightness, 0.0);
-        float bandReplace = bandFloor * saturate(gLayerBandOpacity);
-        float3 output = lerp(opticalImage - base, opticalImage, bandReplace) * coverage;
-        return float4(output, bandReplace * coverage);
     }
     float a = gLayerGlassAlpha;
     float3 c = amb;
@@ -474,14 +440,158 @@ float4 main(PS_IN pin)
         // gLayerBandOpacity (1 = fully opaque, nothing behind shows).
         float bandLo = saturate(gLayerBandAlphaMin);
         float band = smoothstep(bandLo, min(bandLo + 0.04, 1.0), d.a);
+        // BAND-SDF-1 (2026-11-06): the band texture's alpha was a binary 2048x512 mask (13 levels, 0.1 % transition
+        // texels) thresholded at 0.064 -> texel staircase and painted bumps on screen. ext_txBand_sdf.png holds a
+        // signed distance (contour smoothed at 1.5 texels, 4x supersampled); the edge is resolved to one screen
+        // pixel with the analytic derivative, at any magnification / mip.
+        if (gLayerBandSDF > 0.5)
+            band = saturate((d.a - 0.5) / max(fwidth(d.a), 1e-4) + 0.5);
         a = lerp(gLayerGlassAlpha, gLayerBandOpacity, band);
         if (band >= 0.999)
             a = gLayerBandOpacity;
         float3 bandLighting = gLayerBandExternalLight > 0.5
             ? amb + sunL * nl : gLayerBandUnlitBrightness.xxx;
         bandLighting*=1.0-0.35*saturate(length(bandNormal-ng));
-        c = lerp(amb, d.rgb * bandLighting, band);
+        // BAND-EDGE-1 (docs/RAINFX_V2_TRAIL_REVIEW3.md section 98, game review: a bright line along both band edges, seen again in
+        // the rim's refracted copy): the colour was lerp(amb, band colour, coverage) AND the alpha lerp(glass alpha, opacity,
+        // coverage) -> the premultiplied edge pixel carried ~coverage(1 - coverage) x the HDR AMBIENT (bright sky light) on top
+        // of the dark band print = a light fringe one AA pixel wide (spread by DLSS). The two layers are composited as
+        // premultiplied coverage instead: glass (amb x glassAlpha) outside, band print x opacity inside, no ambient in the band.
+        float3 cPre = amb * gLayerGlassAlpha * (1.0 - band) + d.rgb * bandLighting * gLayerBandOpacity * band;
+        c = cPre / max(saturate(a), 1e-4);
     }
     a = saturate(a);
-    return float4((gLayerHDR > 0.5 ? max(c, 0.0) : saturate(c)) * a, a);
+    float3 scat = float3(0.0, 0.0, 0.0);
+    // S1 COAT SCRATCH / DUST (docs/RAINFX_V2_TRAIL_REVIEW3.md sections 103-107; docs/tools/build_visor_scratch*.py). The coat's
+    // outer surface: txLayerScratch R = strength, GB = 2-theta groove direction x lineness (0 = dust, isotropic), A = the wear
+    // level at which the unit appears (one value per scratch: it appears whole, not piece by piece).
+    //  - gate: the RainFX2 coat wear W (tear-off resets it) -> a unit is on once W passes its threshold and deepens after
+    //  - defocus (S1b, section 107): ANGULAR -- the eye focused far blurs the surface by pupil / eye-to-visor distance (rad);
+    //    the footprint in texels is that angle x the rendered distance / metres per texel, so the visor model's own scale /
+    //    placement does not matter (S1 used the pupil in model metres: a close, small model blew it up to hundreds of texels)
+    //  - a groove scatters into a cone around its tangent T: the eye sees light L when dot(L + V, T) ~ 0; the cone is
+    //    normalised (1 / width): narrow cones = bright thin streaks through the sun (glare), same scattered energy
+    //  - forward lobe: Lorentzian in the angle to the sun (width GLARE); dust is isotropic
+    //  - added on top of the coat (premultiplied): scattered light, the transmission is not reduced
+    if (gLayerKind > 1.5 && gLayerKind < 2.5 && gLayerScratchOn > 0.5)
+    {
+        float2 sUV = frac(pin.Tex);
+        float2 dTx = ddx(pin.Tex) * gLayerScratchSize, dTy = ddy(pin.Tex) * gLayerScratchSize;
+        float fp = max(max(dot(dTx, dTx), dot(dTy, dTy)), 1e-10);
+        float lodHW = max(0.5 * log2(fp), 0.0);
+        float mPerTexel = max(length(ddx(pin.PosC)), length(ddy(pin.PosC))) * rsqrt(fp);
+        float footT = gLayerScratchBlurRad * length(pin.PosC) / max(mPerTexel, 1e-9);
+        float lodDef = log2(max(footT, 1.0));
+        float lod = clamp(max(lodHW, lodDef), 0.0, 12.0);
+        if (gLayerScratchPreview > 0.5)
+        {
+            if (gLayerScratchPreview > 1.5)   // S0b: lod (/12): R = used, G = defocus, B = screen footprint
+                return float4(saturate(float3(lod, lodDef, lodHW) / 12.0), 1.0);
+            // S0: the texture at the SCREEN footprint only (sharp) over the coat UV grid (red every 0.1, yellow at 0.5)
+            float4 sp = txLayerScratch.SampleLevel(samLinearClamp, sUV, lodHW);
+            float2 gd = abs(frac(sUV * 10.0 + 0.5) - 0.5) / max(fwidth(sUV * 10.0), 1e-4);
+            float grid = 1.0 - saturate(min(gd.x, gd.y));
+            float2 hd = abs(sUV - 0.5) / max(fwidth(sUV), 1e-5);
+            float midL = 1.0 - saturate(min(hd.x, hd.y) * 0.5);
+            float3 pc = saturate(sqrt(sp.r) * 1.5).xxx;
+            pc = lerp(pc, float3(0.8, 0.1, 0.1), grid * 0.5);
+            pc = lerp(pc, float3(1.0, 0.85, 0.1), midL);
+            return float4(pc, 1.0);
+        }
+        float4 sc = txLayerScratch.SampleLevel(samLinearClamp, sUV, lod);
+        float strength = sc.r * sc.r;   // S3: R stored as sqrt (section 110)
+        // S3b (section 111): runtime floor on top of the baked one -- cuts the faint grain that read as dirt at night
+        strength = saturate((strength - gLayerScratchFloor) / max(1.0 - gLayerScratchFloor, 1e-3));
+        float wv = gLayerScratchW - sc.a;
+        float gw = 0.02 + 0.08 * saturate(lod / 6.0);   // coarse mips average thresholds -> a wider gate
+        float m = strength * saturate(wv / gw + 0.5) * (0.4 + 0.6 * saturate(wv / 0.3));
+        if (m > 1e-5)
+        {
+            // S3 GROOVE-WALL FACETS (section 110; the CSP per-pixel NM / alpha shaders' idea: a per-pixel normal decides
+            // WHERE a scratch lights up, Fresnel raises its coverage at grazing view). A groove has two walls tilted by beta
+            // (per unit: hash of its threshold + position, wobbling along the groove) about its tangent T. Light from
+            // OUTSIDE (L) hits the walls: E = n_wall . L is large for oblique light while the flat glass gets ~0 -> scratches
+            // stand out exactly when the light is oblique; the refracted ray through a wall reaches the eye only for its
+            // own geometry -> different scratches light at different light / view angles (no simultaneous blinking).
+            float2 e = sc.gb * 2.0 - 1.0;
+            float k = saturate(length(e));
+            float h1 = frac(sin(dot(float2(sc.a * 255.0, 1.0) + floor(sUV * float2(96.0, 24.0)), float2(12.9898, 78.233))) * 43758.5453);
+            float h2 = frac(h1 * 7.137 + 0.311);
+            float angT = k > 0.05 ? 0.5 * atan2(e.y, e.x) : h2 * 6.2831853;   // dust / specks: a random in-plane axis
+            float3x3 tbnS = rainLayerTBN(ng, pin.PosC, pin.Tex);
+            float3 T = mul(float3(cos(angT), sin(angT), 0.0), tbnS);
+            float3 nOut = -ng;   // the coat's OUTER side (ng faces the eye)
+            T -= nOut * dot(T, nOut);
+            T = dot(T, T) > 1e-10 ? normalize(T) : float3(1, 0, 0);
+            float3 Bw = cross(nOut, T);
+            float wob = frac(sin(dot(floor(sUV * float2(512.0, 128.0)), float2(39.346, 11.135))) * 24634.6345);
+            float beta = radians(lerp(gLayerScratchBetaMin, gLayerScratchBetaMax, h1)) * (0.8 + 0.4 * wob);
+            float cb = cos(beta), sb = sin(beta);
+            float3 nA = normalize(nOut * cb + Bw * sb), nB = normalize(nOut * cb - Bw * sb);
+            // specular AA (Toksvig-like): blurred texels mix directions -> widen the lobe instead of sparkling
+            float kA = lerp(1.0, max(k, 0.2), saturate((lod - lodHW) / 3.0));
+            float et = max(gLayerScratchTransExp * kA / (kA + gLayerScratchTransExp * (1.0 - kA) * 0.02), 2.0);
+            float3 V = toEye;
+            float3 Ls = gLayerLightDir;
+            float sun = 0.0;
+            float3 imgC = float3(0.0, 0.0, 0.0);
+            float2 pixel = gLayerInvShotSize;
+            float radPerPx = 2.0 * gLayerCameraTanFov * pixel.y;
+            float lodLobe = clamp(log2(max(sqrt(2.0 / et) / radPerPx, 1.0)), 0.0, 8.0);
+            float thr = gLayerScratchThr * max(frameLum, 1e-4);
+            [unroll] for (int wi = 0; wi < 2; ++wi)
+            {
+                float3 nW = wi == 0 ? nA : nB;
+                // sun: wall irradiance x (rough groove scatter + refracted lobe toward the eye)
+                float E = saturate(dot(nW, Ls));
+                float3 tr = refract(-Ls, nW, 1.0 / 1.5);
+                // the refracted ray continues inward (toward the eye side): seen when it runs along V
+                float lobe = dot(tr, tr) > 0.5 ? (et + 2.0) * 0.1591549 * pow(saturate(dot(normalize(tr), V)), et) : 0.0;
+                sun += E * (gLayerScratchDiff + gLayerScratchTrans * lobe);
+                // screen sources (floodlights, headlights, the sun disc): the outside direction whose refraction through
+                // this wall reaches the eye = the eye ray leaving through the wall; project it, read the scene copy there
+                float3 o = refract(-V, -nW, 1.5);
+                if (dot(o, o) > 0.5)
+                {
+                    float fz = dot(o, gLayerCameraLook);
+                    if (fz > 0.05)
+                    {
+                        float2 uvO = 0.5 + float2(dot(o, gLayerCameraSide), -dot(o, gLayerCameraUp)) / fz * gLayerRimTanToUV;
+                        if (all(uvO > 0.0) && all(uvO < 1.0))
+                            imgC += max(txLayerSource.SampleLevel(samLinearClamp, uvO, lodLobe).rgb - thr, 0.0);
+                    }
+                }
+            }
+            // Fresnel coverage at grazing view (CSP calculateReflection: alpha = lerp(alpha, 1, fresnel))
+            float cv = saturate(dot(ng, V));
+            float Fv = 0.04 + 0.96 * pow(1.0 - cv, 5.0);
+            float mF = m * (1.0 + gLayerScratchFresK * Fv);
+            scat = mF * (sunL * sun * 0.5 * gLayerScratchGain + amb * gLayerScratchVeil);
+            if (gLayerScratchImgGain > 0.0)
+            {
+                float3 halo = max(txLayerSource.SampleLevel(samLinearClamp, pin.PosH.xy * pixel, gLayerScratchHaloLod).rgb - thr, 0.0);
+                scat += mF * gLayerScratchImgGain * (imgC * 0.5 * gLayerScratchTrans + halo * gLayerScratchIso);
+            }
+        }
+    }
+    float3 outC = (gLayerHDR > 0.5 ? max(c, 0.0) : saturate(c)) * a + scat;
+    return float4(gLayerHDR > 0.5 ? outC : saturate(outC), a);
+}
+
+// O1 DEPTH CLAIM (docs/RAINFX_V2_TRAIL_REVIEW3.md sections 87-89): CSP draws the car glass (windscreen + its water) after every
+// stage we can hook, and this layer writes no depth -> the windscreen water blended over the visor optics. Like the RainFX2 drop
+// depth pass, the same layer is drawn once more with LAYER_DEPTH_CLAIM: no colour (premultiplied 0), depth written only where
+// the layer owns its pixel (alpha >= gLayerDepthClaimA) -> the later car glass fails its depth test there.
+float4 main(PS_IN pin)
+{
+    float4 c = rvLayerMain(pin);
+#ifdef LAYER_DEPTH_CLAIM
+    clip(c.a - gLayerDepthClaimA);
+    return float4(0, 0, 0, 0);
+#elif defined(LAYER_VD_COVER)
+    // V-D1b (docs/RAINFX_V2_TRAIL_REVIEW3.md section 148): the layer's own coverage into the visor-defocus G-buffer (B, added)
+    return float4(0, 0, saturate(c.a), 1);
+#else
+    return c;
+#endif
 }

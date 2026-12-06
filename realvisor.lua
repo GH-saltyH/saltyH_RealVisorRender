@@ -2,9 +2,59 @@
 -- Real Visor Overlay
 local strDisplayName = 'Real Visor Overlay'
 local strAppNameInternal = 'RealVisor'
--- Version: 0.6.0
-local strVersion= '0.6.0'
+-- Version: 0.8.0
+local strVersion= '0.8.0'
 local appNameDebug = '[RealVisor_v' .. strVersion .. ']'
+
+------------------------------------------------------------
+-- PERF-1 PROFILER (docs/RAINFX_V2_PERF.md). Every render.on / render.onSceneReady callback registered by this
+-- script, script.update and windowMain are timed while profiling is on (RainFX tab -> 'Performance profile';
+-- Render Stats shows 'RV <event> L<line>' with CPU and GPU). Off: one boolean test per callback.
+------------------------------------------------------------
+RV_PROF = { on = false, cpu = {}, order = {}, depth = 0 }   -- global: the main chunk is near the 200-local limit
+RV_PROF.add = function(tag, ms)
+    local e = RV_PROF.cpu[tag]
+    if not e then e = { ms = 0, acc = 0, peak = 0 }; RV_PROF.cpu[tag] = e; RV_PROF.order[#RV_PROF.order + 1] = tag end
+    e.acc = e.acc + ms
+end
+RV_PROF.frame = function()
+    for _, e in pairs(RV_PROF.cpu) do
+        e.ms = e.ms * 0.95 + e.acc * 0.05
+        e.peak = math.max(e.peak * 0.995, e.acc)
+        e.acc = 0
+    end
+end
+do
+    local origOn, origReady = render.on, render.onSceneReady
+    local serial = 0
+    local function label(kind, fn)
+        serial = serial + 1
+        local gi = debug and debug.getinfo
+        local ok, info = false, nil
+        if gi then ok, info = pcall(gi, fn, 'S') end
+        local line = ok and type(info) == 'table' and info.linedefined or serial
+        return string.format('RV %s L%d', kind, line)
+    end
+    local function wrap(tag, fn)
+        return function(...)
+            if not RV_PROF.on then return fn(...) end
+            local t0 = os.preciseClock()
+            local a, b, c
+            if RV_PROF.depth == 0 and render.measure then
+                RV_PROF.depth = 1
+                local ok, err = pcall(render.measure, tag, function(...) a, b, c = fn(...) end, ...)
+                RV_PROF.depth = 0
+                if not ok then error(err) end
+            else
+                a, b, c = fn(...)
+            end
+            RV_PROF.add(tag, (os.preciseClock() - t0) * 1000)
+            return a, b, c
+        end
+    end
+    render.on = function(ev, fn, ...) return origOn(ev, wrap(label(tostring(ev), fn), fn), ...) end
+    render.onSceneReady = function(fn, ...) return origReady(wrap(label('sceneReady', fn), fn), ...) end
+end
 --
 -- Author: saltyH
 -- CSP Target: 0.3.0-preview477+
@@ -12,6 +62,7 @@ local appNameDebug = '[RealVisor_v' .. strVersion .. ']'
 -- Tested on AC 1.16 / CSP 0.3.0-preview542
 --
 -- Focus:
+-- v0.8.0 RainFX2 drops / tails, visor optics (V-D defocus, E7 reflections, ghosts), housing lighting
 -- v0.6.0 Custom Shader 
 --  RainFX, RenderPass Improvements (Newer upscaler compatible)
 ------------------------------------------------------------
@@ -35,9 +86,8 @@ local appFolder =
     -- Path: Textures
     --------------------------------------------------------
     
-    local textureRainSurfaceNormal = appFolder .. '/texture/GLASS_EXT_RAINFX_surfaceNormal_objectSpace_2K.dds'
-    local textureRainBoundaryMask = appFolder .. '/texture/GLASS_EXT_RAINFX_boundaryMask_2K.dds'
-    local testtextureRainSurfaceNormal = appFolder .. '/texture/test_objectSpace.dds'
+    local textureRainSurfaceNormal = appFolder .. '/texture/RAINFX_ObjNormal_BoundaryMask.dds'
+    local textureRainBoundaryMask = appFolder .. '/texture/RAINFX_ObjNormal_BoundaryMask.dds'
 
     
     --------------------------------------------------------
@@ -62,6 +112,60 @@ local appFolder =
     local rainDynamicSurfaceMeshCount = 0
     -- Script-global table avoids the LuaJIT limit on chunk-level locals.
     rainDynamicSceneCopyState = {}
+    -- Main-camera hooks must not run inside our offscreen GeometryShots.
+    -- Restore the scope on pending and error exits as well as successful draws.
+    rainDynamicSceneCopyState.captureUpdate=function(shot,...)
+        local st=rainDynamicSceneCopyState
+        st.offscreenCaptureActive=(st.offscreenCaptureActive or 0)+1
+        local ok,result=pcall(shot.update,shot,...)
+        st.offscreenCaptureActive=st.offscreenCaptureActive-1
+        if not ok then error(result) end
+        return result
+    end
+    rainDynamicSceneCopyState.loadRuntimeModule=function(name)
+        local st=rainDynamicSceneCopyState
+        st.moduleFactories=st.moduleFactories or {};st.moduleErrors=st.moduleErrors or {}
+        if st.moduleFactories[name] then return st.moduleFactories[name] end
+        if st.moduleErrors[name] then return nil,st.moduleErrors[name] end
+        local ok,factory=pcall(dofile,appFolder..'/'..name)
+        if not ok or type(factory)~='function' then
+            local message='Required runtime module '..name..': '..tostring(factory)
+            st.moduleErrors[name]=message;ac.warn(appNameDebug..' '..message)
+            return nil,message
+        end
+        st.moduleFactories[name]=factory;return factory
+    end
+    -- A simulation frame can contain more than one rendered view (captures,
+    -- VR eyes, pause/redraw). Completion belongs to a main view, not sim.frame.
+    rainDynamicSceneCopyState.beginMainView=function()
+        local st=rainDynamicSceneCopyState
+        if (st.offscreenCaptureActive or 0)>0 then return end
+        local sim=ac.getSim();if not sim then return end
+        local size=render.getRenderTargetSize()
+        st.mainViewSerial=(st.mainViewSerial or 0)+1
+        st.mainViewFrame=sim.frame;st.mainViewW=math.floor(size.x);st.mainViewH=math.floor(size.y)
+        st.mainViewKey=table.concat({sim.frame,st.mainViewSerial,st.mainViewW,st.mainViewH},':')
+    end
+    rainDynamicSceneCopyState.renderViewKey=function()
+        local st=rainDynamicSceneCopyState
+        if (st.offscreenCaptureActive or 0)>0 then return nil end
+        local sim=ac.getSim();if not sim then return nil end
+        local size=render.getRenderTargetSize();local w,h=math.floor(size.x),math.floor(size.y)
+        if st.mainViewFrame==sim.frame then
+            if w~=st.mainViewW or h~=st.mainViewH then
+                st.viewSkipReason='Different render target: '..w..'x'..h;return nil
+            end
+            st.viewSkipReason=nil;return st.mainViewKey
+        end
+        -- RainFX v2 rev20 crash guard: a view rendered before this frame's main view (car mirrors,
+        -- another car's windscreen pass) with a different target size must not re-create the
+        -- full-res glass source canvases (dispose/re-create churn while still bound).
+        if st.mainViewW and (w~=st.mainViewW or h~=st.mainViewH) then
+            st.viewSkipReason='Untracked view with another target size: '..w..'x'..h;return nil
+        end
+        return table.concat({sim.frame,'untracked',w,h},':')
+    end
+    render.on('main.track.opaque',rainDynamicSceneCopyState.beginMainView)
     -- Stage 3: persistent GPU state -> async CPU readback -> dynamic vertices.
     local rainDynamicStateReadbackSlots = {}
     local rainDynamicStateReadbackCount = 0
@@ -136,7 +240,6 @@ local appFolder =
             HLSL = nil,
         },
 
-        { ID = 'RAINFXE1FOUNDATION', PATH = appFolder .. '/shaders/rainVisorE1Foundation.hlsl', LOADED = false, HLSL = nil },
 
         {
             ID = 'RAINFXVISORLAYER',
@@ -210,13 +313,13 @@ local cfg = scriptSettings:mapConfig({
     --------------------------------------------------------
 
     PROFILE_2 = {
-        PITCH = -0.2200,
-        YAW   = -19.2700,
-        ROLL  = -6.3800,
+        PITCH = -4.65,
+        YAW   = -20.55,
+        ROLL  = 0.000,
 
-        OFFSET_X = 0.1089,
-        OFFSET_Y = -0.0040,
-        OFFSET_Z = -0.0594,
+        OFFSET_X = 0.1077,
+        OFFSET_Y = 0.0326,
+        OFFSET_Z = -0.0351,
 
         SCALE = 1.0000,
 
@@ -238,6 +341,40 @@ local cfg = scriptSettings:mapConfig({
         HIDE_DRIVER_HELMET = 1,
     },
     
+
+    --------------------------------------------------------
+    -- Profile 3
+    --  Onboard cam Driver helmet view    
+    --------------------------------------------------------
+
+    PROFILE_3 = {
+        PITCH = -3.15,
+        YAW   = 180.0000,
+        ROLL  = 0.0000,
+
+        OFFSET_X = 0.0000,
+        OFFSET_Y = 0.1123,
+        OFFSET_Z = 0.4150,
+
+        SCALE = 1.0000,
+
+        NEARCLIP = 0.0081,
+
+        ENABLE_MOTION   = 1,
+        
+        MOTION_GAIN_X   = 0.00009,
+        MOTION_GAIN_Y   = 0.00006,
+        MOTION_GAIN_Z   = 0.00007,
+        
+        MOTION_SMOOTHING = 30.0,
+        MOTION_SHARPNESS = 1.11,
+        
+        MOTION_LIMIT_X  = 0.025,
+        MOTION_LIMIT_Y  = 0.020,
+        MOTION_LIMIT_Z  = 0.020,
+
+        HIDE_DRIVER_HELMET = 1,
+    },
     
     --------------------------------------------------------
     -- Runtime / development settings
@@ -251,7 +388,8 @@ local cfg = scriptSettings:mapConfig({
         MODEL_PATH =
         --'visors/visor_lando_2025Champion_maxquality.kn5',
         -- 'visors/visor_lando_2025Champion_maxquality_full.kn5',      -- it contains every version (big size)
-        'visors/visor_lando_2025Champion_maxquality_diet.kn5',      -- compact version for overlayProbe
+        --'visors/visor_lando_2025Champion_maxquality_diet.kn5',      -- compact version for overlayProbe
+        'visors/visor_lando_2025Champion_maxquality_diet_face.kn5',      -- include face mesh
         
 
         --------------------------------------------------------
@@ -301,6 +439,8 @@ local cfg = scriptSettings:mapConfig({
 
         RAIN_ENABLED = true,
 
+        RAIN_DYNAMIC_BIRTH_MASK_LOG = true,
+
         ------------------------------------------------------------
         -- Unified external-force source controls (Phase A)
         ------------------------------------------------------------
@@ -312,8 +452,8 @@ local cfg = scriptSettings:mapConfig({
         RAIN_FORCE_AIRFLOW_INCLUDE_WIND = true,
         -- false: original signed tangent airflow, true: downward visor
         -- runoff with the original left/right tangent component.
-        RAIN_AIRFLOW_DOWNWARD_MODE = true,
-        RAIN_AIRFLOW_DOWNWARD_GAIN = 2.58,
+        RAIN_AIRFLOW_DOWNWARD_MODE = false,
+        RAIN_AIRFLOW_DOWNWARD_GAIN = 0.33,
 
         -- All external accelerations enter the GPU in SI m/s^2 and
         -- share this compact surface-force conversion.
@@ -351,6 +491,45 @@ local cfg = scriptSettings:mapConfig({
         -- Number of persistent droplet state texels.
         -- One texel represents one persistent droplet.
         RAIN_GPU_STATE_COUNT = 4096,
+        -- P1/P2 opt-in physics previews. P3 spatial film remains next.
+        RAIN_PHYSICS_SI_PREVIEW = false,
+        RAIN_PHYSICS_DISPLAY_DIAMETER_GAIN = 0.7937005259840998,
+        RAIN_PHYSICS_CONTACT_ANGLE_DEG = 90.0,
+        RAIN_PHYSICS_LOCAL_AIR_FRACTION = 0.15, -- estimated boundary-layer exposure
+        RAIN_PHYSICS_VISCOUS_SHAPE = 80.0,
+        RAIN_PHYSICS_ATTACHED_CD = 1.0,
+        RAIN_PHYSICS_STATIC_SPAN_BARE_DEG = 20.0,
+        RAIN_PHYSICS_STATIC_SPAN_COAT_DEG = 4.0,
+        RAIN_PHYSICS_DYNAMIC_SPAN_BARE_DEG = 6.0,
+        RAIN_PHYSICS_DYNAMIC_SPAN_COAT_DEG = 2.0,
+        -- P2 supply/impact diagnostics only. Rate is a look calibration, not an engine measurement.
+        RAIN_PHYSICS_BIRTH_DIAGNOSTICS = false,
+        RAIN_RATE_AT_INTENSITY_1_MM_H = 20.0,
+        RAIN_RATE_INTENSITY_POWER = 1.0,
+        RAIN_PHYSICS_DSD_SEED_OVERRIDE = 0.0, -- 0 estimated blend, 1..4 explicit seed
+        RAIN_PHYSICS_P2_BIRTH_PREVIEW = false,
+        RAIN_BIRTH_DISPLAY_SCALE = 0.40, -- appearance only; independent of retained volume
+        RAIN_BIRTH_EXPOSURE = 1.0, -- estimated static shielding, not per-drop raycasts
+        RAIN_BIRTH_INCIDENT_AIR_FRACTION = 0.30, -- estimated near-helmet impact flow
+        RAIN_BIRTH_TANGENT_IMPULSE_FRACTION = 0.015,
+        RAIN_BIRTH_MIN_PERSISTENT_MM = 0.25,
+        RAIN_BIRTH_WET_OVERRIDE = 0.0, -- manual material-LUT diagnostic; not track wetness
+        RAIN_BIRTH_NORMAL_REVERSED = false,
+        RAIN_PHYSICS_P3_FILM_PREVIEW = false,
+        RAIN_PHYSICS_P4_TRANSPORT_PREVIEW = false,
+        RAIN_PHYSICS_P4_POOL_PREVIEW = false,
+        RAIN_FILM_FLOW_CF = 0.005, -- estimated local surface air skin-friction coefficient
+        RAIN_FILM_DEPOSIT_BARE = 0.35, -- estimated finite-drop coating coefficient
+        RAIN_FILM_DEPOSIT_COAT = 0.05,
+        RAIN_FILM_MIN_SPEED_MM_S = 1.0,
+        RAIN_FILM_SHEAR_WIDEN = 0.50,
+        RAIN_FILM_EVAP_DRY_UM_S = 0.05, -- estimated at RH=0, 20C, still air
+        RAIN_FILM_MICRO_JOIN_UM = 20.0, -- estimated continuum micro coalescence threshold
+        RAIN_FILM_WET_HEIGHT_UM = 20.0, -- estimated equivalent height for fully wet impact response
+        RAIN_FILM_OPTICAL_GAIN = 1.0, -- appearance only; lever arm uses camera-to-film distance
+        RAIN_FILM_OPTICAL_MAX_PX = 24.0,
+        RAIN_FILM_MICRO_MIP = 2.0,
+        RAIN_FILM_DEBUG = 0,
 
         -- Persistent state:
         -- 0 = disabled
@@ -375,12 +554,12 @@ local cfg = scriptSettings:mapConfig({
         -- 0.21 / 0.30 / 0.69 before the optional density multiplier.
         RAIN_GPU_STATE_DENSITY_SCALE = 0.5,
         RAIN_GPU_STATE_FREEZE_DEBUG = false, -- performance diagnosis: keep existing state, skip physics passes
-        RAIN_GPU_PRELAID_SITES = false, -- R1.2: bake valid birth sites once on the GPU
+        RAIN_GPU_PRELAID_SITES = true, -- R1.2: bake valid birth sites once on the GPU
         RAIN_GPU_PRELAID_DEBUG = false,
         RAIN_GPU_STATE_CAPACITY_RAMP_POWER = 1.0,
         -- Live birth-size keyframes in mm; a slot samples these at birth.
-        RAIN_GPU_SIZE_MIN_DRY = 0.34,                   -- Default 0.35mm
-        RAIN_GPU_SIZE_MAX_DRY = 0.41,                   -- Default 1.40mm
+        RAIN_GPU_SIZE_MIN_DRIZZLE = 0.34,                   -- Default 0.35mm
+        RAIN_GPU_SIZE_MAX_DRIZZLE = 0.41,                   -- Default 1.40mm
         RAIN_GPU_SIZE_MIN_LIGHT = 0.35,                 -- Default 0.35mm
         RAIN_GPU_SIZE_MAX_LIGHT = 0.45,                 -- Default 2.53mm
         RAIN_GPU_SIZE_MIN_RAIN = 0.44,                  -- Default 0.91mm
@@ -400,16 +579,20 @@ local cfg = scriptSettings:mapConfig({
         RAIN_GPU_STATE_MOBILE_DRAG = 0.62,                  -- Moving drop drag,  Default : 1.59
         RAIN_GPU_STATE_KINETIC_ADHESION_FRACTION = 0.297,   -- Kinetic adhesion / static  default : 0.08
         RAIN_GPU_STATE_MOVING_FORCE_GAIN = 2.99,            -- Flow force gain in motion
-        RAIN_GPU_STATE_MOBILE_THRESHOLD_UV = 0.0011,        -- Movement threshold (UV/s)
+        RAIN_GPU_STATE_MOBILE_THRESHOLD_UV = 0.0011,        -- Movement threshold (reference/s)
         RAIN_GPU_STATE_BOUNDARY_MARGIN = 0.005,
         RAIN_GPU_STATE_RESPAWN_GAP_MIN = 0.15,
         RAIN_GPU_STATE_RESPAWN_GAP_MAX = 0.75,
 
         -- Stage 7C: physical-reference size-dependent surface max speed.
-        -- 1 mm diameter occupies exactly 0.0029296875 visor UV in the
+        -- Update New RainFX mesh
+        -- 1 mm : 6px in 4096x1024
+        --  4:1 UV = 0.00146484375 : 0.005859375
+        --  1 mm diameter occupies exactly 0.00146484375 visor UV in the
+        --  radius : 0.000732421875
         -- calibrated Debug 50 mesh measurement.
-        RAIN_GPU_STATE_PHYSICAL_DIAMETER_UV_PER_MM = 0.0029296875,
-
+        RAIN_GPU_STATE_PHYSICAL_DIAMETER_UV_PER_MM = 0.00146484375,      -- update to new mesh
+        
         -- Coalescence + absorption steering (docs/RAINFX_COALESCENCE.md).
         -- Pairs come from the async readback on the CPU (uniform grid);
         -- both GPU state passes validate them identically on current data.
@@ -460,7 +643,7 @@ local cfg = scriptSettings:mapConfig({
         RAIN_DYNAMIC_MESH_TEST_CURVATURE_X = 0.90,
         RAIN_DYNAMIC_MESH_TEST_CURVATURE_Y = 0.35,
 
-        -- Stage 2: use the real GLASS_EXT_DUMMY KN5 mesh as the
+        -- Stage 2: use the real GLASS_RAINFX KN5 mesh as the
         -- authoritative UV -> local 3D surface mapping source.
         -- This test still uses deterministic CPU positions; it does not
         -- read the persistent GPU state yet.
@@ -502,22 +685,22 @@ local cfg = scriptSettings:mapConfig({
         -- baked disks cycles absent -> lands -> lives -> fades, each with its
         -- own period and phase (no synchronised blinking).
         RAIN_DYNAMIC_MICRO_POP_ENABLED = true,
-        -- Exact point reads of the micro pattern (Load). false = the former
-        -- bilinear read (what the ignored point sampler really did).
+        -- Lens-local XY can be sharp or filtered. Packed gate/radius/class
+        -- always use exact Load, independently of this appearance setting.
         RAIN_DYNAMIC_MICRO_POINT_LOAD = false,
         RAIN_DYNAMIC_MICRO_POP_PICK = 0.35,     -- share of disks that cycle
-        RAIN_DYNAMIC_MICRO_POP_PERIOD = 5.0,    -- s, x 0.5..1.5 per disk
+        RAIN_DYNAMIC_MICRO_POP_PERIOD = 3.0,    -- s, x 0.5..1.5 per disk
         RAIN_DYNAMIC_MICRO_POP_OFF = 0.30,      -- share of the cycle absent
         RAIN_DYNAMIC_MICRO_POP_FADE = 0.08,     -- share of the life fading out
         RAIN_DYNAMIC_MICRO_POP_FLASH = 0.11,    -- landing highlight (x fog)
         RAIN_DYNAMIC_MICRO_POP_ID_SCALE = 1.0,  -- id cells per pattern cell
         -- Micro pattern v2 (docs/RAINFX_MICRO_PATTERN.md). Bake-time values;
         -- changes need a Lua reload.
-        RAIN_DYNAMIC_MICRO_PATTERN_STRATA = 1,          -- Micro strata
-        RAIN_DYNAMIC_MICRO_PATTERN_FIRST_PRESENCE = 0.55,   -- Micro fist stratum presence
-        RAIN_DYNAMIC_MICRO_PATTERN_PRESENCE = 0.77,     -- Micro stratum presence
-        RAIN_DYNAMIC_MICRO_PATTERN_RADIUS_MIN = 0.32, -- cells, FINE TUNED
-        RAIN_DYNAMIC_MICRO_PATTERN_RADIUS_MAX = 0.55, -- cells, FINE TUNED
+        RAIN_DYNAMIC_MICRO_PATTERN_STRATA = 2,          -- Micro strata
+        RAIN_DYNAMIC_MICRO_PATTERN_FIRST_PRESENCE = 0.17,   -- Micro fist stratum presence
+        RAIN_DYNAMIC_MICRO_PATTERN_PRESENCE = 1.00,     -- Micro stratum presence
+        RAIN_DYNAMIC_MICRO_PATTERN_RADIUS_MIN = 0.15, -- cells, FINE TUNED
+        RAIN_DYNAMIC_MICRO_PATTERN_RADIUS_MAX = 0.59, -- cells, FINE TUNED
         RAIN_DYNAMIC_MICRO_PATTERN_RIM_CELLS = 0.07, -- superseded by RIM_TEXELS
         -- Invisible cut line: the winner's outer ring (in pattern texels)
         -- shows the unrefracted scene/haze, separating fragments.
@@ -533,7 +716,57 @@ local cfg = scriptSettings:mapConfig({
         RAIN_DYNAMIC_MICRO_WATER_LENS_SLOPE = 0.8,      -- FINE TUNED
         RAIN_DYNAMIC_MICRO_LAYER_OPACITY = 0.8,
         -- Persistent UV wipe mask composited with the static micro layer.
-        RAIN_DYNAMIC_TRAIL_MASK_ENABLED = true,
+        
+        
+        --------------------------------------------------------
+        -- New Trail
+        --  one current-GPU segment history for liquid and clearance.
+        --------------------------------------------------------
+            RAIN_NEW_TRAIL_ENABLED = true,                              -- Enable New Trail
+            
+            RAIN_DYNAMIC_TRAIL_MASK_ENABLED = true,                     -- Clear Micro droplets
+
+            RAIN_DYNAMIC_WATER_FIELD_TRAIL_WIDTH = 0.31,                -- Liquid footprint width (x drop D)
+            RAIN_DYNAMIC_TRAIL_MASK_WIPE_WIDTH_SCALE = 0.980,           -- Wipe footprint width (x drop D) 
+            RAIN_NEW_TRAIL_MIN_FOOTPRINT_MM = 0.04,                     -- Minimum footprint diameter (mm)
+            RAIN_NEW_TRAIL_MIN_DROP_MM = 0.20,                          -- Minimum film-producing drop diameter (mm)
+            RAIN_NEW_TRAIL_MIN_SPEED_MM_S = 1.3653333333,               -- Film starts moving at (mm/s)
+            RAIN_NEW_TRAIL_FULL_SPEED_MM_S = 34.1333333333,             -- Full speed response (mm/s)
+            RAIN_NEW_TRAIL_HEIGHT = 0.75,                               -- Film height at 1 model mm
+            -- Response diameter is a calibrated water-model input, separate from
+            -- the accepted motion/reference footprint and visible head/micro size.
+            RAIN_NEW_TRAIL_MODEL_DIAMETER_SCALE = 3.0,                  -- Water-model diameter multiplier
+            RAIN_NEW_TRAIL_OUTPUT_DIAMETER_SCALE = 0.3333333333333333,  -- Thin-trace output diameter compensation
+            
+            
+            RAIN_NEW_TRAIL_PIXEL_INTEGRATION = true,                    -- Integrate pixel footprint (thin path support)            
+            
+            RAIN_NEW_TRAIL_BANDLIMIT = true,                            -- Filter unresolved bead/ripple frequencies
+            
+
+            RAIN_DYNAMIC_WATER_FIELD_TRAIL_SECONDS = 0.46,      -- Liquid base lifetime (s)
+            RAIN_DYNAMIC_TRAIL_MASK_SECONDS = 0.69,             -- Wipe recovery (s)
+            RAIN_DYNAMIC_WATER_FIELD_TRAIL_NOISE = 0.75,        -- Thin film beading
+            RAIN_NEW_TRAIL_BEAD_CYCLES_D = 1.25,                -- Bead cycles per footprint D
+            RAIN_DYNAMIC_WATER_FIELD_SHEET_WIDEN = 2.34,        -- Sheet width gain
+            
+            -- Shear sheets
+            RAIN_DYNAMIC_IMPACT_SHEET_ENABLED = false,      
+            RAIN_NEW_TRAIL_SHEET_RIPPLE = 0.08,                 -- Sheet thickness ripple
+            RAIN_NEW_TRAIL_GRADIENT_D = 0.35,                   -- Gradient sampling radius (x footprint D)
+            RAIN_NEW_TRAIL_REFRACT_D = 0.65,                    -- Refraction displacement (x projected footprint D)
+            RAIN_DYNAMIC_TRAIL_REFRACT_PX = 34.5,               -- Maximum lens displacement (screen px) / image shift at slope 1 (render px)
+            RAIN_NEW_TRAIL_WET_RISE_SECONDS = 3.0,              -- Wet rise response (s)
+            RAIN_NEW_TRAIL_WET_DRY_SECONDS = 20.0,              -- Wet dry response (s)
+            RAIN_NEW_TRAIL_TRACK_SPRAY_GAIN = 0.0,              -- optional track-puddle proxy, no measured spray
+            RAIN_NEW_TRAIL_WET_FRICTION_GAIN = 0.15,            -- Pre-wet adhesion reduction (0 disables)
+
+            -- Other section 
+            RAIN_NEW_TRAIL_MICRO_RIM_D = 0.135,                  -- [Micro] Micro cut line width (x disk D)
+            RAIN_NEW_TRAIL_HEAD_GRADIENT_D = 0.32,              -- [WF heads and optics] Head gradient sampling radius (x drop D)
+            RAIN_NEW_TRAIL_SPLASH_REF_MM = 0.0, -- migrate the current authored texel value once
+            RAIN_NEW_TRAIL_SPLASH_MIN_MM = 0.0,
+
         RAIN_DYNAMIC_TRAIL_MASK_DEBUG = false,
         RAIN_DYNAMIC_TRAIL_MASK_WIPE_ENABLED = true,
         RAIN_DYNAMIC_TRAIL_MASK_WIPE_STRENGTH = 1.5,
@@ -553,12 +786,10 @@ local cfg = scriptSettings:mapConfig({
         -- width = diameter * scale + offset (mm), floored to MIN texels.
         -- Legacy was a fixed 1.5 R / 0.75 R with a 1.4-texel radius floor,
         -- which at 512 made most drops the same width.
-        RAIN_DYNAMIC_TRAIL_MASK_WIPE_WIDTH_SCALE = 0.980,     -- Wipe width, FINE TUNED
         RAIN_DYNAMIC_TRAIL_MASK_WIPE_WIDTH_OFFSET_MM = 0.0, -- Wipe width offset, FINE TUNED
         RAIN_DYNAMIC_TRAIL_MASK_RIDGE_WIDTH_SCALE = 0.60,   -- Liquid ridge width, FINE TUNED
         RAIN_DYNAMIC_TRAIL_MASK_RIDGE_WIDTH_OFFSET_MM = 0.0,    -- Liquid ridge offset, FINE TUNED
         RAIN_DYNAMIC_TRAIL_MASK_MIN_WIDTH_TEXELS = 0.25,        -- Path min width, FINE TUNED
-        RAIN_DYNAMIC_TRAIL_MASK_SECONDS = 0.69,
         -- Head stamp source for the water field (legacy birth-mask optics,
         -- its RGBA8 encoding and its decay path were removed 2026-10-02;
         -- docs/RAINFX_WATER_FIELD.md §7).
@@ -571,7 +802,7 @@ local cfg = scriptSettings:mapConfig({
         -- v2 / tear pieces and the trail. A/B with the CPU path.
         RAIN_GPU_HEADS = true,
         RAIN_GPU_SPLASH = false,      -- R1.4: bounded GPU splash atlas, opt-in
-        RAIN_GPU_HEADS_SPARSE_WORDS = false, -- R1.3: skip empty tile-mask words
+        RAIN_GPU_HEADS_SPARSE_WORDS = true, -- exact sparse walker; dense path retained for comparison
         RAIN_GPU_HEADS_TILE = 64,        -- px of the head canvas per tile
         RAIN_GPU_HEADS_FLIP_Y = false,   -- debug: canvas row orientation
         RAIN_GPU_HEADS_DEBUG = 0,        -- 0 off, 1 tile occupancy, 2 GPU-only, 3 no head shading
@@ -597,14 +828,14 @@ local cfg = scriptSettings:mapConfig({
         RAIN_DYNAMIC_WATER_FIELD_DEBUG = 0, -- 1 height/silhouette, 2 slope, 3 large-drop weight
         RAIN_DYNAMIC_WATER_FIELD_THRESHOLD = 0.35,
         RAIN_DYNAMIC_WATER_FIELD_KERNEL_SCALE = 1.24,
-        RAIN_DYNAMIC_WATER_FIELD_REFRACTION = 0.35, -- shot heights at slope 1
+        RAIN_DYNAMIC_WATER_FIELD_REFRACTION = 0.69, -- shot heights at slope 1
         RAIN_DYNAMIC_WATER_FIELD_SCENE_MIP = 3.0,
         RAIN_DYNAMIC_WATER_FIELD_SLOPE_MIP = 1.5,
         RAIN_DYNAMIC_WATER_FIELD_EDGE_LOSS = 0.75,
         RAIN_DYNAMIC_WATER_FIELD_LOSS_START = 0.70,
         RAIN_DYNAMIC_WATER_FIELD_LOSS_END = 1.30,
         RAIN_DYNAMIC_WATER_FIELD_GLINT = 0.45,
-        RAIN_DYNAMIC_WATER_FIELD_OPACITY = 0.97,
+        RAIN_DYNAMIC_WATER_FIELD_OPACITY = 1.00,
         RAIN_DYNAMIC_WATER_FIELD_NORMAL_STEP_TEXELS = 1.0,
         RAIN_DYNAMIC_WATER_FIELD_LOBES = true,
         RAIN_DYNAMIC_WATER_FIELD_MOTION_STRETCH = 0.35,
@@ -629,9 +860,6 @@ local cfg = scriptSettings:mapConfig({
         RAIN_DYNAMIC_WATER_FIELD_SPLASH_RESIDUAL = 0.65, -- remaining drop size
         RAIN_DYNAMIC_WATER_FIELD_TRAIL_ENABLED = true,
         RAIN_DYNAMIC_WATER_FIELD_TRAIL_SIZE = 1024,
-        RAIN_DYNAMIC_WATER_FIELD_TRAIL_SECONDS = 0.46,      -- WF trail lifetime, FINE TUNED
-        RAIN_DYNAMIC_WATER_FIELD_TRAIL_WIDTH = 0.78,        -- WF trail width, FINE TUNED
-        RAIN_DYNAMIC_WATER_FIELD_TRAIL_NOISE = 0.75,        -- WF trail bead noise, FINE TUNED
         RAIN_DYNAMIC_WATER_FIELD_TRAIL_NOISE_CELLS = 203.0, -- WF trail noise cells FINE TUNED
         RAIN_DYNAMIC_WATER_FIELD_TRAIL_MIN_SPEED = 0.004, -- visor UV / s
         RAIN_DYNAMIC_WATER_FIELD_TRAIL_MIN_RADIUS = 0.677, -- head-mask texels; shared trail/sheet gate
@@ -644,7 +872,6 @@ local cfg = scriptSettings:mapConfig({
         -- stores the sheet factor 0..1.
         RAIN_DYNAMIC_WATER_FIELD_SHEET_ENABLED = true,
         -- Local impact film prototype. Kept opt-in until in-game tuning.
-        RAIN_DYNAMIC_IMPACT_SHEET_ENABLED = true,
         RAIN_DYNAMIC_IMPACT_SHEET_FLUX_START = 0.60, -- provisional influx threshold
         RAIN_DYNAMIC_IMPACT_SHEET_FEED = 0.87, -- height / s per excess influx
         RAIN_DYNAMIC_IMPACT_SHEET_SECONDS = 0.65,
@@ -655,7 +882,6 @@ local cfg = scriptSettings:mapConfig({
         RAIN_DYNAMIC_WATER_FIELD_SHEET_FULL_SPEED = 0.10,  -- UV / s
         RAIN_DYNAMIC_WATER_FIELD_SHEET_FORM = 1.0, -- shared shape strength for either trigger
         RAIN_DYNAMIC_WATER_FIELD_SHEET_HEIGHT_MIN = 0.75, -- sheet height floor before decay
-        RAIN_DYNAMIC_WATER_FIELD_SHEET_WIDEN = 2.34,   -- + x trail width FINE TUNED
         RAIN_DYNAMIC_WATER_FIELD_SHEET_THIN = 0.80,   -- amplitude loss, FINE TUNED
         RAIN_DYNAMIC_WATER_FIELD_SHEET_PERSIST = 0.25, -- slower decay, FINE TUNED
         RAIN_DYNAMIC_WATER_FIELD_SHEET_BLUR = 2.25,    -- extra mip, FINE TUNED
@@ -682,11 +908,10 @@ local cfg = scriptSettings:mapConfig({
         -- trails are cylindrical lenses: sharp image shifted across the flow
         -- by the thickness gradient instead of a blurred copy ("paint").
         RAIN_DYNAMIC_TRAIL_REFRACT_V2 = true,
-        RAIN_DYNAMIC_TRAIL_REFRACT_PX = 14.0,      -- image shift at slope 1 (render px)
-        RAIN_DYNAMIC_TRAIL_GRAD_WIDE_TEXELS = 3.5, -- ~ half a trail width (trail canvas)
-        RAIN_DYNAMIC_TRAIL_GRAD_MIX = 0.65,        -- 0 narrow (edges) .. 1 wide (interior)
-        RAIN_DYNAMIC_TRAIL_PROFILE_RANGE = 0.35,   -- G above threshold = full thickness
-        RAIN_DYNAMIC_TRAIL_SLOPE_MAX = 1.5,
+        RAIN_DYNAMIC_TRAIL_GRAD_WIDE_TEXELS = 4.8, -- ~ half a trail width (trail canvas)
+        RAIN_DYNAMIC_TRAIL_GRAD_MIX = 0.46,        -- 0 narrow (edges) .. 1 wide (interior)
+        RAIN_DYNAMIC_TRAIL_PROFILE_RANGE = 0.09,   -- G above threshold = full thickness
+        RAIN_DYNAMIC_TRAIL_SLOPE_MAX = 2.15,
         RAIN_DYNAMIC_TRAIL_MIP_BASE = 0.75,        -- sharp
         RAIN_DYNAMIC_TRAIL_MIP_SLOPE = 1.0,        -- defocus with curvature
         RAIN_DYNAMIC_TRAIL_SHEET_BLUR = 0.5,       -- fast-flow sheets (was 2.25 via WF)
@@ -735,14 +960,18 @@ local cfg = scriptSettings:mapConfig({
         -- by G, drops turbid by G, trails/paths weakened by G).
         RAIN_DYNAMIC_SMEAR_ENABLED = true,
         RAIN_DYNAMIC_SMEAR_DEBUG = 0,          -- 1 region/G, 2 raw R, 3 raw G, 4 classes
+        RAIN_MIRROR_WATER = true,
+        RAIN_SURFACE_COAT_ADHESION = 0.55, -- contact-angle hysteresis approximation
+        RAIN_SURFACE_GLASS_EXTRA_DRAG = 1.5,
+        RAIN_SURFACE_COAT_RETENTION = 0.65,
         RAIN_DYNAMIC_SMEAR_TEXTURE = 'texture/smear_mask_v7_template_2048.png', -- app-relative
         RAIN_DYNAMIC_SMEAR_USE_TEXTURE = true, -- false = procedural test mask
         RAIN_DYNAMIC_SMEAR_NOSE_EXCLUDE = true,
-        RAIN_DYNAMIC_SMEAR_NOSE_U = 0.490,
-        RAIN_DYNAMIC_SMEAR_NOSE_TIP_V = 0.335,
-        RAIN_DYNAMIC_SMEAR_NOSE_HALF_WIDTH = 0.267,
-        RAIN_DYNAMIC_SMEAR_NOSE_HEIGHT = 0.417,
-        RAIN_DYNAMIC_SMEAR_NOSE_SOFT = 0.083,
+        RAIN_DYNAMIC_SMEAR_NOSE_U = 0.500,
+        RAIN_DYNAMIC_SMEAR_NOSE_TIP_V = 0.547,
+        RAIN_DYNAMIC_SMEAR_NOSE_HALF_WIDTH = 0.143,
+        RAIN_DYNAMIC_SMEAR_NOSE_HEIGHT = 0.500,
+        RAIN_DYNAMIC_SMEAR_NOSE_SOFT = 0.029,
         RAIN_DYNAMIC_SMEAR_REF_KMH = 200.0,    -- airspeed giving amplification 1
         RAIN_DYNAMIC_SMEAR_TRIGGER = 0.30,     -- density that starts the effect
         RAIN_DYNAMIC_SMEAR_FULL = 0.90,        -- density giving full reveal
@@ -811,12 +1040,12 @@ local cfg = scriptSettings:mapConfig({
         RAIN_DYNAMIC_HAZE_MIST_CELLS = 31.7,
         RAIN_DYNAMIC_HAZE_ORDER_CELLS = 30.0,
         RAIN_DYNAMIC_HAZE_SPECKLE_CELLS = 1500.0,
-        RAIN_DYNAMIC_HAZE_STRENGTH = 0.57,      -- Haze strength, FINE TUNED
+        RAIN_DYNAMIC_HAZE_STRENGTH = 0.78,      -- Haze strength, FINE TUNED
         RAIN_DYNAMIC_HAZE_MOTTLE = 0.65,
         RAIN_DYNAMIC_HAZE_RAIN_POWER = 0.80,
         RAIN_DYNAMIC_HAZE_REVEAL_SOFT = 0.40,
         RAIN_DYNAMIC_HAZE_MIP = 4.5,
-        RAIN_DYNAMIC_HAZE_VEIL = 0.12,
+        RAIN_DYNAMIC_HAZE_VEIL = 0.37,
         RAIN_DYNAMIC_HAZE_SPECKLE_PIXELS = 0.4,
         RAIN_DYNAMIC_HAZE_TRAIL_CLEAR = 0.90,
         RAIN_DYNAMIC_HAZE_SKY_CORRECTION = true,
@@ -900,8 +1129,8 @@ local cfg = scriptSettings:mapConfig({
         -- THE SCENE (drop callback), not in the overlay. Housing opaque with
         -- depth, then glass back to front around the rain mesh. HDR output.
         RAIN_VISOR_SCENE_STACK = true,
-        RAIN_VISOR_LAYER_SUN_HDR = 1.0,       -- x sim.lightColor (HDR) in the scene stack
-        RAIN_VISOR_LAYER_AMBIENT = 0.85,      -- x frame-mean luminance (s45)
+        RAIN_VISOR_LAYER_SUN_HDR = 1.01,       -- x sim.lightColor (HDR) in the scene stack
+        RAIN_VISOR_LAYER_AMBIENT = 0.83,      -- x frame-mean luminance (s45)
         RAIN_VISOR_LAYER_AMBIENT_SAT = 0.35,  -- sky/horizon chroma kept
         RAIN_VISOR_LAYER_AMBIENT_FLOOR = 0.35, -- downward faces x this
         RAIN_VISOR_LAYER_LIGHT_FLIP = true,   -- toward light = -sim.lightDirection
@@ -915,8 +1144,8 @@ local cfg = scriptSettings:mapConfig({
         -- s47 scattered light inside the helmet (hard-coded estimate):
         -- sun bounce = sun x SUN_BOUNCE x (BOUNCE_BASE + (1-BASE) x sunVis)
         -- opening   = frame-mean luminance x OPENING (scene through the visor)
-        RAIN_VISOR_LAYER_SUN_BOUNCE = 0.19,
-        RAIN_VISOR_LAYER_BOUNCE_BASE = 0.29,
+        RAIN_VISOR_LAYER_SUN_BOUNCE = 0.04,
+        RAIN_VISOR_LAYER_BOUNCE_BASE = 0.13,
         RAIN_VISOR_LAYER_OPENING = 1.00,
         -- s48: interior hemisphere / opening light keep this much sky chroma
         -- (0 = neutral grey; s47 tinted the interior with the sky tone).
@@ -924,7 +1153,7 @@ local cfg = scriptSettings:mapConfig({
         -- s49 scene-shadow probe (docs/RAINFX_VISOR_LAYER.md §13): a second
         -- KN5 instance, housing only, dark probe material, drawn in the
         -- scene so CSP shadow maps (trees, poles, buildings) reach it.
-        RAIN_VISOR_LAYER_SHADOW_PROBE = true,
+        RAIN_VISOR_LAYER_SHADOW_PROBE = false,
         RAIN_VISOR_LAYER_PROBE_ALBEDO = 0.05,  -- ksDiffuse of the probe
         RAIN_VISOR_LAYER_PROBE_GAIN = 1.0,     -- calibration of sun HDR
         RAIN_VISOR_LAYER_PROBE_STRENGTH = 1.0,
@@ -934,55 +1163,399 @@ local cfg = scriptSettings:mapConfig({
         RAIN_VISOR_LAYER_AMBIENT_MIP = 10.0,
         RAIN_VISOR_LAYER_SUN = 0.50,          -- x light colour (normalised)
         RAIN_VISOR_LAYER_GLASS_ALPHA = 0.00,  -- faint film of the glass layers
+        -- E1 stage 1: custom surface visibility only, no reflection/source.
+        RAIN_VISOR_LAYER_E1_SURFACE_TEST = false,
+        RAIN_VISOR_LAYER_E1_TEST_MESH = 0, -- 0 coating, 1 INT, 2 EXT
+        RAIN_VISOR_LAYER_E1_TEST_STAGE = 1, -- 0 normal slot, 1 final/read depth, 2 final/depth off
+        RAIN_VISOR_LAYER_E1_TEST_ALPHA = 0.5,
+        -- Stage 2 is an isolated source preview; never composited on glass.
+        RAIN_VISOR_LAYER_E1_SOURCE_PREVIEW = false,
+        RAIN_VISOR_LAYER_E1_SOURCE_MODE = 0, -- 0 lit, 1 shared aperture weight
+        RAIN_VISOR_LAYER_E1_SOURCE_OFFSET = -0.05, -- metres toward opening
+        RAIN_VISOR_LAYER_E1_SOURCE_HEIGHT = 0.06, -- metres upward in helmet coordinates
+        RAIN_VISOR_LAYER_E1_SOURCE_PITCH = 0.2, -- positive degrees look downward
+        RAIN_VISOR_LAYER_E1_ANCHOR_SAVED = false,
+        RAIN_VISOR_LAYER_E1_ANCHOR_X = 0.0,
+        RAIN_VISOR_LAYER_E1_ANCHOR_Y = 0.0,
+        RAIN_VISOR_LAYER_E1_ANCHOR_Z = 0.0,
+        RAIN_VISOR_LAYER_E1_MULTIVIEW = true, -- experiment A: manual source selection
+        RAIN_VISOR_LAYER_E1_REFLECTION_CAMERA = true, -- BVH colour from reflected current eye
+        RAIN_VISOR_LAYER_E1_REFLECTION_PLANE_Z = 0.164, -- representative visor plane, helmet local metres
+        RAIN_VISOR_LAYER_E1_REFLECTION_PLANE_PITCH = -17.8,
+        RAIN_VISOR_LAYER_E1_REFLECTION_PLANE_YAW = 0,
+        RAIN_VISOR_LAYER_E1_SOURCE_SLOT = 0, -- 0 centre / 1 left / 2 right
+        RAIN_VISOR_LAYER_E1_SOURCE_SPACING = 0, -- metres, helmet-local X
+        RAIN_VISOR_LAYER_E1_SIDE_QUALITY = 3,
+        RAIN_VISOR_LAYER_E1_SOURCE_FOV = 75,
+        RAIN_VISOR_LAYER_E1_SOURCE_QUALITY = 1, -- 0:384, 1:768, 2:1536, 3:3072 wide
+        RAIN_VISOR_LAYER_E1_SOURCE_SUN_WEIGHT = 1.0,
+        RAIN_VISOR_LAYER_E1_PRIMARY = false,
+        RAIN_VISOR_LAYER_E1_PRIMARY_MODE = 0, -- 0 final, 1 coverage, 2 Fresnel, 3 image, 4 relative gate
+        RAIN_VISOR_LAYER_E1_PRIMARY_GAIN = 2.54,
+        RAIN_VISOR_LAYER_E1_PRIMARY_MIP = 0.96,
+        RAIN_VISOR_LAYER_E1_PRIMARY_THRESHOLD = 0.56,
+        RAIN_VISOR_LAYER_E1_PRIMARY_KNEE = 0.97,
+        RAIN_VISOR_LAYER_E1_PRIMARY_MEAN_FLOOR = 0.001,
+        RAIN_VISOR_LAYER_E1_HIGHLIGHT_FIXED_REFERENCE = false,
+        RAIN_VISOR_LAYER_E1_HIGHLIGHT_ISOLATION = 0.0, -- remove reference luminance without shifting hue
+        RAIN_VISOR_LAYER_E1_PRIMARY_PARALLAX = false,
+        RAIN_VISOR_LAYER_E1_PRIMARY_TRACE_RANGE = 0.35,
+        RAIN_VISOR_LAYER_E1_PRIMARY_TRACE_SAMPLES = 32, -- measured cost/quality baseline
+        RAIN_VISOR_LAYER_E1_PRIMARY_RESOLVE_BLUR = 0, -- reflection-space pixels; 0 bypasses resolve
+        RAIN_VISOR_LAYER_E1_PRIMARY_RESOLVE_SCALE = 0.84, -- linear resolution of traced reflection
+        RAIN_VISOR_LAYER_REFERENCE_HOUSING = true,
+        RAIN_VISOR_LAYER_NATIVE_HOUSING = true, -- KN5-authored native materials; no automatic replacements
+        RAIN_VISOR_LAYER_NATIVE_SCENE_PASS = false, -- archived HDR capture/custom output experiment
+        RAIN_VISOR_LAYER_NATIVE_DIRECT_ONLY = false, -- diagnose direct light vs sky ambient/reflections
+        RAIN_VISOR_LAYER_NATIVE_DEDICATED_SHADOWS = false, -- comparison; default shares scene shadow set
+        RAIN_VISOR_LAYER_NATIVE_GLASS_SHADOWS = false, -- glass transmission must not become an opaque sun shadow
+        RAIN_VISOR_LAYER_NATIVE_SHELL_SHADOW = false, -- physical FRAME_MAIN caster, no colour output
+        RAIN_VISOR_LAYER_NATIVE_AMBIENT = 1.0,
+        RAIN_VISOR_LAYER_NATIVE_DIFFUSE = 0.6,
+        RAIN_VISOR_LAYER_NATIVE_FRESNEL = 0.04,
+        RAIN_VISOR_LAYER_NATIVE_FRESNEL_MAX = 0.5,
+        RAIN_VISOR_LAYER_E1_GEOMETRY_TRACE = true, -- preserved BVH comparison; resume capture-depth path
+        RAIN_VISOR_LAYER_E1_GEOMETRY_WIDTH = 511, -- colour reprojection experiment resolution
+        RAIN_VISOR_LAYER_E1_COLOUR_TOLERANCE = 0.0055, -- source metric-depth agreement, metres
         RAIN_VISOR_LAYER_OPTICS = true, -- E2/E3 prototype, inner glass only
-        RAIN_VISOR_LAYER_E1_BASE_IOR = 1.585,
-        RAIN_VISOR_LAYER_E1_BASE_GAIN = 1.0,
-        RAIN_VISOR_LAYER_EXT_RELIEF = 1.0,
-        RAIN_VISOR_LAYER_E1 = false,
-        RAIN_VISOR_LAYER_E1_DOUBLE = true,
-        RAIN_VISOR_LAYER_E1_EXTERIOR = true,
-        RAIN_VISOR_LAYER_E1_IOR = 1.828,
-        RAIN_VISOR_LAYER_E1_VIRTUAL_IOR = 1.068,
-        RAIN_VISOR_LAYER_E1_PATH_GAIN = 49.07,
-        RAIN_VISOR_LAYER_E1_RADIUS_X = 0.525,
-        RAIN_VISOR_LAYER_E1_RADIUS_Y = 0.091,
-        RAIN_VISOR_LAYER_E1_COMPRESSION_X = 2.71,
-        RAIN_VISOR_LAYER_E1_COMPRESSION_Y = 1.14,
-        RAIN_VISOR_LAYER_E1_SOURCE_MIN = 2.01,
-        RAIN_VISOR_LAYER_E1_THICKNESS = 0.0024,
-        RAIN_VISOR_LAYER_E1_THRESHOLD = 0.1308,
-        RAIN_VISOR_LAYER_E1_KNEE = 0.0429,
-        RAIN_VISOR_LAYER_E1_GAIN = 2.38,
-        RAIN_VISOR_LAYER_E1_BLUR_PX = 5.0800,
-        RAIN_VISOR_LAYER_E1_SOURCE_FEATHER = 0.127,
-        RAIN_VISOR_LAYER_E1_DEBUG = false,
-        RAIN_VISOR_LAYER_OPTICS_NORMAL = 0.952,
-        RAIN_VISOR_LAYER_OPTICS_REFRACTION_PX = 48.00,
-        RAIN_VISOR_LAYER_OPTICS_BLUR_PX = 1.52, -- directional hairline split, not area blur
-        RAIN_VISOR_LAYER_OPTICS_RIM_SHARPNESS = 3.96,
-        RAIN_VISOR_LAYER_OPTICS_RIM_PEAK = 0.889,
-        RAIN_VISOR_LAYER_OPTICS_LENS_GAIN = 0.85,
-        RAIN_VISOR_LAYER_OPTICS_TRANSMISSION_LOSS = 0.53,
-        RAIN_VISOR_LAYER_OPTICS_REFLECTION = 0.87,
-        RAIN_VISOR_LAYER_OPTICS_REFLECTION_PX = 98.0,
-        RAIN_VISOR_LAYER_OPTICS_INTERIOR = true,
-        RAIN_VISOR_LAYER_OPTICS_INTERIOR_PX = 25.85,
-        RAIN_VISOR_LAYER_OPTICS_INTERIOR_NORMAL = 1.78,
-        RAIN_VISOR_LAYER_OPTICS_INTERIOR_BEND_PX = 16.0,
-        RAIN_VISOR_LAYER_OPTICS_INTERIOR_SPLIT_PX = 1.34,
-        RAIN_VISOR_LAYER_OPTICS_INTERIOR_BLUR_PX = 3.87,
-        RAIN_VISOR_LAYER_OPTICS_INTERIOR_BLUR_AMOUNT = 1.00,
-        RAIN_VISOR_LAYER_OPTICS_INTERIOR_SOFT_PX = 4.267,
-        RAIN_VISOR_LAYER_OPTICS_INTERIOR_SOFT_AMOUNT = 0.5,
-        RAIN_VISOR_LAYER_OPTICS_MASK_PREVIEW = false,
-        RAIN_VISOR_LAYER_OPTICS_BRIGHTNESS = 0.73,
-        RAIN_VISOR_LAYER_OPTICS_RELIEF_SPEC = 1.69,
-        RAIN_VISOR_LAYER_OPTICS_RELIEF_GLOSS = 0.18,
-        RAIN_VISOR_LAYER_OPTICS_RELIEF_SHADE = 0.75,
+        RAIN_VISOR_OPTICS_ENABLED = true,
+        RAIN_VISOR_OPTICS_TIER = 1,
+        RAIN_VISOR_OPTICS_DEBUG = 0,
+        RAIN_VISOR_OPTICS_WIDTH = 1536,
+        RAIN_VISOR_OPTICS_AMBIENT_AO = 0.48,
+        RAIN_VISOR_OPTICS_TRACE_RANGE = 0.33,
+        RAIN_VISOR_OPTICS_MATERIAL_NORMAL = 1,
+        RAIN_VISOR_OPTICS_BAND_TRANSMISSION = 0.05,
+        RAIN_VISOR_OPTICS_AMBIENT = 0.65,
+        RAIN_VISOR_OPTICS_ENV_GAIN = 1.0,   -- R-5a: pi x AO x visible-cone cubemap, physical at 1
+        RAIN_VISOR_OPTICS_ENGINE_AMBIENT = 1.0,   -- R-5a: engine ambient (txD x ksAmbient x ambient), as on the native housing
+        RAIN_VISOR_OPTICS_R5_LIGHT = true,
+        RAIN_VISOR_OPTICS_R5_GLOSS = true,
+        RAIN_VISOR_OPTICS_ENV_SH = true,   -- section 243 (R-5c): smooth L1 SH irradiance for the reflected interior's ambient
+        RAIN_VISOR_OPTICS_ENV_SH_MIP = 5,
+        RAIN_VISOR_OPTICS_ENV_CHROMA = 0.19,   -- section 238: reflected frame / band environment gloss
+        RAIN_VISOR_OPTICS_R5_MATERIALS = true,   -- R-5b (section 233): reflected band / fabric = direct-view materials
+        RAIN_VISOR_OPTICS_R5_FABRIC_DETAIL = true,   -- section 235: fleece detail tiles in the reflected fabric
+        RAIN_VISOR_OPTICS_R5_FABRIC_NORMAL = 1.0,    -- section 235: x the E-1 normal detail strength (rebake on change)   -- R-5a (TRAIL_REVIEW3 section 230): interior lighting = direct-view housing
+        RAIN_VISOR_OPTICS_REFLECTION_GAIN = 1,
+        RAIN_VISOR_OPTICS_DOUBLE_GAIN = 1,
+        RAIN_VISOR_OPTICS_THICKNESS = 0.003,
+        -- R-0 / R-1' (TRAIL_REVIEW3 section 215): miss classes, pupil-bundle eye lens, auto pupil, composite after V-D
+        RAIN_VISOR_OPTICS_CLASS_RANGE = 0.4,
+        RAIN_VISOR_OPTICS_PUPIL_AUTO = true,
+        RAIN_VISOR_OPTICS_PUPIL_MM = 3.0,
+        RAIN_VISOR_OPTICS_PUPIL_MIN_MM = 2.0,
+        RAIN_VISOR_OPTICS_PUPIL_MAX_MM = 7.0,
+        RAIN_VISOR_OPTICS_PUPIL_LUM_SCALE = 300,
+        RAIN_VISOR_OPTICS_PUPIL_TAU_CONSTRICT = 0.3,
+        RAIN_VISOR_OPTICS_PUPIL_TAU_DILATE = 3.0,
+        RAIN_VISOR_OPTICS_LENS_SCALE = 0.8,
+        RAIN_VISOR_OPTICS_LENS_FOCUS_M = 0.106,
+        RAIN_VISOR_OPTICS_FRAME_BACK_DARK = true,   -- section 218
+        RAIN_VISOR_OPTICS_BOUNCE_ENTRY_K = 4.0,
+        RAIN_VISOR_OPTICS_SUN_NEAR_SKIP = 0.35,
+        RAIN_VISOR_OPTICS_SS_SHADOW = true,         -- section 222: per-texel screen-space shadow ray for the reflection
+        RAIN_VISOR_OPTICS_SS_RANGE = 2.0,
+        RAIN_VISOR_OPTICS_SS_THICKNESS = 0.15,
+        RAIN_VISOR_OPTICS_REFL_TRACK_SHADOW = false,
+        RAIN_VISOR_OPTICS_REFL_WORLD_SHADOW = true,   -- section 231b: world shadow from the engine-lit probe
+        RAIN_VISOR_OPTICS_REFL_WORLD_SHADOW_MAP = true,   -- section 231d: per-texel shadow map, finest cascade
+        RAIN_VISOR_OPTICS_REFL_WORLD_SHADOW_CLOUDS = true,
+        RAIN_VISOR_OPTICS_WORLD_SHADOW_SKIP = 0.35,   -- section 231e
+        RAIN_VISOR_OPTICS_WORLD_SHADOW_KNEE = 0.5,
+        -- R-2' visor layer stack (TRAIL_REVIEW3 section 226): 1 clear, 2 light smoke, 3 dark smoke, 4 iridium blue,
+        -- 5 iridium gold, 6 user RGB
+        RAIN_VISOR_OPTICS_STACK_PRESET = 1,
+        RAIN_VISOR_OPTICS_STACK_PC_N = 1.586,
+        RAIN_VISOR_OPTICS_STACK_PC_T = 0.98,
+        RAIN_VISOR_OPTICS_STACK_TINT_R = 0.5,
+        RAIN_VISOR_OPTICS_STACK_TINT_G = 0.5,
+        RAIN_VISOR_OPTICS_STACK_TINT_B = 0.5,
+        RAIN_VISOR_OPTICS_STACK_MIRROR = 0,
+        RAIN_VISOR_OPTICS_STACK_MIRROR_R = 0.2,
+        RAIN_VISOR_OPTICS_STACK_MIRROR_G = 0.2,
+        RAIN_VISOR_OPTICS_STACK_MIRROR_B = 0.2,
+        RAIN_VISOR_OPTICS_STACK_MIRROR_IN = 0.06,
+        RAIN_VISOR_OPTICS_STACK_TRANSMIT = true,
+        RAIN_VISOR_OPTICS_EXTERIOR = true,        -- R-3 (section 227): exterior in the escaping reflected rays
+        RAIN_VISOR_OPTICS_EXTERIOR_GAIN = 1.0,
+        RAIN_VISOR_OPTICS_EXTERIOR_MIP = 0.0,   -- section 228: set in the game
+        RAIN_VISOR_OPTICS_FRAME_BACK_ALBEDO = 0.03,
+        RAIN_VISOR_OPTICS_LENS_ROUGH_PX = 1.0,
+        RAIN_VISOR_OPTICS_LENS_TAPS = 24,
+        RAIN_VISOR_OPTICS_LENS_SMOOTH_PX = 32,      -- section 216
+        RAIN_VISOR_OPTICS_DEPTH_TOLERANCE = 0.004,  -- section 216
+        RAIN_VISOR_OPTICS_GHOST = true,        -- section 245 (G-2): physical external ghost
+        RAIN_VISOR_OPTICS_GHOST_GAIN = 0.0007,      -- 1 = stack R1 x G
+        RAIN_VISOR_OPTICS_GHOST_GEOMETRY = 0.23,  -- 1 = 4 t tan(theta_r) x curvature
+        RAIN_VISOR_OPTICS_GHOST_SUN_BLUR = 0.82, -- section 249: analytic sun ghost spread (deg radius)
+        RAIN_VISOR_OPTICS_GHOST_LIGHT_GAIN = 19, -- section 250c: x lamp image inside lamp boxes (night exposure compensation)
+        RAIN_VISOR_OPTICS_GHOST_LIGHT_BLUR = 1.78,       -- section 250c: scene mip of the lamp image (defocus)
+        RAIN_VISOR_OPTICS_GHOST_LIGHT_THRESHOLD = 39,  -- section 250c: x frame mean, inside lamp boxes only
+        RAIN_VISOR_OPTICS_GHOST_HEADLIGHT = 1,        -- section 250c: other cars' headlights as lamp boxes (0 = off)
+        RAIN_VISOR_OPTICS_GHOST_WEDGE = 0.106,            -- section 251 (G-3b): face wedge angle (deg), constant ghost direction
+        RAIN_VISOR_OPTICS_GHOST_WEDGE_ANGLE = 0,     -- screen direction of the wedge (deg; 0 right, 90 up)
+        RAIN_VISOR_OPTICS_GHOST_STRETCH = 1,          -- astigmatic stretch (major / minor)
+        RAIN_VISOR_OPTICS_GHOST_STRETCH_ANGLE = 0,    -- stretch axis (deg; 0 = horizontal)
+        RAIN_VISOR_OPTICS_GHOST_TEAROFFS = 1,         -- section 251 (G-3c): tear-off sheets = extra ghost layers
+        RAIN_VISOR_OPTICS_GHOST_TEAROFF_GAP_MM = 1.84,
+        RAIN_VISOR_OPTICS_GHOST_COATING_NM = 165,     -- tear-off coating thickness -> ghost colour
+        RAIN_VISOR_OPTICS_GHOST_COATING_SPREAD = 0.15,
+        RAIN_VISOR_OPTICS_SHADOW_PROBE_GAIN = 1,
+
+
+
+
+
+
+
+
+        RAIN_VISOR_LAYER_EXT_RELIEF = 1.01,
+        -- O1 DEPTH CLAIM (docs/RAINFX_V2_TRAIL_REVIEW3.md section 89): glass layers that own their pixel write depth after 'post'
+        -- (alpha >= _A) so the CSP car glass drawn after every hookable stage cannot blend its water over them (RainFX2 does
+        -- the same for its drops). Per mesh: the EXT band and the INT optics on; the faint full-area coat off (a full-area
+        -- claim would remove the windscreen behind the whole visor).
+        RAIN_VISOR_LAYER_DEPTH_CLAIM = true,
+        RAIN_VISOR_LAYER_DEPTH_CLAIM_A = 0.05,   -- user 2026-11-30: 0.05-0.5 look alike (band edge slightly wider); low = the whole drawn optics
+        RAIN_VISOR_LAYER_DEPTH_CLAIM_GLASS_EXT_FX = true,
+        RAIN_VISOR_LAYER_DEPTH_CLAIM_GLASS_INT_FX = true,
+        RAIN_VISOR_LAYER_DEPTH_CLAIM_GLASS_COAT_FX = false,
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+        -- INT rim optics R2h (TRAIL_REVIEW3 sections 90a-101; the legacy E2/E3 relief optics were removed in section 101)
+        RAIN_VISOR_LAYER_RIM_PREVIEW = false,   -- R1 (TRAIL_REVIEW3 section 91): rim field preview (crease red .. inner blue, top rim green)
+        -- step at the band's inner liner, then cliff + gentle lens: delta(u) = DEV exp(-u / CLIFF_W) + END u^POWER
+        RAIN_VISOR_LAYER_RIM_DEV_DEG = 1.5,   -- R2h: cliff deviation right behind the liner (deg)
+        RAIN_VISOR_LAYER_RIM_END_DEG = 7.7,    -- R2h: gentle lens deviation at the outer edge (grows outward: stretch)
+        RAIN_VISOR_LAYER_RIM_POWER = 2.83,      -- R2h: gentle lens growth power
+        RAIN_VISOR_LAYER_RIM_CLIFF_W = 0.143,   -- R2h: cliff width (share of the band behind the liner, e-folding)
+        RAIN_VISOR_LAYER_RIM_CLIFF_BLUR = 1.93, -- R2h: blur in the cliff (mip; thick material)
+        RAIN_VISOR_LAYER_RIM_SMEAR_K = 1.03,    -- R2h: smear = the deviation a pixel spans x this
+        RAIN_VISOR_LAYER_RIM_STEP_TEX = 1.89,   -- R2e: step width in rim-field texels from the smooth inner edge
+        -- V-D0 WHOLE-VISOR DEFOCUS (TRAIL_REVIEW3 sections 139-142, roadmap 8): thin-lens CoC as RAINFX_V2_DEFOCUS_PLAN
+        -- section 2 (A 1.2 mm, zf 0.12 m = the drop-defocus prototype values); off by default (A/B)
+        RAIN_VISOR_LAYER_VD = true,
+        RAIN_VISOR_LAYER_VD_APERTURE_MM = 1.38,
+        RAIN_VISOR_LAYER_VD_FOCUS_M = 0.166,
+        RAIN_VISOR_LAYER_VD_GAIN = 1.0,
+        RAIN_VISOR_LAYER_VD_MAX_PX = 5,         -- CoC radius cap (render-target px)
+        RAIN_VISOR_LAYER_VD_TAPS = 12,   -- section 209: 12 adopted (gather ~0.058 ms per tap; 24 -> 12 = -0.65..0.70 ms, look alike at real size)
+        RAIN_VISOR_LAYER_VD_NEAR_SLACK = 1.5,    -- depth < visor distance x this (+1 cm) = visor content (claimed depth)
+        RAIN_VISOR_LAYER_VD_OPEN_NEAR_M = 0.45,  -- section 176: no visor at the pixel -> near (housing) only within this (m)
+        -- section 178: V-D per camera (ac.CameraMode / ac.DrivableCamera); the helmet camera's lens = cockpit only by default
+        RAIN_VISOR_LAYER_VD_CAM_COCKPIT = true,
+        RAIN_VISOR_LAYER_VD_CAM_CAR = false,
+        RAIN_VISOR_LAYER_VD_CAM_CHASE = false,
+        RAIN_VISOR_LAYER_VD_CAM_CHASE2 = false,
+        RAIN_VISOR_LAYER_VD_CAM_BONNET = false,
+        RAIN_VISOR_LAYER_VD_CAM_BUMPER = false,
+        RAIN_VISOR_LAYER_VD_CAM_DASH = false,
+        RAIN_VISOR_LAYER_VD_CAM_TRACK = false,
+        RAIN_VISOR_LAYER_VD_CAM_HELICOPTER = false,
+        RAIN_VISOR_LAYER_VD_CAM_ONBOARD_FREE = false,
+        RAIN_VISOR_LAYER_VD_CAM_FREE = false,
+        RAIN_VISOR_LAYER_VD_CAM_IMAGE_GENERATOR = false,
+        RAIN_VISOR_LAYER_VD_CAM_START = false,
+        RAIN_VISOR_LAYER_VD_CAM_OTHER = false,
+        RAIN_VISOR_LAYER_VD_EXCLUDE_RIM = true,  -- section 141: the INT rim lens body keeps its (far) refraction image sharp
+        RAIN_VISOR_LAYER_VD_COVER = 1e-05,        -- V-D0c: |S - B| / brightness at which a visor layer fully covers (0 = additive)
+        RAIN_VISOR_LAYER_VD_DEBUG = 0,
+        -- V-D EVAL (TRAIL_REVIEW3 section 207): tools that judge V-D savings before they are built (all off: no cost)
+        RAIN_VISOR_LAYER_VD_EVAL_CLASS = false,  -- hybrid class shares (sampled, 2 Hz); debug 7 = class map
+        RAIN_VISOR_LAYER_VD_HALF_MIN_PX = 3.0,   -- half-res candidate: own CoC at least this (px)
+        RAIN_VISOR_LAYER_VD_HALF_EDGE_PX = 2.0,  -- class / kind boundary reach (px): candidates next to full pixels stay full
+        RAIN_VISOR_LAYER_VD_AB = false,          -- second gather (candidate) into a canvas, difference vs the frame (debug 8 / 9)
+        RAIN_VISOR_LAYER_VD_AB_TAPS = 12,        -- candidate taps
+        RAIN_VISOR_LAYER_VD_AB_LOD_BIAS = 0.0,   -- candidate mip bias
+        RAIN_VISOR_LAYER_VD_AB_THR = 0.02,       -- relative difference counted as visible
+        RAIN_VISOR_LAYER_VD_AB_GAIN = 20.0,      -- debug 8 view gain
+        RAIN_VISOR_LAYER_RIM_STEP_K = 0.72,     -- R2e: step strength (0 = only the lens)
+        RAIN_VISOR_LAYER_RIM_STEP_N = 1,       -- R2f: risers (connected lines parallel to the smooth edge)
+        RAIN_VISOR_LAYER_RIM_RISER = 0.57,     -- R2f: riser share of each step cell
+        RAIN_VISOR_LAYER_RIM_INC_K = 1.0,      -- R2e: incidence exponent (1 = physical 1 / cos; lower = sides bend like the top)
+        RAIN_VISOR_LAYER_RIM_RADIAL_K = 0.0,   -- R2g: deviation direction: 0 = edge normal .. 1 = radial from the visor centre (bends lines)
+        RAIN_VISOR_LAYER_RIM_CENTRE_U = 0.4982, RAIN_VISOR_LAYER_RIM_CENTRE_V = 0.5788,   -- R2g: window centroid in the INT UV (bake print)
+        RAIN_VISOR_LAYER_RIM_STEP_DEG = 14.2,  -- riser deviation (deg): the scene it fans into one line
+        RAIN_VISOR_LAYER_RIM_REFLECT = 0.29,    -- riser Fresnel reflection gain
+        RAIN_VISOR_LAYER_RIM_SPEC = 4.8,       -- riser sun glint
+        RAIN_VISOR_LAYER_RIM_BLUR = 1.27,       -- lens blur right after the step (mip)
+        RAIN_VISOR_LAYER_RIM_SIGN = 1.0,       -- R2b: +1 = the rim shows the scene beyond it (top rim: the sky / halo above)
+        RAIN_VISOR_LAYER_RIM_BAND_OVERLAY = false,   -- R2c: re-project the EXT band texture into the rim samples (the capture already holds it)
+        RAIN_VISOR_LAYER_OPTICS_BRIGHTNESS = 1.00,          -- rim optics brightness (effect gain; section 101)
+        RAIN_VISOR_LAYER_OPTICS_CONVEX_TINT = 0.41,         -- 0 clear, 1 black; authored convex area only (section 101)
+        -- H1 OPENING FILL (TRAIL_REVIEW3 sections 113-114): additive sky / car light through the visor opening on the native
+        -- housing (engine ambient is uniform, so the materials keep ksAmbient ~0.05); needs the E7 cached-optics bake
+        RAIN_VISOR_LAYER_H1_FILL = true,
+        RAIN_VISOR_LAYER_H1_GAIN = 0.0,
+        RAIN_VISOR_LAYER_H1_MIP = 4,      -- cubemap mip per tap (C1e: 6 taps over the visible cone, so less blur per tap)
+        RAIN_VISOR_LAYER_H1_SPEC = 0.88,     -- sky gloss on the frame (x ksSpecular x Fresnel x reflected visibility)
+        RAIN_VISOR_LAYER_H1_SPEC_BAND = 1.66, -- section 189 (R0): the same sky gloss on the rubber band (BAND_INNER), own gain (193: tuned)
+        RAIN_VISOR_LAYER_BAND_NM = 1.0,     -- section 191 (R1): band normal map strength in the fill pass (0 = off, A/B)
+        RAIN_VISOR_LAYER_BAND_NM_FLIP_Y = false,
+        RAIN_VISOR_LAYER_BAND_GLOSS_MIP = -1, -- band sky gloss cubemap mip (-1 = from ksSpecularEXP 63 -> 1.2)
+        RAIN_VISOR_LAYER_SS_GLOSS = true,      -- section 237 (SS-1): frame / band gloss from the current frame along R (cubemap fallback)
+        RAIN_VISOR_LAYER_SS_MIP_BIAS = 1.5,
+        RAIN_VISOR_LAYER_SS_GAIN = 0.31,
+        RAIN_VISOR_LAYER_SS_MIN_DEPTH = 1.5,
+        RAIN_VISOR_LAYER_SS_EDGE = 0.08,
+        RAIN_VISOR_LAYER_EA1_LEAK = true,   -- section 242 (E-A1b): engine sun removed where the helmet shades the E-1 cloth
+        RAIN_VISOR_LAYER_EA1_LEAK_AMBIENT = 0.25,
+        RAIN_VISOR_LAYER_EA1_LEAK_GAIN = 1.0,
+        RAIN_VISOR_LAYER_NIGHT_OCC_ON = true,   -- section 239 (N-1): native housing x opening visibility at night
+        RAIN_VISOR_LAYER_NIGHT_OCC = 1.0,
+        RAIN_VISOR_LAYER_NIGHT_OCC_REF = 0.82,
+        RAIN_VISOR_LAYER_NIGHT_OCC_FLOOR = 0.1,
+        RAIN_VISOR_LAYER_NIGHT_OCC_DEBUG = false,
+        RAIN_VISOR_LAYER_BAND_MAT = true,   -- section 192 (R1b): black rubber (albedo + GGX) for the band's sun; false = native
+        RAIN_VISOR_LAYER_BAND_ALBEDO = 0.005, -- linear albedo (native txD 0.102 x ksDiffuse 0.4 x pi = 0.13)
+        RAIN_VISOR_LAYER_BAND_ROUGH = 0.09, -- GGX roughness (section 193: tuned; keeps the thin low-sun highlight)
+        RAIN_VISOR_LAYER_BAND_F0 = 0.04,
+        RAIN_VISOR_LAYER_H1_VIS_K = 1.27,    -- reflected-direction visibility from the opening SH (sharpness; section 193: tuned)
+        RAIN_VISOR_LAYER_H1_BENT = 1.0,     -- environment along the bent normal (1) or the surface normal (0)
+        RAIN_VISOR_LAYER_H1_DEBUG = 0,      -- 1 fill only (opaque) / 2 AO, reflected visibility, open fraction
+        RAIN_VISOR_LAYER_H1_GAMMA = 1,    -- C1b: albedo as CSP uses txDiffuse (1); 2.2 = linearised
+        RAIN_VISOR_LAYER_H1_WIDEN = 1.39,    -- C1b: direct bake frustum x this (head turns inside the helmet keep data)
+        RAIN_VISOR_LAYER_H1_RANGE = 0.4,    -- C1d: direct bake trace range (m); the reflection range 0.12 m missed the chin bar
+        -- H2a HOUSING SUN (TRAIL_REVIEW3 section 122): per-frame BVH sun visibility at direct-bake resolution; the fill pass
+        -- draws the sun on the fill meshes and their native sun terms are zeroed at runtime (needs H1_FILL)
+        RAIN_VISOR_LAYER_H2_SUN = true,
+        RAIN_VISOR_LAYER_H2_NATIVE_SUN_OFF = true,   -- off = A/B (engine sun AND ours: double sun, diagnostic only)
+        RAIN_VISOR_LAYER_H2_NIGHT_HANDOVER = true,   -- section 234: low sun -> native terms back (engine dynamic lights at night)
+        RAIN_VISOR_LAYER_H2_NIGHT_LUM_LO = 0.05,     -- sun luminance at / below which the engine draws everything
+        RAIN_VISOR_LAYER_H2_NIGHT_LUM_HI = 0.5,      -- sun luminance at / above which our BVH sun draws it all
+        RAIN_VISOR_LAYER_H2_AMBIENT_KEEP = 1.0,      -- section 236: native ksAmbient x this on the fill meshes (A/B)
+        RAIN_VISOR_LAYER_H2_SUN_GAIN = 1.0,
+        RAIN_VISOR_LAYER_H2_SPEC = 1.0,              -- native ksSpecular / sunSpecular Blinn gain in our sun term
+        RAIN_VISOR_LAYER_H2_SUN_SOFT_DEG = 1.5,      -- jitter cone radius (penumbra; the helmet BVH is coarse)
+        RAIN_VISOR_LAYER_H2_SUN_BLEND = 0.35,        -- temporal blend of the jittered rays
+        RAIN_VISOR_LAYER_H2_SUN_RESET_DEG = 3.0,     -- sun moved this much in helmet space -> no history (blend 1)
+        RAIN_VISOR_LAYER_H2_SUN_INTERVAL = 1,        -- frames between updates (cost / lag trade)
+        RAIN_VISOR_LAYER_H2_SUN_SCALE = 0.1,        -- section 123: sun buffer size / bake size (full bake 2036x1146 cost 2.7 ms)
+        RAIN_VISOR_LAYER_H2_SUN_RANGE = 0.4,         -- section 125: sun shadow-ray length (m); the helmet is ~0.35 m across
+        -- H2b FLEECE / KNIT (TRAIL_REVIEW3 section 126; prototype B section 120): fabric + balaclava drawn by the fill pass
+        -- (needs the H2a sun); texture/GLASS/FX/fabric_fiber_a/b.dds from docs/tools/build_fabric_fiber.py
+        RAIN_VISOR_LAYER_H2B = false,                -- section 176: E-1 draws fabric / balaclava (saved scene)
+        -- E-1 CSP CLOTH (TRAIL_REVIEW3 section 131): built-in nePBR_MultiMap_Cloth on BODY_FABRIC_TRACE / DRIVER_BALAKLAVA
+        -- (A/B against H2b; the engine draws them completely, H1 / H2 skip them)
+        RAIN_VISOR_LAYER_CSP_CLOTH = true,
+        -- D-N0 (TRAIL_REVIEW3 section 137): engine YEBIS DOF on the cockpit view via ac.grabCamera (test only)
+        RAIN_VISOR_LAYER_CSP_DETAIL = 0,             -- 0 ours (fabric_fleece_pbr.dds) / 1 CSP pbr_carpet / 2 CSP pbr_fabric
+        RAIN_VISOR_LAYER_CSP_BRIGHTNESS = 0.175,       -- ksDiffuse (template "Brightness")
+        RAIN_VISOR_LAYER_CSP_COLOR_SOURCE = 1,       -- pbColorSource: 1 DIFFUSE_NORMALIZED (template default), 0.1 DIFFUSE
+        RAIN_VISOR_LAYER_CSP_REFLECTANCE = 0.55,      -- Velvet_v2 (user 2026-12-04: 0.34 -> 0.57)
+        RAIN_VISOR_LAYER_CSP_SMOOTHNESS = 0.34,       -- InteriorPBRDetail
+        RAIN_VISOR_LAYER_CSP_SHEEN = 1.0,            -- pbClothSheenColor (grey)
+        RAIN_VISOR_LAYER_CSP_SUBSURFACE = 0.5,       -- pbClothSubsurfaceColor (warm tint x this)
+        RAIN_VISOR_LAYER_CSP_DETAIL_SCALE = 18,      -- detailUVMultiplier (fleece texture: 18 = 0.04 mm / texel on the fabric)
+        RAIN_VISOR_LAYER_CSP_DETAIL_INTENSITY = 3.0, -- detailNormalBlend = -this (InteriorPBRDetail)
+        RAIN_VISOR_LAYER_CSP_CLEAN_NORMAL = true,    -- E-1b (section 132): flat txNormal instead of the projection-baked map
+        RAIN_VISOR_LAYER_CSP_NEUTRAL_MAPS = true,    -- E-1b: neutral txMaps (authored B 0.012 = reflectance x0.012)
+        RAIN_VISOR_LAYER_CSP_FLAT_ALBEDO = 0.0,      -- E-1b: >0 = flat dark txDiffuse of this value (0 = authored texture)
+        RAIN_VISOR_LAYER_CSP_INPUT = 1,              -- E-1c: 2 = v4 cotton clumps (section 135), 1 = v3 strands (section 134), 0 = authored (+ E-1b)
+        RAIN_VISOR_LAYER_CSP_INPUT_ALBEDO = 0.361,   -- E-1c: flat txDiffuse value; 0.125 = reference colour (user, section 135)
+        RAIN_VISOR_LAYER_CSP_BALAKLAVA = true,       -- section 135 / 175: E-1 on the balaclava, own BALA_* material keys
+        RAIN_VISOR_LAYER_CSP_DIFFUSE_ALPHA = 0.0,    -- E-1c: txDiffuse alpha (AC detail mask: 0 = full txDetail, 1 = none)
+        -- section 175: balaclava E-1 material, separate from the fabric (CSP_BALAKLAVA enables it): the authored knit
+        -- txDiffuse is kept, only the cloth shading and a fuzz normal detail are added
+        RAIN_VISOR_LAYER_BALA_CLEAN_NORMAL = false,  -- keep the authored txNormal
+        RAIN_VISOR_LAYER_BALA_NEUTRAL_MAPS = true,
+        RAIN_VISOR_LAYER_BALA_DETAIL = 0,            -- fuzz normal detail: 0 ours fleece / 1 CSP carpet / 2 CSP fabric
+        RAIN_VISOR_LAYER_BALA_BRIGHTNESS = 0.3,
+        RAIN_VISOR_LAYER_BALA_COLOR_SOURCE = 0.1,
+        RAIN_VISOR_LAYER_BALA_REFLECTANCE = 0.51,
+        RAIN_VISOR_LAYER_BALA_SMOOTHNESS = 0.43,
+        RAIN_VISOR_LAYER_BALA_SHEEN = 0.96,
+        RAIN_VISOR_LAYER_BALA_SUBSURFACE = 1.0,
+        RAIN_VISOR_LAYER_BALA_DETAIL_SCALE = 21,
+        RAIN_VISOR_LAYER_BALA_DETAIL_INTENSITY = 1.0,
+        RAIN_VISOR_LAYER_BALA_FLAT_ALBEDO = 0.0,
+        RAIN_VISOR_LAYER_BALA_EA1 = true,           -- E-A1 on the balaclava (section 185 tuning)
+        RAIN_VISOR_LAYER_BALA_EA_ALBEDO = 0.05,      -- flat albedo when the knit path is off
+        -- section 185: knit wool E-A1 on the balaclava (authored maps in texture/GLASS/E1_GEOMETRY)
+        RAIN_VISOR_LAYER_BALA_EA_KNIT = true,
+        RAIN_VISOR_LAYER_BALA_EA_KNIT_GAIN = 0.48,
+        RAIN_VISOR_LAYER_BALA_EA_KNIT_NORMAL = 1.57,
+        RAIN_VISOR_LAYER_BALA_EA_KNIT_FLIP_Y = false,
+        RAIN_VISOR_LAYER_BALA_EA_KNIT_CAVITY = 0.6,
+        RAIN_VISOR_LAYER_BALA_EA_KNIT_WRAP = 0.24,
+        RAIN_VISOR_LAYER_BALA_EA_KNIT_FUZZ = 0.26,
+        RAIN_VISOR_LAYER_BALA_EA_FLEECE = true,          -- fleece tile on top of the knit (tuned look)
+        -- section 186: L1 helmet bounce light (opening flux traced through the BVH, drawn in the E-A1 pass)
+        RAIN_VISOR_LAYER_L1 = false,
+        RAIN_VISOR_LAYER_L1_GAIN = 0.57,   -- user 2026-12-04
+        RAIN_VISOR_LAYER_L1_CLOSURE = 0.6,      -- share of the bounced light kept inside the helmet
+        RAIN_VISOR_LAYER_L1_AREA = 0.44,        -- interior receiver area (m2; fabric + balaclava + face + band + neck, KN5)
+        RAIN_VISOR_LAYER_L1_RHO_MEAN = 0.11,    -- area-weighted interior albedo (multi-bounce 1 / (1 - rho f))
+        RAIN_VISOR_LAYER_L1_RHO_FACE = 0.3,
+        RAIN_VISOR_LAYER_L1_RHO_BALA = 0.12,
+        RAIN_VISOR_LAYER_L1_RHO_FABRIC = 0.08,
+        RAIN_VISOR_LAYER_L1_RHO_RUBBER = 0.04,
+        RAIN_VISOR_LAYER_L1_DEBUG_GAIN = 10,
+        -- E-A0 (TRAIL_REVIEW3 section 165): engine cascade-shadow visibility debug on the housing (0 off / 1 vis / 2 cascade)
+        RAIN_VISOR_LAYER_EA_DEBUG = 0,
+        RAIN_VISOR_LAYER_EA_BIAS = 1.0,
+        RAIN_VISOR_LAYER_EA_TWO_SIDED = true,
+        RAIN_VISOR_LAYER_EA_WORLD_POS = 1,           -- E-A0c (section 167): shadow position 0 PosC / 1 + camera / 2 + shifted camera
+        -- E-A1 (section 169): sun the engine shadow map takes from the E-1 housing, added back (BVH x far - engine)
+        RAIN_VISOR_LAYER_EA1 = true,
+        RAIN_VISOR_LAYER_EA1_GAIN = 0.87,
+        RAIN_VISOR_LAYER_EA1_FAR = 0.35,
+        RAIN_VISOR_LAYER_EA1_DEBUG = 0,
+        RAIN_VISOR_LAYER_EA2 = true,
+        RAIN_VISOR_LAYER_EA2_NORMAL = 1.0,
+        RAIN_VISOR_LAYER_EA2_FLIP_Y = true,
+        RAIN_VISOR_LAYER_EA2_OCCLUSION = 1.0,
+        RAIN_VISOR_LAYER_EA2_NV_FLOOR = 1.0,
+        -- v2 (section 127, verified at game resolution by proto_game.py): new keys so saved v1 slider values do not apply
+        RAIN_VISOR_LAYER_H2B2_ALBEDO_FABRIC = 0.035,
+        RAIN_VISOR_LAYER_H2B2_ALBEDO_BALAKLAVA = 0.045,
+        RAIN_VISOR_LAYER_H2B2_SCALE_FABRIC = 18,      -- fibre tiles per UV unit (0.04 mm / texel)
+        RAIN_VISOR_LAYER_H2B2_SCALE_BALAKLAVA = 21,
+        RAIN_VISOR_LAYER_H2B2_CONTRAST = 0.7,         -- (txDiffuse lum / mean)^this
+        RAIN_VISOR_LAYER_H2B2_BUMP = 0.6,             -- clump bump strength
+        RAIN_VISOR_LAYER_H2B2_FUZZ = 1.0,             -- x1.2: warm fuzz glow of the sunlit fleece
+        RAIN_VISOR_LAYER_H2B2_GLINT = 1.0,            -- x4: strand glints
+        RAIN_VISOR_LAYER_H2B2_FORWARD = 1.0,          -- x0.8: backlit strands
+        RAIN_VISOR_LAYER_H2_SUN_OFFSET = 0.0015,     -- ray origin offset along the normal (m), against self-shadow acne
+        -- S1 COAT SCRATCH / DUST (TRAIL_REVIEW3 sections 103-106): texture/GLASS/FX/coat_scratch.dds on GLASS_COAT_FX
+        RAIN_VISOR_LAYER_SCRATCH = true,
+        RAIN_VISOR_LAYER_SCRATCH_PREVIEW = 0,       -- 0 off / 1 S0 texture (sharp) + coat UV grid / 2 lod heatmap
+        RAIN_VISOR_LAYER_SCRATCH_W_RAINFX = true,   -- wear W from RainFX2 (coat wear, tear-off reset); off = SCRATCH_W
+        RAIN_VISOR_LAYER_SCRATCH_W = 0.29,
+        RAIN_VISOR_LAYER_SCRATCH_GAIN = 0.256,       -- S3 (section 110): sun gain (user 2026-12-04: 0.775 -> 0.256)
+        RAIN_VISOR_LAYER_SCRATCH_FLOOR = 0.011,      -- S3b (section 111): runtime strength floor (baked floor 0.03 already removed the faintest grain)
+        RAIN_VISOR_LAYER_SCRATCH_BETA_MIN = 15.0,   -- S3: groove wall tilt range (deg; per unit + wobble along the groove)
+        RAIN_VISOR_LAYER_SCRATCH_BETA_MAX = 55.0,
+        RAIN_VISOR_LAYER_SCRATCH_DIFF = 0.39,       -- user 2026-12-04 (was 0.15). S3: rough groove scatter (white when the wall is lit; CSP N.L x txDiffuse)
+        RAIN_VISOR_LAYER_SCRATCH_TRANS = 1.0,       -- S3: refracted lobe through a wall toward the eye
+        RAIN_VISOR_LAYER_SCRATCH_TRANS_EXP = 60.0,  -- S3: lobe sharpness (Blinn-like exponent; widened when blurred)
+        RAIN_VISOR_LAYER_SCRATCH_FRES_K = 3.0,      -- S3: coverage boost at grazing view (CSP alpha = lerp(a, 1, F))
+        RAIN_VISOR_LAYER_SCRATCH_ISO = 0.30,        -- dust halo share (screen sources)
+        RAIN_VISOR_LAYER_SCRATCH_VEIL = 0.019,       -- diffuse sky veil
+        RAIN_VISOR_LAYER_SCRATCH_PUPIL_MM = 0.2,    -- defocus = pupil / eye-to-visor distance (angle); S3: 0.5 (the authored detail shows)
+        RAIN_VISOR_LAYER_SCRATCH_VISOR_MM = 74.0,   -- user 2026-12-04 (was 83); real eye-to-visor distance (full face ~40-60 mm)
+        RAIN_VISOR_LAYER_SCRATCH_IMG_GAIN = 1.0,    -- screen sources (floodlights / headlights / sun disc) through the walls (0 = off)
+        RAIN_VISOR_LAYER_SCRATCH_THR = 4.0,         -- screen sources: only radiance above THR x the scene mean counts
+        RAIN_VISOR_LAYER_SCRATCH_HALO_LOD = 5.0,    -- dust halo blur (scene copy mip)
+
+
         RAIN_VISOR_LAYER_BAND_OPACITY = 1.00, -- top band blocks the scene (s55: was 0.92)
         RAIN_VISOR_LAYER_BAND_EXTERNAL_LIGHT = false,
-        RAIN_VISOR_LAYER_BAND_UNLIT_BRIGHTNESS = 0.149,
-        RAIN_VISOR_LAYER_BAND_ALPHA_MIN = 0.064, -- txDIFF alpha where the band starts (BC alpha < 1)
+        RAIN_VISOR_LAYER_BAND_UNLIT_BRIGHTNESS = 0.0001,
+        RAIN_VISOR_LAYER_BAND_ALPHA_MIN = 0.09, -- txDIFF alpha where the band starts (BC alpha < 1)
         RAIN_VISOR_LAYER_BORDER_GREY = 0.00,  -- BODY_INT_BORDER_GLASSLINE
         RAIN_VISOR_LAYER_CULL_FLIP = false,   -- single-sided parts: cull front
         -- V2 housing materials (docs/RAINFX_VISOR_LAYER.md §8)
@@ -1085,7 +1658,7 @@ local cfg = scriptSettings:mapConfig({
         RAIN_VISOR_MOTION_TEST_LATE = false,
         -- T3: draw this one KN5 mesh ourselves with render.mesh (flat lit
         -- test shader) and hide it in the normal pass. '' = off.
-        -- Example: 'GLASS_COATING_REFL'. Compare it with its neighbours under DLSS.
+        -- Example: 'GLASS_COAT_FX'. Compare it with its neighbours under DLSS.
         RAIN_VISOR_REDRAW_TEST_MESH = '',     -- diagnostic only: keep '' in normal use
         RAIN_DYNAMIC_DROP_SHOT_NEAR = 0.10, -- metres (>= camera near clip)
         -- Leave three empty frames before each diagnostic draw to check
@@ -1142,12 +1715,12 @@ local DEFAULT_PROFILE1 = {
     ROLL  = 0.0000,
 
     OFFSET_X = 0.0000,
-    OFFSET_Y = 0.0000,
-    OFFSET_Z = -0.1033,
+    OFFSET_Y = 0.0397,
+    OFFSET_Z = -0.0832,
 
     SCALE = 1.0000,
 
-    NEARCLIP = 0.0181,
+    NEARCLIP = 0.0050,
 
     ENABLE_MOTION   = 1,
     
@@ -1167,19 +1740,48 @@ local DEFAULT_PROFILE1 = {
 
 
 local DEFAULT_PROFILE2 = {
-    
-    PITCH = -0.2200,
-    YAW   = -19.2700,
-    ROLL  = -6.3800,
+    PITCH = -4.65,
+    YAW   = -20.55,
+    ROLL  = 0.000,
 
-    OFFSET_X = 0.1089,
-    OFFSET_Y = -0.0040,
-    OFFSET_Z = -0.0594,
+    OFFSET_X = 0.1077,
+    OFFSET_Y = 0.0326,
+    OFFSET_Z = -0.0351,
 
     SCALE = 1.0000,
 
     NEARCLIP = 0.0081,
+    
+    ENABLE_MOTION   = 1,
+    
+    MOTION_GAIN_X   = 0.00009,
+    MOTION_GAIN_Y   = 0.00006,
+    MOTION_GAIN_Z   = 0.00007,
+    
+    MOTION_SMOOTHING = 30.0,
+    MOTION_SHARPNESS = 1.11,
+    
+    MOTION_LIMIT_X  = 0.025,
+    MOTION_LIMIT_Y  = 0.020,
+    MOTION_LIMIT_Z  = 0.020,
 
+    HIDE_DRIVER_HELMET = 1,
+}
+
+
+local DEFAULT_PROFILE3 = {
+    PITCH = -3.15,
+    YAW   = 180.0000,
+    ROLL  = 0.0000,
+
+    OFFSET_X = 0.0000,
+    OFFSET_Y = 0.1123,
+    OFFSET_Z = 0.4150,
+
+    SCALE = 1.0000,
+
+    NEARCLIP = 0.0050,
+    
     ENABLE_MOTION   = 1,
     
     MOTION_GAIN_X   = 0.00009,
@@ -1337,7 +1939,9 @@ local RAIN_DEBUG_OPTIONS = {
     '[3] Boundary mask',
     '[4] Predicted positions',
     '[5] Force direction',
-    '[6] Physical state viewer'
+    '[6] Physical state viewer',
+    '[7] Coating (cyan) / bare glass (orange)',
+    '[8] Surface metric: U length / V length / skew'
 }
 
 
@@ -1370,8 +1974,10 @@ local rainStateUpdateParams = {
 
     values = {
         gRainWetPathGain = 0.0,
+        gRainTrailFrictionGain = 0.0,
         gRainWetPathMinSpeed = 0.004,
-        gRainWetPathTexel = 1.0 / 1024.0,
+        gRainWetPathTexel = vec2(1.0 / 1024.0,1.0 / 256.0),
+        gRainCoatAdhesion = 0.55, gRainGlassExtraDrag = 1.5,
         gRainWetPathAhead = 1.5,
         gRainSteerTurnRate = 1.5,
         gRainBirthHold = 0.6,
@@ -1393,6 +1999,8 @@ local rainStateUpdateParams = {
         gRainAirDragCoeff = cfg.RUNTIME.RAIN_AIR_DRAG_COEFF,
         gRainStatePhysicalDiameterUVPerMM =
             cfg.RUNTIME.RAIN_GPU_STATE_PHYSICAL_DIAMETER_UV_PER_MM,
+        gRainStatePhysicalRadiusUVPerMM = 
+                cfg.RUNTIME.RAIN_GPU_STATE_PHYSICAL_DIAMETER_UV_PER_MM * 0.5,    
         gRainStatePhysicalMaxSpeed1MM =
             cfg.RUNTIME.RAIN_GPU_STATE_PHYSICAL_MAX_SPEED_1MM,
         gRainStatePhysicalMaxSpeedExponent =
@@ -1466,31 +2074,12 @@ local rainStateUpdateParams = {
         /*
             The supplied boundary mask uses the same mesh UV space as the
             visor surface-normal texture:
-                R >= 0.5 : valid droplet surface
-                R <  0.5 : outside / invalid
+                A >= 0.5 : valid droplet surface
+                A <  0.5 : outside / invalid
 
             Persistent state position is already raw visor UV. The boundary mask is sampled directly in that coordinate system.
         */
-        float rainStateBoundaryMask(float2 position)
-        {
-            // Boundary validity is defined directly by the mask in raw UV.
-            // Reject positions outside the signed visor UV domain before
-            // CLAMP sampling so an out-of-domain state cannot appear valid.
-            if (
-                position.x < 0.0
-                || position.x > 1.0
-                || position.y < -1.0
-                || position.y > 0.0
-            ) {
-                return 0.0;
-            }
-
-            return txRainBoundaryMask.SampleLevel(
-                samLinearRain,
-                position,
-                0.0
-            ).r;
-        }
+        float rainStateBoundaryMask(float2 position) { return rainValid(position); }
 
         /*
             Spread initial positions across the visor. On later births,
@@ -1504,80 +2093,18 @@ local rainStateUpdateParams = {
             float2 previousPosition
         )
         {
-            float2 best = float2(0.5, -0.5);
-            float bestClearance = -1.0;
-            int validCount = 0;
-            // Only about a fifth of the boundary texture is usable visor.
-            // Stop after eight valid choices; a hard cap also handles an
-            // absent or malformed mask without an unbounded shader loop.
-            [loop] for (int attempt = 0; attempt < 128; ++attempt)
-            {
-                float2 anchor = frac(float2(
-                    (stateIndex + 0.5) * 0.61803398875
-                        + cycleSeed * 0.38196601125,
-                    (stateIndex + 0.5) * 0.75487766625
-                        + cycleSeed * 0.56984029099));
-                float2 jitter = rainStateSpawnHash(
-                    stateIndex * 11.0 + cycleSeed * 173.0
-                        + (float)attempt * 271.0);
-                float reach = min(0.18 + floor(attempt / 16) * 0.18,
-                    1.0);
-                float2 sampleUV = frac(anchor + (jitter - 0.5) * reach);
-                float2 candidate = float2(sampleUV.x, -sampleUV.y);
-
-                if (rainStateBoundaryMask(candidate) < 0.5)
-                {
-                    continue;
-                }
-
-                if (gRainStateInit > 0.5)
-                {
-                    return candidate;
-                }
-                validCount += 1;
-
-                float clearance = 1.0;
-                float count = max(gRainStateCount, 1.0);
-                [loop] for (int probe = 0; probe < 16; ++probe)
-                {
-                    float otherIndex = fmod(
-                        stateIndex + 1.0 + (float)probe * 37.0
-                            + (float)attempt * 53.0,
-                        count);
-                    float2 uv = float2((otherIndex + 0.5) / count, 0.5);
-                    float4 otherMeta = txRainStateMeta.SampleLevel(
-                        samPointRain, uv, 0.0);
-                    float otherGeneration = floor(otherMeta.a * 0.25);
-                    float otherStatus = otherMeta.a - otherGeneration * 4.0;
-                    if (otherStatus < 0.5 || otherStatus > 1.5)
-                    {
-                        continue;
-                    }
-                    float2 otherPosition = txRainState.SampleLevel(
-                        samPointRain, uv, 0.0).rg;
-                    float2 delta = candidate - otherPosition;
-                    clearance = min(clearance,
-                        dot(delta, delta) - otherMeta.r * otherMeta.r);
-                }
-                if (clearance > bestClearance)
-                {
-                    best = candidate;
-                    bestClearance = clearance;
-                }
-                if (validCount >= 8)
-                {
-                    break;
-                }
-            }
-
-            if (validCount > 0)
-            {
-                return best;
-            }
-            // A transient failed search should never turn a previously
-            // valid drop into a new birth at the fixed visor center.
-            return rainStateBoundaryMask(previousPosition) >= 0.5
-                ? previousPosition : best;
+            // Offline sites already satisfy alpha and real-area coverage.
+            // One deterministic permutation avoids 128 candidate searches
+            // and 16 live-state probes per candidate on every wet birth.
+            uint site=((uint)stateIndex*73u+(uint)cycleSeed*211u)&8191u;
+            float4 physicalSite=txRainPhysicalSites.Load(int3(site,0,0));
+            float2 candidate=float2(physicalSite.x,physicalSite.y-1);
+            float2 result=float2(2,2);
+            if(physicalSite.a>.5 && rainStateBoundaryMask(candidate)>=.5)
+                result=candidate;
+            else if(rainStateBoundaryMask(previousPosition)>=.5)
+                result=previousPosition;
+            return result;
         }
 
         /*
@@ -1591,9 +2118,9 @@ local rainStateUpdateParams = {
             Only the observed size dependence is retained. The 1 mm surface
             speed is calibrated independently in Lua as UV/s.
 
-            Current physical-reference radius is already expressed in raw
-            visor UV, so diameter can be recovered exactly from the measured
-            1 mm diameter = 0.0029296875 UV relationship.
+            Radius uses the retained reference unit (default 0.00146484375
+            per 1 mm diameter), independent of the current KN5 UV scale.
+            The geometry metric supplies the real metres-to-UV conversion.
         */
         float rainStatePhysicalMaxSpeed(
             float radius
@@ -1644,50 +2171,16 @@ local rainStateUpdateParams = {
 
         float3 rainStateNormalWorld(float2 p) {
             float3 n = txRainSurfaceNormal.SampleLevel(
-                samLinearRain, p, 0.0
+                samLinearRain, float2(p.x,p.y+1.0), 0.0
             ).rgb * 2.0 - 1.0;
 
             n = normalize(n);
             return normalize(mul(n, (float3x3)gRainObjectToWorld));
         }
 
-        float2 rainStateProjectForce(float3 forceWorld, float3 normalWorld) {
-            float3 normalObject = normalize(
-                mul(normalWorld, transpose((float3x3)gRainObjectToWorld))
-            );
-
-            float3 u = float3(1.0, 0.0, 0.0);
-            u -= normalObject * dot(u, normalObject);
-
-            if (length(u) < 0.0001) {
-                u = float3(0.0, 0.0, 1.0);
-                u -= normalObject * dot(u, normalObject);
-            }
-
-            u = normalize(u);
-
-            /*
-                Signed visor-V contract:
-                    object-space -Y is the canonical increasing mesh-V direction.
-
-                The persistent state pass cannot use ddx/ddy to recover the
-                actual dP/dV tangent, so the normal-derived basis needs an
-                explicit orientation check.  cross(normal, U) produces a
-                right-handed tangent frame, but its V axis can be opposite to
-                the mesh UV V direction.  Align V with object-space -Y while
-                keeping the already-validated U orientation unchanged.
-            */
-            float3 v = normalize(cross(normalObject, u));
-            float3 canonicalV = float3(0.0, -1.0, 0.0);
-            if (dot(v, canonicalV) < 0.0)
-            {
-                v = -v;
-            }
-
-            float3 uWorld = normalize(mul(u, (float3x3)gRainObjectToWorld));
-            float3 vWorld = normalize(mul(v, (float3x3)gRainObjectToWorld));
-
-            return float2(dot(forceWorld, uWorld), dot(forceWorld, vWorld));
+        float2 rainStateProjectForce(float3 forceWorld, float2 position) {
+            float scale=max(length(gRainObjectToWorld[0].xyz),1e-6);
+            return rainMetricProject(position,mul(forceWorld,transpose((float3x3)gRainObjectToWorld))/scale);
         }
 
         /*
@@ -1700,13 +2193,10 @@ local rainStateUpdateParams = {
             Production drag must oppose the droplet's surface velocity.
         */
         /*
-            Persistent physics is kept as an explicit pipeline.
-
-            The current tangent basis is intentionally unchanged from the
-            validated Debug 36 implementation: object-space X is projected
-            onto the local surface normal and V is derived by cross product.
-            This is the part that will be replaced when a true mesh-UV tangent
-            source is introduced; it must not be silently changed here.
+            s61: velocity is raw KN5 UV per second. Radius and speed
+            controls retain the legacy reference unit; baked dP/dU and
+            dP/dV convert through metres. No UV axis is assumed to be
+            horizontal, vertical or orthogonal.
         */
         /*
             Unified external-force pipeline.
@@ -1814,67 +2304,32 @@ local rainStateUpdateParams = {
             return forceWorld;
         }
 
-        float2 rainStateSurfaceForce(
-            float2 position,
-            float radius,
-            out float forceMagnitude
-        )
-        {
-            float3 normalWorld =
-                rainStateNormalWorld(position);
-
-            float3 airWorld;
-            float3 forceWorld =
-                rainStateExternalForceWorld(
-                    normalWorld,
-                    radius,
-                    airWorld
-                );
-
-            float2 tangentForce =
-                rainStateProjectForce(
-                    forceWorld,
-                    normalWorld
-                );
-
-            if (gRainStateLifecycle > 0.5
-                && fmod(floor(gRainForceMask), 2.0) >= 0.5)
-            {
-                // Existing projection may face -V on this visor. Correct
-                // only the falling contribution, leaving car inertia and
-                // airflow free to respond to their actual directions.
-                float2 gravity = rainStateProjectForce(
-                    float3(0.0, -gRainStateGravity, 0.0)
-                        * gRainPhysicsAccelScale * gRainGravityGain,
-                    normalWorld);
-                tangentForce.y += abs(gravity.y) - gravity.y;
+        float2 rainStateSurfaceForce(float2 position,float radius,out float forceMagnitude) {
+            float3 normalWorld=rainStateNormalWorld(position),airWorld;
+            float3 forceWorld=rainStateExternalForceWorld(normalWorld,radius,airWorld);
+            forceWorld-=normalWorld*dot(forceWorld,normalWorld);
+            // Preserve lateral airflow, replace its signed downhill component.
+            // Use WORLD gravity projected onto the actual surface; UV V is arbitrary.
+            if(gRainStateLifecycle>.5 && gRainAirflowDownwardMode>.5) {
+                // The smooth baked normal determines incidence. The Jacobian
+                // determines the actual movement plane; use it for redirection
+                // so a normal/triangle mismatch cannot leak into lateral flow.
+                float3 u=0,v=0;rainMetric(position,u,v);
+                float3 movementNormal=mul(cross(u,v),(float3x3)gRainObjectToWorld);
+                float normalLength=dot(movementNormal,movementNormal);
+                movementNormal=normalLength>1e-20 ? movementNormal*rsqrt(max(normalLength,1e-20)) : normalWorld;
+                float3 down=float3(0,-1,0);down-=movementNormal*dot(down,movementNormal);
+                float l=length(down);
+                if(l>1e-6) {
+                    down/=l;
+                    float3 tangentAir=airWorld-normalWorld*dot(airWorld,normalWorld);
+                    float along=dot(tangentAir,down);
+                    float desired=length(airWorld)*.30*max(gRainAirflowDownwardGain,0);
+                    forceWorld+=down*(desired-along);
+                }
             }
-
-            if (gRainStateLifecycle > 0.5
-                && gRainAirflowDownwardMode > 0.5
-                && fmod(floor(gRainForceMask / 4.0), 2.0) >= 0.5)
-            {
-                float2 airTangent = rainStateProjectForce(
-                    airWorld, normalWorld);
-                float speed = length(gRainAirVelocityWorld);
-                float referenceGravity = max(gRainStateGravity
-                    * gRainPhysicsAccelScale, 0.1);
-                float cap = referenceGravity * (1.0
-                    + min(speed / 20.0, 4.0)
-                        * max(gRainAirflowDownwardGain, 0.0));
-                float downward = min(length(airWorld) * 0.30
-                    * max(gRainAirflowDownwardGain, 0.0), cap);
-                downward = max(downward, abs(airTangent.x)
-                    * max(gRainAirflowDownwardGain, 0.0) * 0.65);
-                // Leave projected X untouched; replace only airflow V.
-                // Increasing signed V moves toward the visor bottom.
-                tangentForce.y += downward - airTangent.y;
-            }
-
-            forceMagnitude =
-                length(tangentForce);
-
-            return tangentForce;
+            forceMagnitude=length(forceWorld);
+            return rainStateProjectForce(forceWorld,position);
         }
 
         float rainStateAdhesion(
@@ -1974,11 +2429,11 @@ local rainStateUpdateParams = {
         float2 rainStateClampSpeed(
             float2 velocity,
             float radius,
-            float mobile
+            float mobile, float2 position
         )
         {
             float speed =
-                length(velocity);
+                rainMetricLength(position,velocity);
 
             float maxSpeed =
                 rainStateMaxSpeedValue(radius)
@@ -2023,20 +2478,15 @@ local rainStateUpdateParams = {
             float2 previousPosition
         )
         {
-            if (gRainSpawnAtlasEnabled > 0.5)
-            {
-                int count = (int)max(gRainStateCount, 1.0);
-                int site = ((int)stateIndex + (int)respawnCycle * 37) % count;
-                float4 prelaid = txRainSpawnAtlas.Load(int3(site, 0, 0));
-                float2 pos = float2(prelaid.r, prelaid.g - 1.0);
-                if (prelaid.a > 0.5 && rainStateBoundaryMask(pos) >= 0.5)
-                    return pos;
+            float2 result=rainStateFindValidPosition(stateIndex,respawnCycle,previousPosition);
+            if(gRainSpawnAtlasEnabled>.5) {
+                uint count=(uint)max(gRainStateCount,1.0);
+                uint site=((uint)stateIndex+(uint)respawnCycle*37u)%count;
+                float4 prelaid=txRainSpawnAtlas.Load(int3(site,0,0));
+                float2 pos=float2(prelaid.r,prelaid.g-1);
+                if(prelaid.a>.5 && rainStateBoundaryMask(pos)>=.5)result=pos;
             }
-            return rainStateFindValidPosition(
-                stateIndex,
-                respawnCycle,
-                previousPosition
-            );
+            return result;
         }
 
         float4 rainStateUpdatePhysics(
@@ -2048,6 +2498,41 @@ local rainStateUpdateParams = {
             float dt
         )
         {
+            if(gRainSiOn>.5) {
+                float3 u,v;rainMetric(position,u,v);
+                float3 uw=mul(u,(float3x3)gRainObjectToWorld),vw=mul(v,(float3x3)gRainObjectToWorld);
+                float3 crossUV=cross(uw,vw);float norm2=dot(crossUV,crossUV);
+                if(norm2>=1e-20 && mass>0) {
+                float3 n=crossUV*rsqrt(max(norm2,1e-20));
+                float3 speed=rainSiWorldVelocity(uw,vw,velocity);
+                float gravityOn=fmod(floor(gRainForceMask),2.0)>=.5 ? 1 : 0;
+                float inertiaOn=fmod(floor(gRainForceMask/2.0),2.0)>=.5 ? 1 : 0;
+                float airOn=fmod(floor(gRainForceMask/4.0),2.0)>=.5 ? 1 : 0;
+                float3 localAir=gRainSiAirWorld*gRainSiAirFraction;
+                if(gRainAirflowDownwardMode>.5 && airOn>.5) {
+                    float3 down=rainSiTangent(float3(0,-1,0),n);
+                    float len=length(down);
+                    if(len>1e-6) {
+                        down/=len;
+                        float along=dot(localAir,down);
+                        // Explicit user-selected approximate local surface-flow field.
+                        float desired=length(localAir)*.30*max(gRainAirflowDownwardGain,0);
+                        localAir+=down*(desired-along);
+                    }
+                }
+                float coat=saturate(rainCoating(position));
+                float staticHalf=.5*lerp(gRainSiStaticBare,gRainSiStaticCoat,coat);
+                float dynamicHalf=.5*lerp(gRainSiDynamicBare,gRainSiDynamicCoat,coat);
+                float3 next=rainSiSlideWorld(speed,float3(0,-9.80665,0)*gravityOn,
+                    gRainSiInertiaWorld*inertiaOn,localAir,n,mass,gRainSiTheta,
+                    max(gRainSiTheta-staticHalf,.1),min(gRainSiTheta+staticHalf,179.9),
+                    max(gRainSiTheta-dynamicHalf,.1),min(gRainSiTheta+dynamicHalf,179.9),
+                    gRainSiRhoWater,gRainSiMu,gRainSiGamma,gRainSiRhoAir,
+                    gRainSiAttachedCd*airOn,1,gRainSiViscousShape,dt);
+                velocity=rainSiProjectUV(uw,vw,next);
+                } else velocity=0;
+            }
+            else {
             float forceMagnitude = 0.0;
 
             float2 tangentForce =
@@ -2061,14 +2546,20 @@ local rainStateUpdateParams = {
                 rainStateAdhesion(
                     stateIndex,
                     mass
-                );
+                ) * lerp(1.0,gRainCoatAdhesion,rainCoating(position));
+#ifdef RAIN_WETPATH_CODE
+            if(gRainTrailFrictionGain>0) {
+                float wet=saturate(txRainWetPath.SampleLevel(samLinearRain,float2(position.x,position.y+1),0).g);
+                adhesion*=1-min(gRainTrailFrictionGain,.25)*wet;
+            }
+#endif
 
             // Motion overcomes static pinning: rolling water sees a much
             // smaller resistance until it actually slows to a stop.
             float mobile = gRainStateLifecycle > 0.5
                 ? smoothstep(0.001,
                     max(gRainStateMobileThresholdUV, 0.0011),
-                    length(velocity)) : 0.0;
+                    rainMetricLength(position,velocity)) : 0.0;
             float movingAdhesion = lerp(adhesion,
                 adhesion * saturate(gRainStateKineticAdhesionFraction),
                 mobile);
@@ -2096,20 +2587,12 @@ local rainStateUpdateParams = {
                 rainStateClampSpeed(
                     velocity,
                     radius,
-                    mobile
+                    mobile, position
                 );
 
-            position =
-                rainStateIntegratePosition(
-                    position,
-                    velocity,
-                    dt
-                );
-
-            return float4(
-                position,
-                velocity
-            );
+            velocity *= exp(-gRainGlassExtraDrag*(1-rainCoating(position))*dt);
+            }
+            return rainAdvance(position,velocity,dt);
         }
 
 
@@ -2146,7 +2629,7 @@ local rainStateUpdateParams = {
             float pCode = floor(pCmd.b * 255.0 + 0.5);
             float pType = floor(pCode / 64.0);
             float pGenLow = pCode - pType * 64.0;
-            float dist = length(pState.rg - selfP);
+            float dist = rainMetricLength(selfP,pState.rg - selfP);
             float sumR = selfR + pMeta.r;
             float ok = (type > 0.5 ? 1.0 : 0.0)
                 * (abs(partner - index) > 0.5 ? 1.0 : 0.0)
@@ -2159,6 +2642,14 @@ local rainStateUpdateParams = {
             float mergeValid = ok * mutual
                 * (type < 1.5 ? 1.0 : 0.0)
                 * (dist <= sumR * gRainMergeReach ? 1.0 : 0.0);
+            if(gRainSiOn>.5) {
+                // Reciprocal commands need a reciprocal distance on curved UVs.
+                // A one-sided approval creates or deletes the partner's volume.
+                float pairDist=max(dist,rainMetricLength(pState.rg,selfP-pState.rg));
+                mergeValid=ok*mutual*(type<1.5 ? 1 : 0)
+                    *(pairDist<=sumR*gRainMergeReach ? 1 : 0)
+                    *(rainValid(selfP)>=.5 && rainValid(pState.rg)>=.5 ? 1 : 0);
+            }
             float attractValid = ok
                 * (type > 1.5 ? 1.0 : 0.0)
                 * (dist > 1e-7 ? 1.0 : 0.0)
@@ -2174,7 +2665,8 @@ local rainStateUpdateParams = {
             // Same contact angle: footprint radius scales with volume^(1/3).
             float merged = pow(max(selfR * selfR * selfR
                 + partnerR * partnerR * partnerR, 1e-15), 1.0 / 3.0);
-            return min(merged, gRainMergeMaxDiameterMM * 0.00146484375);
+            if(gRainSiOn>.5) return merged; // uniform contact angle; volume has no display cap
+            return min(merged, gRainMergeMaxDiameterMM * gRainStatePhysicalRadiusUVPerMM);
         }
 
         float rainMergeMassProfile(float diameterMM)
@@ -2219,9 +2711,9 @@ local rainStateUpdateParams = {
                         -0.600, -0.500, -0.450
                     };
 
-                    int i = (int)index;
-                    int ix = i % 3;
-                    int iy = i / 3;
+                    uint i = (uint)max(index,0.0);
+                    uint ix = i % 3u;
+                    uint iy = min(i / 3u,2u);
 
                     // Debug 36 test points are raw visor UV values.
                     // Legacy calibration values only constrain this fixed
@@ -2256,7 +2748,7 @@ local rainStateUpdateParams = {
             float2 p = state.rg;
             float2 v = state.ba;
             float radius = meta.r;
-            float mass = max(meta.g, 1.0);
+            float mass = gRainSiOn>.5 ? max(meta.g,0) : max(meta.g,1.0);
             float dt = max(gRainStateDeltaTime, 0.0);
 
             /*
@@ -2330,7 +2822,8 @@ local rainStateUpdateParams = {
             }
 
 #ifdef RAIN_MERGE_CODE
-            if (gRainMergeEnabled > 0.5 && gRainStateLifecycle > 0.5)
+            if (gRainMergeEnabled > 0.5 && gRainStateLifecycle > 0.5
+                && txRainMergeCmd.Load(int3((int)index,0,0)).b >= (64.0/255.0))
             {
                 float4 pState, pMeta;
                 float4 merge = rainMergeDecode(index, count,
@@ -2342,27 +2835,32 @@ local rainStateUpdateParams = {
                 // Survivor: volume-weighted centre and momentum (weights are
                 // zero when not merging), so it is pulled toward the drop it
                 // swallowed and changes course.
-                float selfV = radius * radius * radius;
-                float otherV = pMeta.r * pMeta.r * pMeta.r * isMerge;
+                float selfV = gRainSiOn>.5 ? mass : radius * radius * radius;
+                float otherV = (gRainSiOn>.5 ? max(pMeta.g,0) : pMeta.r * pMeta.r * pMeta.r) * isMerge;
                 float total = max(selfV + otherV, 1e-15);
+                float3 momentum=(rainMomentum(p,v)*selfV
+                    +rainMomentum(pState.rg,pState.ba)*otherV)/total;
                 p = (p * selfV + pState.rg * otherV) / total;
-                v = (v * selfV + pState.ba * otherV) / total;
+                if(rainValid(p)<.5)return float4(2,2,0,0);
+                v = rainMetricProject(p,momentum);
                 radius = lerp(radius, rainMergeRadius(radius, pMeta.r),
                     isMerge);
-                mass = lerp(mass, max(rainMergeMassProfile(
-                    radius / 0.00146484375), 1.0), isMerge);
+                if(gRainSiOn>.5) mass=selfV+otherV;
+                else mass = lerp(mass, max(rainMergeMassProfile(
+                    radius / gRainStatePhysicalRadiusUVPerMM), 1.0), isMerge);
+                isAttract*=gRainSiOn>.5 ? 0 : 1;
                 // Absorption steering toward a drop ahead.
                 float2 toOther = pState.rg - p;
-                float dist = length(toOther);
+                float dist = rainMetricLength(p,toOther);
                 float reach = max((radius + pMeta.r) * gRainAttractReach,
                     1e-7);
                 float2 attractDv = toOther / max(dist, 1e-7)
                     * gRainAttractGain * saturate(1.0 - dist / reach) * dt
                     * isAttract;
                 // Worm fix: at most TURN_RATE rad/s of course change.
-                float attractMax = length(v) * gRainSteerTurnRate * dt;
+                float attractMax = rainMetricLength(p,v) * gRainSteerTurnRate * dt;
                 v += attractDv * min(1.0, attractMax
-                    / max(length(attractDv), 1e-9));
+                    / max(rainMetricLength(p,attractDv), 1e-9));
             }
 #endif
 
@@ -2372,35 +2870,41 @@ local rainStateUpdateParams = {
             // slides into it. Only the component across the motion is
             // applied (no braking, and a drop's own trail behind it is
             // symmetric). Straight-line code: no branches, no loops.
-            {
-                float wsp0 = length(v);
+            if(gRainSiOn<.5 && gRainWetPathGain>0 && dt>0 && rainMetricLength(p,v)>max(gRainWetPathMinSpeed,1e-6)) {
+                float wsp0 = rainMetricLength(p,v);
                 float2 wdir0 = v / max(wsp0, 1e-7);
                 // Read AHEAD of the drop: its own fresh trail lies behind.
-                float wt = gRainWetPathTexel;
+                float2 wt = gRainWetPathTexel;
                 float2 wuv = float2(p.x, p.y + 1.0) + wdir0
                     * (radius * gRainWetPathAhead + 2.0 * wt);
                 float2 wg = float2(
                     txRainWetPath.SampleLevel(samLinearRain,
-                        wuv + float2(wt, 0.0), 0.0).g
+                        wuv + float2(wt.x, 0.0), 0.0).g
                     - txRainWetPath.SampleLevel(samLinearRain,
-                        wuv - float2(wt, 0.0), 0.0).g,
+                        wuv - float2(wt.x, 0.0), 0.0).g,
                     txRainWetPath.SampleLevel(samLinearRain,
-                        wuv + float2(0.0, wt), 0.0).g
+                        wuv + float2(0.0, wt.y), 0.0).g
                     - txRainWetPath.SampleLevel(samLinearRain,
-                        wuv - float2(0.0, wt), 0.0).g) * 0.5;
-                float wsp = length(v);
-                float2 wdir = v / max(wsp, 1e-7);
-                float2 wlat = wg - dot(wg, wdir) * wdir;
-                float wOn = saturate(wsp / max(gRainWetPathMinSpeed, 1e-6)
-                    - 1.0);
-                float2 wetDv = wlat * (gRainWetPathGain * dt * wOn);
-                // Worm fix: at most TURN_RATE rad/s of course change.
-                float wetMax = wsp * gRainSteerTurnRate * dt;
-                v += wetDv * min(1.0, wetMax / max(length(wetDv), 1e-9));
+                        wuv - float2(0.0, wt.y), 0.0).g) * 0.5;
+                float wsp = rainMetricLength(p,v);
+                float2 planeV=rainMetricPlane(p,v);
+                float3 ju,jv;rainMetric(p,ju,jv);
+                float aa=dot(ju,ju),bb=dot(ju,jv),cc=dot(jv,jv);
+                float2 covector=wg/max(wt,1e-9);
+                float2 gradUV=float2(cc*covector.x-bb*covector.y,aa*covector.y-bb*covector.x)
+                    /max(aa*cc-bb*bb,1e-20)*gRainMetersPerUnit*gRainMetersPerUnit;
+                float2 grad=rainMetricPlane(p,gradUV);
+                float2 direction=planeV/max(wsp,1e-7);
+                float2 lateral=grad-dot(grad,direction)*direction;
+                float on=saturate(wsp/max(gRainWetPathMinSpeed,1e-6)-1);
+                float2 change=lateral*(gRainWetPathGain*dt*on);
+                change*=min(1,wsp*gRainSteerTurnRate*dt/max(length(change),1e-9));
+                v+=rainMetricOffset(p,change);
             }
 #endif
 
             if (gRainStatePhysics > 0.5) {
+                if(dt<=0 && all(v==0))return float4(p,v);
                 return rainStateUpdatePhysics(
                     p,
                     v,
@@ -2435,12 +2939,12 @@ local rainStateMetaUpdateParams = {
         gRainStateLifecycle = 0.0,
         gRainStateBoundaryMargin = 0.005,
         gRainStateTargetOccupancy = 0.0,
-        gRainSizeMinDry = cfg.RUNTIME.RAIN_GPU_SIZE_MIN_DRY,
+        gRainSizeMinDrizzle = cfg.RUNTIME.RAIN_GPU_SIZE_MIN_DRIZZLE,
         gRainSizeMinLight = cfg.RUNTIME.RAIN_GPU_SIZE_MIN_LIGHT,
         gRainSizeMinRain = cfg.RUNTIME.RAIN_GPU_SIZE_MIN_RAIN,
         gRainSizeMinHeavy = cfg.RUNTIME.RAIN_GPU_SIZE_MIN_HEAVY,
         gRainSizeMinRare = cfg.RUNTIME.RAIN_GPU_SIZE_MIN_RARE,
-        gRainSizeMaxDry = cfg.RUNTIME.RAIN_GPU_SIZE_MAX_DRY,
+        gRainSizeMaxDrizzle = cfg.RUNTIME.RAIN_GPU_SIZE_MAX_DRIZZLE,
         gRainSizeMaxLight = cfg.RUNTIME.RAIN_GPU_SIZE_MAX_LIGHT,
         gRainSizeMaxRain = cfg.RUNTIME.RAIN_GPU_SIZE_MAX_RAIN,
         gRainSizeMaxHeavy = cfg.RUNTIME.RAIN_GPU_SIZE_MAX_HEAVY,
@@ -2451,6 +2955,8 @@ local rainStateMetaUpdateParams = {
         gRainStateRespawnGapMin = 0.15,
         gRainStateRespawnGapMax = 0.75,
         gRainStateRainIntensity = 0.0,
+        gRainStateRainWetness = 0.0,
+        gRainStateRainWater = 0.0,
         gRainStateExposure = 1.0,
         gRainStateAgeMin = 8.0,
         gRainStateAgeMax = 18.0,
@@ -2460,6 +2966,8 @@ local rainStateMetaUpdateParams = {
         gRainAttractReach = 1.6,
         gRainAttractGain = 0.03,
         gRainMergeMaxDiameterMM = 5.0,
+        gRainStatePhysicalRadiusUVPerMM = 
+                cfg.RUNTIME.RAIN_GPU_STATE_PHYSICAL_DIAMETER_UV_PER_MM / 2,
     },
 
     shader = [[
@@ -2496,29 +3004,29 @@ local rainStateMetaUpdateParams = {
             );
         }
 
-        float rainStateBirthDiameterMM(float index, float rain)
+        float rainStateBirthDiameterMM(float index, float intensity, float wetness, float water)
         {
-            float minimum, maximum;
-            if (rain <= 0.03)
+            float minimum=0, maximum=0;
+            if (intensity <= 0.03)
             {
-                float t = saturate(rain / 0.03);
-                minimum = lerp(gRainSizeMinDry, gRainSizeMinLight, t);
-                maximum = lerp(gRainSizeMaxDry, gRainSizeMaxLight, t);
+                float t = saturate(intensity / 0.03);
+                minimum = lerp(gRainSizeMinDrizzle, gRainSizeMinLight, t);
+                maximum = lerp(gRainSizeMaxDrizzle, gRainSizeMaxLight, t);
             }
-            else if (rain <= 0.50)
+            else if (intensity <= 0.40)
             {
-                float t = saturate((rain - 0.03) / 0.47);
+                float t = saturate((intensity - 0.03) / 0.37);
                 minimum = lerp(gRainSizeMinLight, gRainSizeMinRain, t);
                 maximum = lerp(gRainSizeMaxLight, gRainSizeMaxRain, t);
             }
             else
             {
-                float t = saturate((rain - 0.50) / 0.50);
+                float t = saturate((intensity - 0.40) / 0.60);
                 minimum = lerp(gRainSizeMinRain, gRainSizeMinHeavy, t);
                 maximum = lerp(gRainSizeMaxRain, gRainSizeMaxHeavy, t);
             }
             float rareChance = lerp(gRainSizeRareChanceDry,
-                gRainSizeRareChanceHeavy, saturate(rain));
+                gRainSizeRareChanceHeavy, saturate(intensity));
             if (rainStateHash(index + 307.0) > 1.0 - rareChance)
                 return lerp(gRainSizeMinRare, gRainSizeMaxRare, rainStateHash(index + 619.0));
             float randomSize = rainStateHash(index + 101.0);
@@ -2528,6 +3036,7 @@ local rainStateMetaUpdateParams = {
 
         float rainStatePhysicalMassProfile(float diameterMM)
         {
+            if(gRainSiOn>.5) return rainSiVolumeMM3(diameterMM);
             float volumeMin = 0.5 * 0.5 * 0.5;
             float volumeMax = 6.0 * 6.0 * 6.0;
             float volume = diameterMM * diameterMM * diameterMM;
@@ -2545,31 +3054,12 @@ local rainStateMetaUpdateParams = {
         /*
             The supplied boundary mask uses the same mesh UV space as the
             visor surface-normal texture:
-                R >= 0.5 : valid droplet surface
-                R <  0.5 : outside / invalid
+                A >= 0.5 : valid droplet surface
+                A <  0.5 : outside / invalid
 
             Persistent state position is already raw visor UV. The boundary mask is sampled directly in that coordinate system.
         */
-        float rainStateBoundaryMask(float2 position)
-        {
-            // Boundary validity is defined directly by the mask in raw UV.
-            // Reject texture-domain positions before CLAMP sampling so an
-            // out-of-domain state cannot appear valid at the texture edge.
-            if (
-                position.x < 0.0
-                || position.x > 1.0
-                || position.y < -1.0
-                || position.y > 0.0
-            ) {
-                return 0.0;
-            }
-
-            return txRainBoundaryMask.SampleLevel(
-                samLinearRain,
-                position,
-                0.0
-            ).r;
-        }
+        float rainStateBoundaryMask(float2 position) { return rainValid(position); }
         
 
         // Mass coalescence + absorption steering (docs/RAINFX_COALESCENCE.md).
@@ -2605,7 +3095,7 @@ local rainStateMetaUpdateParams = {
             float pCode = floor(pCmd.b * 255.0 + 0.5);
             float pType = floor(pCode / 64.0);
             float pGenLow = pCode - pType * 64.0;
-            float dist = length(pState.rg - selfP);
+            float dist = rainMetricLength(selfP,pState.rg - selfP);
             float sumR = selfR + pMeta.r;
             float ok = (type > 0.5 ? 1.0 : 0.0)
                 * (abs(partner - index) > 0.5 ? 1.0 : 0.0)
@@ -2618,6 +3108,13 @@ local rainStateMetaUpdateParams = {
             float mergeValid = ok * mutual
                 * (type < 1.5 ? 1.0 : 0.0)
                 * (dist <= sumR * gRainMergeReach ? 1.0 : 0.0);
+            if(gRainSiOn>.5) {
+                // Same pair predicate as the state pass; departed water cannot merge.
+                float pairDist=max(dist,rainMetricLength(pState.rg,selfP-pState.rg));
+                mergeValid=ok*mutual*(type<1.5 ? 1 : 0)
+                    *(pairDist<=sumR*gRainMergeReach ? 1 : 0)
+                    *(rainValid(selfP)>=.5 && rainValid(pState.rg)>=.5 ? 1 : 0);
+            }
             float attractValid = ok
                 * (type > 1.5 ? 1.0 : 0.0)
                 * (dist > 1e-7 ? 1.0 : 0.0)
@@ -2633,7 +3130,8 @@ local rainStateMetaUpdateParams = {
             // Same contact angle: footprint radius scales with volume^(1/3).
             float merged = pow(max(selfR * selfR * selfR
                 + partnerR * partnerR * partnerR, 1e-15), 1.0 / 3.0);
-            return min(merged, gRainMergeMaxDiameterMM * 0.00146484375);
+            if(gRainSiOn>.5) return merged;
+            return min(merged, gRainMergeMaxDiameterMM * gRainStatePhysicalRadiusUVPerMM);
         }
 #endif
 
@@ -2654,9 +3152,12 @@ local rainStateMetaUpdateParams = {
 
                 float diameterMM = gRainStateLifecycle > 0.5
                     ? rainStateBirthDiameterMM(index,
-                        gRainStateRainIntensity)
+                        gRainStateRainIntensity,
+                        gRainStateRainWetness,
+                        gRainStateRainWater)
                     : rainStatePhysicalDiameterMM(index);
-                float radius = diameterMM * 0.00146484375;
+                float radius = gRainSiOn>.5 ? rainSiContactRadiusMM(rainSiVolumeMM3(diameterMM),gRainSiTheta)
+                    *gRainStatePhysicalRadiusUVPerMM*2 : diameterMM*gRainStatePhysicalRadiusUVPerMM;
                 float mass = rainStatePhysicalMassProfile(diameterMM);
 
                 // Rain-dependent initial population prevents a dry startup
@@ -2680,7 +3181,9 @@ local rainStateMetaUpdateParams = {
                 // existing single-channel state and readback footprint.
                 float generation = floor(meta.a * 0.25);
                 float status = meta.a - generation * 4.0;
-                float rain = saturate(gRainStateRainIntensity);
+                float rainIntensity = saturate(gRainStateRainIntensity);
+                float rainWetness = saturate(gRainStateRainWetness);
+                float rainWater = saturate(gRainStateRainWater);
                 if (status > 1.5)
                 {
                     float nextGeneration = fmod(generation + 1.0, 4096.0);
@@ -2688,9 +3191,13 @@ local rainStateMetaUpdateParams = {
                     meta.b = 0.0;
 
                     float diameterMM = rainStateBirthDiameterMM(
-                        index + nextGeneration * 17.123, rain);
+                        index + nextGeneration * 17.123, 
+                        rainIntensity,
+                        rainWetness,
+                        rainWater);
 
-                    meta.r = diameterMM * 0.00146484375;
+                    meta.r = gRainSiOn>.5 ? rainSiContactRadiusMM(rainSiVolumeMM3(diameterMM),gRainSiTheta)
+                        *gRainStatePhysicalRadiusUVPerMM*2 : diameterMM*gRainStatePhysicalRadiusUVPerMM;
                     meta.g = rainStatePhysicalMassProfile(diameterMM);
 
                     return meta;
@@ -2711,9 +3218,9 @@ local rainStateMetaUpdateParams = {
                     float admission = gRainSpawnAtlasEnabled > 0.5
                         ? txRainSpawnAtlas.Load(int3((int)index, 0, 0)).b
                         : rainStateHash(index + 419.0);
-                    float gapScale = lerp(3.0, 0.5, sqrt(rain))
+                    float gapScale = lerp(3.0, 0.5, sqrt(rainIntensity))
                         / max(gRainStateExposure, 1.0);
-                    if (rain > 0.001
+                    if (rainIntensity > 0.001
                         && admission < gRainStateTargetOccupancy
                         && meta.b >= respawnGap * gapScale)
                     {
@@ -2732,7 +3239,9 @@ local rainStateMetaUpdateParams = {
                 float2 p = state.rg;
                 float2 v = state.ba;
 #ifdef RAIN_MERGE_CODE
-                if (gRainMergeEnabled > 0.5)
+                if (gRainMergeEnabled > 0.5
+                    && txRainMergeCmd.Load(int3((int)index,0,0)).b >= (64.0/255.0)
+                    && txRainMergeCmd.Load(int3((int)index,0,0)).b < (128.0/255.0))
                 {
                     float4 pState, pMeta;
                     float4 merge = rainMergeDecode(index, count, generation,
@@ -2743,44 +3252,35 @@ local rainStateMetaUpdateParams = {
                         // Absorbed: dead now, normal respawn gap later.
                         meta.a = generation * 4.0;
                         meta.b = 0.0;
+                        if(gRainSiOn>.5) {meta.r=0;meta.g=0;}
                         return meta;
                     }
                     meta.r = lerp(meta.r, rainMergeRadius(meta.r, pMeta.r),
                         isMerge);
-                    meta.g = lerp(meta.g, rainStatePhysicalMassProfile(
-                        meta.r / 0.00146484375), isMerge);
+                    if(gRainSiOn>.5) meta.g+=max(pMeta.g,0)*isMerge;
+                    else meta.g = lerp(meta.g, rainStatePhysicalMassProfile(
+                        meta.r / gRainStatePhysicalRadiusUVPerMM), isMerge);
                 }
 #endif
-                float2 predicted = p + v * dt;
-                float2 midpoint = lerp(
-                    p,
-                    predicted,
-                    0.5
-                );
-
-                /*
-                    The supplied visor mask is now the authoritative
-                    lifecycle boundary. A droplet is considered to have
-                    exited when either the midpoint or predicted state lies
-                    outside the valid mask.
-                */
-                bool exits =
-                    rainStateBoundaryMask(midpoint) < 0.5
-                    || rainStateBoundaryMask(predicted) < 0.5;
+                // State pass checks the entire movement path and writes an
+                // invalid sentinel on exit. Retire it on this pass's next
+                // input without running physical integration a second time.
+                bool exits=rainStateBoundaryMask(p)<.5;
 
                 if (exits)
                 {
                     meta.a = generation * 4.0;
                     meta.b = 0.0;
+                    if(gRainSiOn>.5) {meta.r=0;meta.g=0;}
                     return meta;
                 }
 
                 float ageRange = lerp(gRainStateAgeMin,
                     gRainStateAgeMax,
                     rainStateHash(index + generation * 5.197 + 211.0));
-                if (rain <= 0.001)
+                if (rainIntensity <= 0.001)
                     ageRange = min(ageRange, 2.0);
-                if (meta.b + dt >= ageRange)
+                if (gRainSiOn<.5 && meta.b + dt >= ageRange)
                 {
                     meta.a = generation * 4.0;
                     meta.b = 0.0;
@@ -2788,6 +3288,8 @@ local rainStateMetaUpdateParams = {
                 }
             }
 
+            if(gRainSiOn>.5 && abs(meta.a-4*floor(meta.a/4)-1)<.25)
+                meta.r=rainSiContactRadiusMM(meta.g,gRainSiTheta)*gRainStatePhysicalRadiusUVPerMM*2;
             meta.b += dt;
             return meta;
         }
@@ -2822,6 +3324,10 @@ local function getProfile(profileIndex)
 
     if profileIndex == 2 then
         return cfg.PROFILE_2
+        
+    elseif profileIndex == 3 then
+        return cfg.PROFILE_3
+
     end
 
     return cfg.PROFILE_1
@@ -2875,6 +3381,7 @@ local function loadProfiles()
 
     local p1 = config:mapSection('PROFILE_1', DEFAULT_PROFILE1)
     local p2 = config:mapSection('PROFILE_2', DEFAULT_PROFILE2)
+    local p3 = config:mapSection('PROFILE_3', DEFAULT_PROFILE3)
 
 
     for key, value in pairs(p1) do
@@ -2884,6 +3391,11 @@ local function loadProfiles()
     
     for key, value in pairs(p2) do
         cfg.PROFILE_2[key] = value
+    end
+    
+
+    for key, value in pairs(p3) do
+        cfg.PROFILE_3[key] = value
     end
 
 
@@ -2904,7 +3416,7 @@ local function loadProfiles()
     activeProfile = math.clamp(
         math.floor(activePrfRaw or 1),
         1,
-        2
+        3
     )
     
     local enableModClamped = math.clamp(
@@ -2954,6 +3466,7 @@ end
 local function saveProfiles()
     local p1 = cfg.PROFILE_1
     local p2 = cfg.PROFILE_2
+    local p3 = cfg.PROFILE_3
 
     local meshVisibilityLines = {}
 
@@ -2995,6 +3508,26 @@ MOTION_LIMIT_Z=%.6f
 HIDE_DRIVER_HELMET=%d
 
 [PROFILE_2]
+PITCH=%.6f
+YAW=%.6f
+ROLL=%.6f
+OFFSET_X=%.6f
+OFFSET_Y=%.6f
+OFFSET_Z=%.6f
+SCALE=%.6f
+NEARCLIP=%.6f
+ENABLE_MOTION=%d
+MOTION_GAIN_X=%.8f
+MOTION_GAIN_Y=%.8f
+MOTION_GAIN_Z=%.8f
+MOTION_SMOOTHING=%.6f
+MOTION_SHARPNESS=%.6f
+MOTION_LIMIT_X=%.6f
+MOTION_LIMIT_Y=%.6f
+MOTION_LIMIT_Z=%.6f
+HIDE_DRIVER_HELMET=%d
+
+[PROFILE_3]
 PITCH=%.6f
 YAW=%.6f
 ROLL=%.6f
@@ -3058,6 +3591,25 @@ HIDE_DRIVER_HELMET=%d
         p2.MOTION_LIMIT_Z,
         p2.HIDE_DRIVER_HELMET,
 
+        p3.PITCH,
+        p3.YAW,
+        p3.ROLL,
+        p3.OFFSET_X,
+        p3.OFFSET_Y,
+        p3.OFFSET_Z,
+        p3.SCALE,
+        p3.NEARCLIP,
+        p3.ENABLE_MOTION,
+        p3.MOTION_GAIN_X,
+        p3.MOTION_GAIN_Y,
+        p3.MOTION_GAIN_Z,
+        p3.MOTION_SMOOTHING,
+        p3.MOTION_SHARPNESS,
+        p3.MOTION_LIMIT_X,
+        p3.MOTION_LIMIT_Y,
+        p3.MOTION_LIMIT_Z,
+        p3.HIDE_DRIVER_HELMET,
+
         meshVisibilityContent
     )
 
@@ -3120,7 +3672,7 @@ local function setActiveProfile(index)
     index = math.clamp(
         math.floor(index),
         1,
-        2
+        3
     )
 
     if activeProfile == index then
@@ -3220,9 +3772,12 @@ local function resetProfileValue(key)
     elseif activeProfile == 2 then
     
         defaultValue = DEFAULT_PROFILE2[key]
-
+        
         --ac.log('RealVisor: default_profile2_key=' .. tostring(key) .. ' value=' .. defaultValue)
-
+        
+    elseif activeProfile == 3 then
+        defaultValue = DEFAULT_PROFILE3[key]
+        
     end
 
 
@@ -3288,7 +3843,9 @@ local function profileContextMenu(label, key)
         local defaultValue = 
                 activeProfile == 1 
                 and DEFAULT_PROFILE1[key] 
-                or DEFAULT_PROFILE2[key]
+                or activeProfile == 2 
+                and DEFAULT_PROFILE2[key]
+                or DEFAULT_PROFILE3[key]
 
 
         -- ac.log(
@@ -4776,10 +5333,82 @@ local PARAMS_KS_PERPIXEL_ALPHA = {
         ------------------------------------------------------------
 
         {
-            id = 'OVRBODYFABRIC',
+            id = 'FXCOAT',
 
             meshName = 
-                'BODY_FABRIC_OVERLAY',
+                'GLASS_COAT_FX',
+
+            materialName = 
+                'DUMMY',
+
+            targetMesh = nil,
+            materialQueryRef = nil,
+
+            parameters = 
+                PARAMS_KS_PERPIXEL_ALPHA,
+
+            values = {},
+
+            inputBuffers = {},
+            
+            loaded = false,
+            lastError = nil,
+
+            visible = true,
+        },
+        {
+            id = 'FXEXT',
+
+            meshName = 
+                'GLASS_EXT_FX',
+
+            materialName = 
+                'DUMMY',
+
+            targetMesh = nil,
+            materialQueryRef = nil,
+
+            parameters = 
+                PARAMS_KS_PERPIXEL_ALPHA,
+
+            values = {},
+
+            inputBuffers = {},
+            
+            loaded = false,
+            lastError = nil,
+
+            visible = true,
+        },
+        {
+            id = 'FXINT',
+
+            meshName = 
+                'GLASS_INT_FX',
+
+            materialName = 
+                'DUMMY',
+
+            targetMesh = nil,
+            materialQueryRef = nil,
+
+            parameters = 
+                PARAMS_KS_PERPIXEL_ALPHA,
+
+            values = {},
+
+            inputBuffers = {},
+            
+            loaded = false,
+            lastError = nil,
+
+            visible = true,
+        },
+        {
+            id = 'RAINFX',
+
+            meshName = 
+                'GLASS_RAINFX',
 
             materialName = 
                 'DUMMY',
@@ -4801,19 +5430,19 @@ local PARAMS_KS_PERPIXEL_ALPHA = {
         },
 				
         {
-            id = 'OVRBODYFRAME',
+            id = 'E1BAND',
 
             meshName = 
-                'BODY_FRAME_OVERLAY',
+                'BAND_INNER',
 
             materialName = 
-                'DUMMY',
+                'mtBODY_GLASSLINE',
 
             targetMesh = nil,
             materialQueryRef = nil,
 
             parameters = 
-                PARAMS_KS_PERPIXEL_ALPHA,
+                PARAMS_KS_PERPIXEL_NM,
 
             values = {},
 
@@ -4826,19 +5455,70 @@ local PARAMS_KS_PERPIXEL_ALPHA = {
         },
         
         {
-            id = 'OVRRUBBERBAND',
+            id = 'E1FABRIC',
 
             meshName = 
-                'BODY_GLASSLINE_OVERLAY',
+                'BODY_FABRIC_TRACE',
 
             materialName = 
-                'DUMMY',
+                'mtBODY_FABRIC',
 
             targetMesh = nil,
             materialQueryRef = nil,
 
             parameters = 
-                PARAMS_KS_PERPIXEL_ALPHA,
+                PARAMS_KS_PERPIXEL_MULTIMAP,
+
+            values = {},
+
+            inputBuffers = {},
+            
+            loaded = false,
+            lastError = nil,
+
+            visible = true,
+        },
+
+                
+        {
+            id = 'KN5FABRIC',
+
+            meshName = 
+                'BODY_FABRIC_CULL',
+
+            materialName = 
+                'mtBODY_FABRIC',
+
+            targetMesh = nil,
+            materialQueryRef = nil,
+
+            parameters = 
+                PARAMS_KS_PERPIXEL_MULTIMAP,
+
+            values = {},
+
+            inputBuffers = {},
+            
+            loaded = false,
+            lastError = nil,
+
+            visible = true,
+        },
+
+        {
+            id = 'KN5BODY',
+
+            meshName = 
+                'FRAME_MAIN',
+
+            materialName = 
+                'mtBODY_FRAME',
+
+            targetMesh = nil,
+            materialQueryRef = nil,
+
+            parameters = 
+                PARAMS_KS_PERPIXEL_MULTIMAP,
 
             values = {},
 
@@ -4852,19 +5532,19 @@ local PARAMS_KS_PERPIXEL_ALPHA = {
 
 
         {
-            id = 'OVRGLASSCOAT',
+            id = 'KN5FACE',
 
             meshName = 
-                'GLASS_COATING_OVERLAY',
+                'DRIVER_FACE',
 
             materialName = 
-                'DUMMY',
+                'mtHQFACE',
 
             targetMesh = nil,
             materialQueryRef = nil,
 
             parameters = 
-                PARAMS_KS_PERPIXEL_ALPHA,
+                PARAMS_KS_PERPIXEL_MULTIMAP,
 
             values = {},
 
@@ -4877,19 +5557,19 @@ local PARAMS_KS_PERPIXEL_ALPHA = {
         },        
 
         {
-            id = 'OVRGLASSEXT',
+            id = 'KN5BALA',
 
             meshName = 
-                'GLASS_EXT_OVERLAY',
+                'DRIVER_BALAKLAVA',
 
             materialName = 
-                'DUMMY',
+                'mtBalaklava',
 
             targetMesh = nil,
             materialQueryRef = nil,
 
             parameters = 
-                PARAMS_KS_PERPIXEL_ALPHA,
+                PARAMS_KS_PERPIXEL_MULTIMAP,
 
             values = {},
 
@@ -4902,19 +5582,99 @@ local PARAMS_KS_PERPIXEL_ALPHA = {
         },
 
         {
-            id = 'OVRGLASSINT',
+            id = 'KN5GLSCOAT',
 
             meshName = 
-                'GLASS_INT_OVERLAY',
+                'GLASS_COAT_MRR',
 
             materialName = 
-                'DUMMY',
+                'mtGLASS_COATING',
 
             targetMesh = nil,
             materialQueryRef = nil,
 
             parameters = 
-                PARAMS_KS_PERPIXEL_ALPHA,
+                PARAMS_KS_PERPIXEL_MULTIMAP_EMISSIVE,
+
+            values = {},
+
+            inputBuffers = {},
+            
+            loaded = false,
+            lastError = nil,
+
+            visible = true,
+        },
+				
+
+        {
+            id = 'KN5GLSEXT',
+
+            meshName = 
+                'GLASS_EXT_MRR',
+
+            materialName = 
+                'mtGLASS_EXT',
+
+            targetMesh = nil,
+            materialQueryRef = nil,
+
+            parameters = 
+                PARAMS_KS_PERPIXEL_MULTIMAP_EMISSIVE,
+
+            values = {},
+
+            inputBuffers = {},
+            
+            loaded = false,
+            lastError = nil,
+
+            visible = true,
+        },
+				
+				
+
+        {
+            id = 'KN5GLSINT',
+
+            meshName = 
+                'GLASS_INT_MRR',
+
+            materialName = 
+                'mtGLASS_INT',
+
+            targetMesh = nil,
+            materialQueryRef = nil,
+
+            parameters = 
+                PARAMS_KS_PERPIXEL_MULTIMAP_EMISSIVE,
+
+            values = {},
+
+            inputBuffers = {},
+            
+            loaded = false,
+            lastError = nil,
+
+            visible = true,
+        },
+				
+				
+
+        {
+            id = 'KN5GLSFILM',
+
+            meshName = 
+                'GLASS_STICKER_MRR',
+
+            materialName = 
+                'mtGLASS_STICKER',
+
+            targetMesh = nil,
+            materialQueryRef = nil,
+
+            parameters = 
+                PARAMS_KS_PERPIXEL_MULTIMAP_EMISSIVE,
 
             values = {},
 
@@ -4928,35 +5688,10 @@ local PARAMS_KS_PERPIXEL_ALPHA = {
 				
 				
         {
-            id = 'OVRGLASSRAINFX',
+            id = 'KN5CAM',
 
             meshName = 
-                'GLASS_RAINFX_OVERLAY',
-
-            materialName = 
-                'DUMMY',
-
-            targetMesh = nil,
-            materialQueryRef = nil,
-
-            parameters = 
-                PARAMS_KS_PERPIXEL_ALPHA,
-
-            values = {},
-
-            inputBuffers = {},
-            
-            loaded = false,
-            lastError = nil,
-
-            visible = true,
-        },
-        
-        {
-            id = 'BODYCAM',
-
-            meshName = 
-                'BODY_CAM',
+                'CAM',
 
             materialName = 
                 'mtBODY_CAM',
@@ -4978,10 +5713,34 @@ local PARAMS_KS_PERPIXEL_ALPHA = {
         },
 
         {
+            id = 'KN5CAMLENS',
+
+            meshName = 
+                'CAM_COVER',
+
+            materialName = 
+                'mtBODY_CAM_LENS',
+
+            targetMesh = nil,
+            materialQueryRef = nil,
+
+            parameters = 
+                PARAMS_KS_PERPIXEL_ALPHA,
+
+            values = {},
+
+            inputBuffers = {},
+            
+            loaded = false,
+            lastError = nil,
+
+            visible = true,
+        },        
+        {
             id = 'BODYCAMHOUSE',
 
             meshName = 
-                'BODY_CAM_HOUSE',
+                'CAM_FABRIC',
 
             materialName = 
                 'mtBODY_CAM_HOUSE',
@@ -5002,39 +5761,15 @@ local PARAMS_KS_PERPIXEL_ALPHA = {
             visible = true,
         },
 
-        {
-            id = 'BODYCAMLENS',
-
-            meshName = 
-                'BODY_CAM_LENS',
-
-            materialName = 
-                'mtBODY_CAM_LENS',
-
-            targetMesh = nil,
-            materialQueryRef = nil,
-
-            parameters = 
-                PARAMS_KS_PERPIXEL_ALPHA,
-
-            values = {},
-
-            inputBuffers = {},
-            
-            loaded = false,
-            lastError = nil,
-
-            visible = true,
-        },
 
         {
-            id = 'BODYFRAME',
+            id = 'KN5BANDUP',
 
             meshName = 
-                'BODY_FRAME',
+                'BAND_UPPER',
 
             materialName = 
-                'mtBODY_FRAME',
+                'mtBODY_SCREW_FRAME_BLACK_MIRROR',
 
             targetMesh = nil,
             materialQueryRef = nil,
@@ -5052,117 +5787,14 @@ local PARAMS_KS_PERPIXEL_ALPHA = {
             visible = true,
         },
 
-
         {
-            id = 'RUBBERBAND',
+            id = 'KN5NECKRIM',
 
             meshName = 
-                'BODY_GLASSLINE',
+                'BODY_NECK',
 
             materialName = 
-                'mtBODY_GLASSLINE',
-
-            targetMesh = nil,
-            materialQueryRef = nil,
-
-            parameters = 
-                PARAMS_KS_PERPIXEL_NM,
-
-            values = {},
-
-            inputBuffers = {},
-            
-            loaded = false,
-            lastError = nil,
-
-            visible = true,
-        },
-        
-        
-        {
-            id = 'GLASSINT',
-
-            meshName = 
-                'GLASS_INT',
-
-            materialName = 
-                'mtGLASS_INT',
-
-            targetMesh = nil,
-            materialQueryRef = nil,
-
-            parameters = 
-                PARAMS_KS_PERPIXEL_MULTIMAP_EMISSIVE,
-
-            values = {},
-
-            inputBuffers = {},
-            
-            loaded = false,
-            lastError = nil,
-
-            visible = true,
-        },
-
-        {
-            id = 'GLASSEXTBAND',
-
-            meshName = 
-                'GLASS_EXT_BAND',
-
-            materialName = 
-                'mtGLASS_EXT_BAND',
-
-            targetMesh = nil,
-            materialQueryRef = nil,
-
-            parameters = 
-                PARAMS_KS_PERPIXEL_MULTIMAP_EMISSIVE,
-
-            values = {},
-
-            inputBuffers = {},
-            
-            loaded = false,
-            lastError = nil,
-
-            visible = true,
-        },
-
-
-        {
-            id = 'GLASSCOATINGREFL',
-
-            meshName = 
-                'GLASS_COATING_REFL',
-
-            materialName = 
-                'mtGLASS_COATING_REFL',
-
-            targetMesh = nil,
-            materialQueryRef = nil,
-
-            parameters = 
-                PARAMS_KS_PERPIXEL_MULTIMAP_EMISSIVE,
-
-            values = {},
-
-            inputBuffers = {},
-            
-            loaded = false,
-            lastError = nil,
-
-            visible = true,
-        },
-
-        {
-            id = 'GLASSEXTDUMMY',
-
-            meshName = 
-                'GLASS_EXT_DUMMY',
-
-            materialName = 
-                'mtGLASS_EXT_DUMMY',
+                'mtBODY_SCREW_FRAME_BLACK_MIRROR',
 
             targetMesh = nil,
             materialQueryRef = nil,
@@ -5180,41 +5812,14 @@ local PARAMS_KS_PERPIXEL_ALPHA = {
             visible = true,
         },
 
-
         {
-            id = 'MRRBODYBRACKET',
+            id = 'KN5SCREWBLBD',
 
             meshName = 
-                'BODY_BRACKET_MIRROR',
+                'SCREW_BLACK_BODY',
 
             materialName = 
-                'mtBODY_BRACKET_MIRROR',
-
-            targetMesh = nil,
-            materialQueryRef = nil,
-
-            parameters = 
-                PARAMS_KS_PERPIXEL_NM,
-
-            values = {},
-
-            inputBuffers = {},
-            
-            loaded = false,
-            lastError = nil,
-
-            visible = true,
-        },
-
-
-        {
-            id = 'MRRBODYFRAME',
-
-            meshName = 
-                'BODY_FRAME_MIRROR',
-
-            materialName = 
-                'mtBODY_FRAME',
+                'mtBODY_SCREW_FRAME_BLACK_MIRROR',
 
             targetMesh = nil,
             materialQueryRef = nil,
@@ -5232,12 +5837,11 @@ local PARAMS_KS_PERPIXEL_ALPHA = {
             visible = true,
         },
 
-
         {
-            id = 'MRRSCREWBLACK',
+            id = 'KN5SCREWBL',
 
             meshName = 
-                'BODY_SCREW_BLACK_MIRROR',
+                'SCREW_BLACK',
 
             materialName = 
                 'mtBODY_SCREW_BLACK_MIRROR',
@@ -5259,13 +5863,13 @@ local PARAMS_KS_PERPIXEL_ALPHA = {
         },
 
         {
-            id = 'MRRSCREWFRAMEBLACK',
+            id = 'KN5SCREWBDNECK',
 
             meshName = 
-                'BODY_SCREW_FRAME_BLACK_MIRROR',
+                'SCREW_BACK_BODY',
 
             materialName = 
-                'mtBODY_SCREW_FRAME_BLACK_MIRROR',
+                'mtBODY_BRACKET_MIRROR',
 
             targetMesh = nil,
             materialQueryRef = nil,
@@ -5282,12 +5886,12 @@ local PARAMS_KS_PERPIXEL_ALPHA = {
 
             visible = true,
         },
-        
+
         {
-            id = 'MRRSCREWMETAL',
+            id = 'KN5SCREWMET',
 
             meshName = 
-                'BODY_SCREW_METAL_MIRROR',
+                'SCREW_METAL',
 
             materialName = 
                 'mtBODY_SCREW_METAL_MIRROR',
@@ -5307,37 +5911,12 @@ local PARAMS_KS_PERPIXEL_ALPHA = {
 
             visible = true,
         },
-        
+
         {
-            id = 'MRRSILICON',
+            id = 'KN5WINGTM',
 
             meshName = 
-                'BODY_SILICON_MIRROR',
-
-            materialName = 
-                'mtBODY_SILICON_MIRROR',
-
-            targetMesh = nil,
-            materialQueryRef = nil,
-
-            parameters = 
-                PARAMS_KS_PERPIXEL,
-
-            values = {},
-
-            inputBuffers = {},
-            
-            loaded = false,
-            lastError = nil,
-
-            visible = true,
-        },
-        
-        {
-            id = 'MRRBODYWING',
-
-            meshName = 
-                'BODY_WING_MIRROR',
+                'WING_TOPMOST',
 
             materialName = 
                 'mtBODY_WING_MIRROR',
@@ -5359,45 +5938,19 @@ local PARAMS_KS_PERPIXEL_ALPHA = {
         },
 
         {
-            id = 'MRRGLASSCOAT',
+            id = 'KN5WINGTS',
 
             meshName = 
-                'GLASS_COATING_MIRROR',
+                'WING_TOPSIDE',
 
             materialName = 
-                'mtGLASS_COATING_MIRROR',
+                'mtBODY_WING_MIRROR',
 
             targetMesh = nil,
             materialQueryRef = nil,
 
             parameters = 
-                PARAMS_KS_PERPIXEL_MULTIMAP_EMISSIVE,
-
-            values = {},
-
-            inputBuffers = {},
-            
-            loaded = false,
-            lastError = nil,
-
-            visible = true,
-        },        
-        
-
-        {
-            id = 'MRRGLASS',
-
-            meshName = 
-                'GLASS_MIRROR',
-
-            materialName = 
-                'mtGLASS_MIRROR',
-
-            targetMesh = nil,
-            materialQueryRef = nil,
-
-            parameters = 
-                PARAMS_KS_PERPIXEL_MULTIMAP,
+                PARAMS_KS_PERPIXELNM_UV_MULT,
 
             values = {},
 
@@ -5409,21 +5962,20 @@ local PARAMS_KS_PERPIXEL_ALPHA = {
             visible = true,
         },
 
-
         {
-            id = 'MRRGLASSSTICKER',
+            id = 'KN5WING4',
 
             meshName = 
-                'GLASS_STICKER_MIRROR',
+                'WING_04',
 
             materialName = 
-                'mtGLASS_STICKER_MIRROR',
+                'mtBODY_WING_MIRROR',
 
             targetMesh = nil,
             materialQueryRef = nil,
 
             parameters = 
-                PARAMS_KS_PERPIXEL_REFLECTION,
+                PARAMS_KS_PERPIXELNM_UV_MULT,
 
             values = {},
 
@@ -5586,11 +6138,17 @@ local function loadMaterialParams(editor)
 
         if paramDef.type == 'float' then
 
-            entry.value = 
-                tonumber(rawValue) 
+            entry.value =
+                tonumber(rawValue)
                 or 0.0
+            -- TRAIL_REVIEW3 section 128: H2 holds some native terms at 0 at runtime; read the authored value, so
+            -- "Reload from material" + "Apply & save" never writes the runtime 0 into settings_mats.ini
+            local optics = rainDynamicSceneCopyState.cachedOptics
+            local authored = optics and optics.authoredValue
+                and optics:authoredValue(editor.meshName, paramDef.name)
+            if authored ~= nil then entry.value = authored end
 
-        elseif paramDef.type == 'bool' then            
+        elseif paramDef.type == 'bool' then
 
             if type(rawValue) == 'boolean' then
 
@@ -5756,6 +6314,17 @@ local function applyMaterialParams(editor)
     return allOk
 end
 
+rainDynamicSceneCopyState.materialSettings = dofile(appFolder .. '/material_settings.lua')({
+    path=appFolder .. '/settings_mats.ini', editors=MATERIAL_EDITORS, runtime=cfg.RUNTIME,
+    read=loadMaterialParams, apply=applyMaterialParams,
+    skipApply=function(e)   -- section 176: legacy KN5 values are not pushed onto an E-1 (CSP cloth) material
+        local co = rainDynamicSceneCopyState.cachedOptics
+        return co and co.legacyReplaced and co:legacyReplaced(e.meshName) ~= nil or false
+    end,
+    customItem=function(name)
+        return rainDynamicSceneCopyState.visorLayerItemFor and rainDynamicSceneCopyState.visorLayerItemFor(name)
+    end,
+})
 
 ------------------------------------------------------------
 -- Apply scale
@@ -6351,7 +6920,7 @@ end
 -- filling the existing 512 slots more rapidly at higher rain rates.
 -- Store helpers on the existing state table to avoid Lua's chunk-local cap.
 rainDynamicSceneCopyState.lifecycleTargetForRain = function(rain)
-    if rain <= 0.001 then return 0.0 end
+    if rain <= 0.00001 then return 0.0 end
     if rain <= 0.03 then
         return 0.05 + 0.90 * math.sqrt(rain)
     elseif rain <= 0.08 then
@@ -6402,7 +6971,8 @@ rainDynamicSceneCopyState.prepareSpawnAtlas = function(count)
             render.TextureFormat.R32G32B32A32.Float)
             :setName('RainFX pre-laid birth sites')
         local updated = atlas:updateWithShader({
-            textures = { txRainBoundaryMask = textureRainBoundaryMask },
+            textures = {txRainBoundaryMask=textureRainBoundaryMask,
+                txRainSites=st.surface.root..'spawn_sites.dds'},
             values = { gCount = count },
             shader = [[
                 float siteHash(float n)
@@ -6415,11 +6985,10 @@ rainDynamicSceneCopyState.prepareSpawnAtlas = function(count)
                     float order = siteHash(site + 419.0);
                     [loop] for (int k = 0; k < 64; ++k)
                     {
-                        float u = siteHash(site * 17.13 + k * 71.71);
-                        float v = siteHash(site * 29.37 + k * 53.53);
-                        float2 p = float2(u, -v);
-                        if (txRainBoundaryMask.SampleLevel(samLinearClamp, p, 0).r >= 0.5)
-                            return float4(u, 1.0 - v, order, 1.0);
+                        uint candidate=((uint)site*73u+(uint)k*211u)%8192u;
+                        float2 p=txRainSites.Load(int3(candidate,0,0)).rg;
+                        if (txRainBoundaryMask.SampleLevel(samLinearClamp, p, 0).a >= 0.5)
+                            return float4(p, order, 1.0);
                     }
                     return float4(0.5, 0.5, order, 0.0);
                 }
@@ -6433,7 +7002,142 @@ rainDynamicSceneCopyState.prepareSpawnAtlas = function(count)
     return ok
 end
 
+rainDynamicSceneCopyState.surface = dofile(appFolder..'/rain_surface.lua')(appFolder,cfg.RUNTIME)
+-- P0 observer: independent inputs, no live state/shader/Smear mutation.
+rainDynamicSceneCopyState.physicsInputsUpdate=function()
+    local st=rainDynamicSceneCopyState
+    if not st.physicsInputs then
+        local factory,err=st.loadRuntimeModule('rain_environment.lua')
+        if not factory then st.physicsInputsError=err;return end
+        -- User P0 logs: stationary G=0; acceleration/braking Z signs match.
+        st.physicsInputs=factory({api=ac,gExcludesGravity=true})
+    end
+    if not st.physicsUnits then
+        local factory,err=st.loadRuntimeModule('rain_physics_units.lua')
+        if not factory then st.physicsInputsError=err;return end
+        st.physicsUnits=factory()
+    end
+    st.physicsInputsError=nil
+    st.physicsInputs:update(ac.getSim(),ac.getCar(0),cfg.RUNTIME.RAIN_GPU_STATE_RAIN_OVERRIDE)
+    if cfg.RUNTIME.RAIN_PHYSICS_BIRTH_DIAGNOSTICS or cfg.RUNTIME.RAIN_PHYSICS_P2_BIRTH_PREVIEW then
+        if not st.physicsBirth then
+            local factory,err=st.loadRuntimeModule('rain_birth_model.lua')
+            if not factory then st.physicsBirthError=err;return end
+            st.physicsBirth=factory()
+        end
+        st.physicsBirthError=nil
+        st.physicsBirth:update(st.physicsInputs,cfg.RUNTIME.RAIN_RATE_AT_INTENSITY_1_MM_H,
+            cfg.RUNTIME.RAIN_RATE_INTENSITY_POWER,cfg.RUNTIME.RAIN_PHYSICS_DSD_SEED_OVERRIDE)
+    end
+end
+rainDynamicSceneCopyState.siShader=(function()
+    local f=assert(io.open(appFolder..'/shaders/rainPhysicsSI.hlsl','rb'))
+    local code=f:read('*a');f:close();return code
+end)()
+rainDynamicSceneCopyState.bindSIParams=function(p)
+    local st=rainDynamicSceneCopyState;local r=cfg.RUNTIME;local e=st.physicsInputs
+    local v=p.values
+    v.gRainSiOn=r.RAIN_PHYSICS_SI_PREVIEW and 1 or 0
+    v.gRainBirthOn=r.RAIN_PHYSICS_SI_PREVIEW and r.RAIN_PHYSICS_P2_BIRTH_PREVIEW
+        and r.RAIN_GPU_STATE_LIFECYCLE and (r.RAIN_GPU_STATE_MODE==3 or r.RAIN_GPU_STATE_MODE==6) and 1 or 0
+    p.textures=p.textures or {}
+    p.textures.txRainBirthEvent=v.gRainBirthOn>.5 and p.textures.txRainBirthEvent or false
+    v.gRainSiTheta=r.RAIN_PHYSICS_CONTACT_ANGLE_DEG
+    v.gRainSiRhoWater=998.2;v.gRainSiMu=.001002;v.gRainSiGamma=.0728
+    v.gRainSiRhoAir=e and e.airDensity or 1.20
+    v.gRainSiViscousShape=r.RAIN_PHYSICS_VISCOUS_SHAPE
+    v.gRainSiAttachedCd=r.RAIN_PHYSICS_ATTACHED_CD
+    v.gRainSiAirFraction=r.RAIN_PHYSICS_LOCAL_AIR_FRACTION
+    v.gRainSiStaticBare=r.RAIN_PHYSICS_STATIC_SPAN_BARE_DEG
+    v.gRainSiStaticCoat=r.RAIN_PHYSICS_STATIC_SPAN_COAT_DEG
+    v.gRainSiDynamicBare=r.RAIN_PHYSICS_DYNAMIC_SPAN_BARE_DEG
+    v.gRainSiDynamicCoat=r.RAIN_PHYSICS_DYNAMIC_SPAN_COAT_DEG
+    v.gRainSiInertiaWorld=v.gRainSiInertiaWorld or vec3()
+    v.gRainSiAirWorld=v.gRainSiAirWorld or vec3()
+    if e and e.inertiaVerified then v.gRainSiInertiaWorld:set(e.inertiaX,e.inertiaY,e.inertiaZ)
+    else v.gRainSiInertiaWorld:set(0,0,0) end
+    if e then
+        local wind=r.RAIN_FORCE_AIRFLOW_INCLUDE_WIND and 1 or 0
+        v.gRainSiAirWorld:set(e.windX*wind-e.velocityX,-e.velocityY,e.windZ*wind-e.velocityZ)
+    else v.gRainSiAirWorld:set(0,0,0) end
+end
+rainDynamicSceneCopyState.bindSIParams(rainStateUpdateParams)
+rainDynamicSceneCopyState.bindSIParams(rainStateMetaUpdateParams)
+rainDynamicSceneCopyState.siConfigured=cfg.RUNTIME.RAIN_PHYSICS_SI_PREVIEW
+rainDynamicSceneCopyState.birthConfigured=cfg.RUNTIME.RAIN_PHYSICS_P2_BIRTH_PREVIEW==true
+rainDynamicSceneCopyState.filmConfigured=cfg.RUNTIME.RAIN_PHYSICS_P3_FILM_PREVIEW==true
+rainDynamicSceneCopyState.flowConfigured=cfg.RUNTIME.RAIN_PHYSICS_P4_TRANSPORT_PREVIEW==true
+rainDynamicSceneCopyState.poolConfigured=cfg.RUNTIME.RAIN_PHYSICS_P4_POOL_PREVIEW==true
+rainDynamicSceneCopyState.preparePhysicsBirth=function(state,meta,count,sim,transform)
+    local st=rainDynamicSceneCopyState
+    if not st.physicsBirth then st.physicsInputsUpdate() end
+    if not st.physicsBirth then return false end
+    if not st.physicalBirthGPU then
+        local factory,err=st.loadRuntimeModule('rain_birth_gpu.lua')
+        if not factory then st.physicsBirthError=err;return false end
+        local ok,result=pcall(factory,{folder=appFolder,runtime=cfg.RUNTIME,surface=st.surface,core=st.siShader,
+            measure=st.measure,log=function(message) ac.log(appNameDebug..' '..message) end})
+        if not ok then st.physicsBirthError=tostring(result);return false end
+        st.physicalBirthGPU=result
+    end
+    st.physicsBirthError=nil
+    local wet=cfg.RUNTIME.RAIN_PHYSICS_P3_FILM_PREVIEW and st.physicalFilmGPU
+        and st.physicalFilmGPU.ready and st.physicalFilmGPU.optics or nil
+    local field=st.physicalFilmGPU
+    local pool=cfg.RUNTIME.RAIN_PHYSICS_P4_POOL_PREVIEW and field and field.ready
+        and field.poolMode and field.count==count and field.read or nil
+    local ok,ready=pcall(st.physicalBirthGPU.prepare,st.physicalBirthGPU,state,meta,count,sim,transform,st.physicsBirth,wet,pool)
+    if not ok then st.physicsBirthError=tostring(ready);return false end
+    st.physicsBirthError=st.physicalBirthGPU.assetError or st.physicalBirthGPU.error
+    return ready
+end
+rainDynamicSceneCopyState.preparePhysicsFilm=function(oldState,oldMeta,newState,newMeta,events,count,sim,motionDt)
+    local st=rainDynamicSceneCopyState
+    if not st.physicalFilmGPU then
+        local factory,err=st.loadRuntimeModule('rain_film.lua')
+        if not factory then st.physicsFilmError=err;return false end
+        local start=assert(st.gpuHeadsPassB:find('void rgWalk(',1,true))
+        local ok,result=pcall(factory,{folder=appFolder,runtime=cfg.RUNTIME,surface=st.surface,core=st.siShader,
+            measure=st.measure,summary=st.gpuHeadsSummaryPass,traversal=st.gpuHeadsPassB:sub(start),
+            log=function(message) ac.log(appNameDebug..' '..message) end})
+        if not ok then st.physicsFilmError=tostring(result);return false end
+        st.physicalFilmGPU=result
+    end
+    local ok,ready=pcall(st.physicalFilmGPU.prepare,st.physicalFilmGPU,oldState,oldMeta,newState,newMeta,
+        events,count,sim,st.physicsInputs,motionDt,rainStateUpdateParams.values,st.physicalBirthGPU.tick)
+    if not ok then st.physicsFilmError=tostring(ready);return false end
+    st.physicsFilmError=st.physicalFilmGPU.assetError
+    return ready
+end
+rainDynamicSceneCopyState.stateEntryShader=(function()
+    local f=assert(io.open(appFolder..'/shaders/rainStateEntry.hlsl','rb'))
+    local code=f:read('*a');f:close();return code
+end)()
+rainDynamicSceneCopyState.stateHelpers=(function()
+    local a=assert(rainStateUpdateParams.shader:find('        float4 main(PS_IN pin) {',1,true))
+    return rainStateUpdateParams.shader:sub(1,a-1)
+end)()
+rainStateUpdateParams.shader = rainDynamicSceneCopyState.surface.shader..rainDynamicSceneCopyState.siShader
+    ..rainDynamicSceneCopyState.stateHelpers..rainDynamicSceneCopyState.stateEntryShader
+rainDynamicSceneCopyState.metaEntryShader=(function()
+    local f=assert(io.open(appFolder..'/shaders/rainMetaEntry.hlsl','rb'))
+    local code=f:read('*a');f:close();return code
+end)()
+rainDynamicSceneCopyState.metaHelpers=(function()
+    local a=assert(rainStateMetaUpdateParams.shader:find('        float4 main(PS_IN pin) {',1,true))
+    return rainStateMetaUpdateParams.shader:sub(1,a-1)
+end)()
+rainStateMetaUpdateParams.shader = rainDynamicSceneCopyState.surface.shader..rainDynamicSceneCopyState.siShader
+    ..rainDynamicSceneCopyState.metaHelpers..rainDynamicSceneCopyState.metaEntryShader
 local function initializeRainGPUState()
+    rainDynamicSceneCopyState.bindSIParams(rainStateUpdateParams)
+    rainDynamicSceneCopyState.bindSIParams(rainStateMetaUpdateParams)
+    if not rainDynamicSceneCopyState.surface:validate() then return false end
+    rainDynamicSceneCopyState.surface:bind(rainStateUpdateParams)
+    rainStateUpdateParams.textures.txRainPhysicalSites=rainDynamicSceneCopyState.surface.root..'spawn_sites.dds'
+    rainDynamicSceneCopyState.surface:bind(rainStateMetaUpdateParams)
+    rainStateUpdateParams.values.gRainCoatAdhesion=cfg.RUNTIME.RAIN_SURFACE_COAT_ADHESION
+    rainStateUpdateParams.values.gRainGlassExtraDrag=cfg.RUNTIME.RAIN_SURFACE_GLASS_EXTRA_DRAG
     if rainStateInitialized and rainStateA and rainStateB
         and rainStateMetaA and rainStateMetaB then
         return true
@@ -6525,12 +7229,20 @@ local function initializeRainGPUState()
         cfg.RUNTIME.RAIN_GPU_STATE_RESPAWN_GAP_MAX
 
     local initialSim = ac.getSim()
-    local initialRain = initialSim and initialSim.rainIntensity or 0.0
+    local initialConditionSet = ac.ConditionsSet()
+    local initialRainIntensity = initialSim and initialSim.rainIntensity or 0.0
+    local initialRainWetness = initialSim and initialSim.rainWetness or 0.0
+    local initialRainWater = initialSim and initialSim.rainWater or 0.0
+    local initialHumidity = initialConditionSet and initialConditionSet.humidity or 0.0
+
     if cfg.RUNTIME.RAIN_GPU_STATE_RAIN_OVERRIDE >= 0.0 then
-        initialRain = cfg.RUNTIME.RAIN_GPU_STATE_RAIN_OVERRIDE
+        initialRainIntensity = cfg.RUNTIME.RAIN_GPU_STATE_RAIN_OVERRIDE
     end
-    initialRain = math.max(0.0, math.min(1.0, initialRain or 0.0))
-    rainDynamicSceneCopyState.lifecycleRainSmoothed = initialRain
+    if cfg.RUNTIME.RAIN_PHYSICS_SI_PREVIEW and rainDynamicSceneCopyState.physicsInputs then
+        initialRainIntensity=rainDynamicSceneCopyState.physicsInputs.liquidIntensity
+    end
+    initialRainIntensity = math.max(0.0, math.min(1.0, initialRainIntensity or 0.0))
+    rainDynamicSceneCopyState.lifecycleRainSmoothed = initialRainIntensity
     local initialCar = ac.getCar(0)
     rainStateUpdateParams.values.gRainStateTravelMix =
         rainDynamicSceneCopyState.lifecycleTravelMix(
@@ -6538,13 +7250,15 @@ local function initializeRainGPUState()
     local initialExposure =
         rainDynamicSceneCopyState.lifecycleExposureForVelocity(
             initialCar and initialCar.velocity)
-    rainStateUpdateParams.values.gRainStateRainIntensity = initialRain
-    rainStateMetaUpdateParams.values.gRainStateRainIntensity = initialRain
+    rainStateMetaUpdateParams.values.gRainStateRainIntensity = initialRainIntensity
+    rainStateMetaUpdateParams.values.gRainStateRainWetness = initialRainWetness
+    rainStateMetaUpdateParams.values.gRainStateRainWater = initialRainWater
+    rainStateMetaUpdateParams.values.gRainStateHumidity = initialHumidity
     rainStateMetaUpdateParams.values.gRainStateExposure = initialExposure
     rainStateMetaUpdateParams.values.gRainStateTargetOccupancy =
         math.min(1.0,
-            rainDynamicSceneCopyState.lifecycleTargetForRain(initialRain)
-                * rainDynamicSceneCopyState.lifecycleCapacityFactor(initialRain)
+            rainDynamicSceneCopyState.lifecycleTargetForRain(initialRainIntensity)
+                * rainDynamicSceneCopyState.lifecycleCapacityFactor(initialRainIntensity)
                 * cfg.RUNTIME.RAIN_GPU_STATE_DENSITY_SCALE
                 * initialExposure)
     rainStateMetaUpdateParams.values.gRainStateAgeMin =
@@ -6625,7 +7339,7 @@ rainDynamicSceneCopyState.updateMergeCommands = function(count, lifecycleOn)
         state.mergeSnapshot = nil
     end
     local wantMerge = r.RAIN_GPU_STATE_MERGE_ENABLED
-    local wantAttract = r.RAIN_GPU_STATE_ATTRACT_ENABLED
+    local wantAttract = r.RAIN_GPU_STATE_ATTRACT_ENABLED and not r.RAIN_PHYSICS_SI_PREVIEW
     if not lifecycleOn or not rainDynamicStateHasSnapshot
         or not (wantMerge or wantAttract) then
         if state.mergeActive then
@@ -6633,10 +7347,12 @@ rainDynamicSceneCopyState.updateMergeCommands = function(count, lifecycleOn)
             state.mergeActive = false
         end
         state.mergePairs, state.mergeAttracts = 0, 0
+        state.profMergeMs=0
         return false
     end
-    if state.mergeSnapshot == rainDynamicStateSnapshotTime then return true end
+    if state.mergeSnapshot == rainDynamicStateSnapshotTime then state.profMergeMs=0;return state.mergeActive==true end
     state.mergeSnapshot = rainDynamicStateSnapshotTime
+    local profileStart=r.RAIN_PERFORMANCE_PROFILING and os.preciseClock() or 0
 
     local n = math.min(count, rainDynamicStateReadbackCount)
     local age = math.min(math.max(
@@ -6645,87 +7361,96 @@ rainDynamicSceneCopyState.updateMergeCommands = function(count, lifecycleOn)
     local px, py = state.mergePX or {}, state.mergePY or {}
     state.mergePX, state.mergePY = px, py
     local maxR = 0.0
-    for i = 1, n do
-        if (rainDynamicStateAlive[i] or 0.0) > 0.5 then
-            px[i] = (rainDynamicStateU[i] or 0.0)
-                + (rainDynamicStateVelocityU[i] or 0.0) * age
-            py[i] = (rainDynamicStateV[i] or -1.0)
-                + (rainDynamicStateVelocityV[i] or 0.0) * age
-            maxR = math.max(maxR, rainDynamicStateRadius[i] or 0.0)
-        else
-            px[i] = nil
+    for i=1,n do
+        px[i]=nil
+        if (rainDynamicStateAlive[i] or 0)>.5 then
+            -- Broad phase uses one coherent readback snapshot. Visual
+            -- prediction belongs to trails; the GPU rechecks current physical
+            -- distance and generations before accepting every command.
+            local u,v=rainDynamicStateU[i] or -1,rainDynamicStateV[i] or -2
+            if state.surface:valid(u,v) then
+                px[i],py[i]=u,v;maxR=math.max(maxR,rainDynamicStateRadius[i] or 0)
+            end
         end
     end
-    local mergeReach = r.RAIN_GPU_STATE_MERGE_REACH
-    local attractReach = r.RAIN_GPU_STATE_ATTRACT_REACH
-    local cell = math.max(2.0 * maxR * math.max(mergeReach, attractReach),
-        1e-4)
-    local grid = {}
-    for i = 1, n do
-        if px[i] then
-            local key = math.floor(px[i] / cell) * 65536
-                + math.floor((py[i] + 1.0) / cell)
-            local bucket = grid[key]
-            if not bucket then bucket = {}; grid[key] = bucket end
-            bucket[#bucket + 1] = i
-        end
+    local mergeReach,attractReach=r.RAIN_GPU_STATE_MERGE_REACH,r.RAIN_GPU_STATE_ATTRACT_REACH
+    local cell=math.max(2*maxR*math.max(mergeReach,attractReach),1e-4)
+    local X,Y,Z=state.mergeX or {},state.mergeY or {},state.mergeZ or {}
+    local CX,CY,CZ=state.mergeCX or {},state.mergeCY or {},state.mergeCZ or {}
+    state.mergeX,state.mergeY,state.mergeZ=X,Y,Z
+    state.mergeCX,state.mergeCY,state.mergeCZ=CX,CY,CZ
+    local minX,minY,minZ,maxX,maxY,maxZ=math.huge,math.huge,math.huge,-math.huge,-math.huge,-math.huge
+    for i=1,n do if px[i] then
+        X[i],Y[i],Z[i]=state.surface:point(px[i],py[i])
+        local x,y,z=math.floor(X[i]/cell),math.floor(Y[i]/cell),math.floor(Z[i]/cell)
+        CX[i],CY[i],CZ[i]=x,y,z
+        minX,minY,minZ=math.min(minX,x),math.min(minY,y),math.min(minZ,z)
+        maxX,maxY,maxZ=math.max(maxX,x),math.max(maxY,y),math.max(maxZ,z)
+    end end
+    -- Collision-free integer keys, including one neighbouring cell of padding.
+    -- Avoid 27 string concatenations per live drop and per-frame point tables.
+    local sy,sz=math.max(1,maxY-minY+3),math.max(1,maxZ-minZ+3)
+    local sx=math.max(1,maxX-minX+3)
+    assert(sx*sy*sz<4503599627370496,'Rain merge grid exceeds exact integer range')
+    local function cellKey(x,y,z) return ((x-minX+1)*sy+y-minY+1)*sz+z-minZ+1 end
+    -- Reuse a sparse linked grid. Ascending insertion preserves the previous
+    -- candidate/tie order without allocating one Lua table per occupied cell.
+    local scratch=state.mergeScratch
+    if not scratch then
+        scratch={grid={},tail={},counts={},keys={},next={},partner={},kind={},used=0}
+        state.mergeScratch=scratch
     end
-    local partner = {}
-    local kind = {}
-    local pairCount = 0
-    local attracts = 0
-    local maxPairs = math.max(0, math.floor(r.RAIN_GPU_STATE_MERGE_MAX_PAIRS))
-    local minSpeed = r.RAIN_GPU_STATE_ATTRACT_MIN_SPEED
-    local cone = r.RAIN_GPU_STATE_ATTRACT_CONE
-    for i = 1, n do
-        local xi = px[i]
-        if xi and not partner[i] then
-            local yi = py[i]
-            local ri = rainDynamicStateRadius[i] or 0.0
-            local cx = math.floor(xi / cell)
-            local cy = math.floor((yi + 1.0) / cell)
-            local bestJ, bestD = nil, math.huge
-            local vu = rainDynamicStateVelocityU[i] or 0.0
-            local vv = rainDynamicStateVelocityV[i] or 0.0
-            local speed = math.sqrt(vu * vu + vv * vv)
-            local steerJ, steerD = nil, math.huge
-            for gx = cx - 1, cx + 1 do
-                for gy = cy - 1, cy + 1 do
-                    local bucket = grid[gx * 65536 + gy]
-                    if bucket then
-                        for _, j in ipairs(bucket) do
-                            if j ~= i then
-                                local dx, dy = px[j] - xi, py[j] - yi
-                                local d = math.sqrt(dx * dx + dy * dy)
-                                local rs = ri + (rainDynamicStateRadius[j]
-                                    or 0.0)
-                                if wantMerge and not partner[j]
-                                    and d < rs * mergeReach and d < bestD
-                                then
-                                    bestJ, bestD = j, d
-                                end
-                                if wantAttract and speed >= minSpeed
-                                    and d < rs * attractReach and d < steerD
-                                    and (dx * vu + dy * vv)
-                                        > cone * d * speed
-                                then
-                                    steerJ, steerD = j, d
-                                end
-                            end
-                        end
+    local grid,tail,counts,keys,nextSlot=scratch.grid,scratch.tail,scratch.counts,scratch.keys,scratch.next
+    for i=1,scratch.used do
+        local key=keys[i];grid[key]=nil;tail[key]=nil;counts[key]=nil;keys[i]=nil
+    end
+    local used,maximumBucket=0,0
+    for i=1,n do if px[i] then
+        local key=cellKey(CX[i],CY[i],CZ[i]);local last=tail[key]
+        nextSlot[i]=nil
+        if not last then
+            used=used+1;keys[used]=key;grid[key]=i;counts[key]=1
+        else nextSlot[last]=i;counts[key]=counts[key]+1 end
+        tail[key]=i;maximumBucket=math.max(maximumBucket,counts[key])
+    end end
+    scratch.used=used
+    local partner,kind=scratch.partner,scratch.kind
+    for i=1,n do partner[i]=nil;kind[i]=nil end
+    local pairCount,attracts,checks=0,0,0
+    local maxPairs=math.max(0,math.floor(r.RAIN_GPU_STATE_MERGE_MAX_PAIRS))
+    local minSpeed,cone=r.RAIN_GPU_STATE_ATTRACT_MIN_SPEED,r.RAIN_GPU_STATE_ATTRACT_CONE
+    local unit=state.surface:unit()
+    for i=1,n do if px[i] and not partner[i] then
+        local ri=rainDynamicStateRadius[i] or 0
+        local vx,vy,vz=state.surface:velocity(px[i],py[i],rainDynamicStateVelocityU[i] or 0,rainDynamicStateVelocityV[i] or 0)
+        vx,vy,vz=vx/unit,vy/unit,vz/unit
+        local speed=math.sqrt(vx*vx+vy*vy+vz*vz)
+        local bestJ,bestD,steerJ,steerD=nil,math.huge,nil,math.huge
+        local merging=wantMerge and pairCount<maxPairs
+        local steering=wantAttract and speed>=minSpeed
+        if merging or steering then
+            for gx=CX[i]-1,CX[i]+1 do for gy=CY[i]-1,CY[i]+1 do for gz=CZ[i]-1,CZ[i]+1 do
+                local j=grid[cellKey(gx,gy,gz)]
+                while j do if j~=i then
+                    checks=checks+1
+                    local dx,dy,dz=X[j]-X[i],Y[j]-Y[i],Z[j]-Z[i]
+                    local d2=dx*dx+dy*dy+dz*dz
+                    local rs=ri+(rainDynamicStateRadius[j] or 0)
+                    if merging and not partner[j] and d2<(rs*mergeReach)^2 and d2<bestD then
+                        bestJ,bestD=j,d2
                     end
-                end
-            end
-            if bestJ and pairCount < maxPairs then
-                partner[i], kind[i] = bestJ, 1
-                partner[bestJ], kind[bestJ] = i, 1
-                pairCount = pairCount + 1
-            elseif steerJ then
-                partner[i], kind[i] = steerJ, 2
-                attracts = attracts + 1
-            end
+                    if steering and d2<(rs*attractReach)^2 and d2<steerD
+                        and dx*vx+dy*vy+dz*vz>cone*math.sqrt(d2)*speed then
+                        steerJ,steerD=j,d2
+                    end
+                end;j=nextSlot[j] end
+            end end end
         end
-    end
+        if bestJ then
+            partner[i],kind[i],partner[bestJ],kind[bestJ]=bestJ,1,i,1;pairCount=pairCount+1
+        elseif steerJ then partner[i],kind[i]=steerJ,2;attracts=attracts+1 end
+    end end
+    state.mergeCandidateChecks,state.mergeMaximumBucket=checks,maximumBucket
     local generation = state.generation or {}
     state.mergeCmd:clear(rgbm.colors.transparent)
     if pairCount + attracts > 0 then
@@ -6748,20 +7473,67 @@ rainDynamicSceneCopyState.updateMergeCommands = function(count, lifecycleOn)
             end
         end)
     end
-    state.mergeActive = true
+    state.mergeActive = pairCount+attracts>0
     state.mergePairs = pairCount
     state.mergeAttracts = attracts
     state.mergePairsTotal = (state.mergePairsTotal or 0) + pairCount
-    return true
+    state.profMergeMs=r.RAIN_PERFORMANCE_PROFILING and (os.preciseClock()-profileStart)*1000 or 0
+    return state.mergeActive
 end
 
+-- SDK render.measure records CPU AND GPU in Render Stats; submission clocks
+-- alone cannot identify an expensive GPU pass. Diagnostic overhead is opt-in.
+rainDynamicSceneCopyState.measure = function(key,fn,...)
+    local t0=RV_PROF and RV_PROF.on and os.preciseClock()   -- PERF-13: CPU split into the RainFX tab profile table
+    local a,b,c
+    if cfg.RUNTIME.RAIN_PERFORMANCE_PROFILING and render.measure then
+        render.measure('RealVisor/'..key,function(...) a,b,c=fn(...) end,...)
+    else
+        a,b,c=fn(...)
+    end
+    if t0 then RV_PROF.add('RV '..key..' (CPU)',(os.preciseClock()-t0)*1000) end
+    return a,b,c
+end
 local function updateRainGPUState(sim)
+    local siChanged=rainDynamicSceneCopyState.siConfigured~=cfg.RUNTIME.RAIN_PHYSICS_SI_PREVIEW
+        or rainDynamicSceneCopyState.birthConfigured~=(cfg.RUNTIME.RAIN_PHYSICS_P2_BIRTH_PREVIEW==true)
+        or rainDynamicSceneCopyState.filmConfigured~=(cfg.RUNTIME.RAIN_PHYSICS_P3_FILM_PREVIEW==true)
+        or rainDynamicSceneCopyState.flowConfigured~=(cfg.RUNTIME.RAIN_PHYSICS_P4_TRANSPORT_PREVIEW==true)
+        or rainDynamicSceneCopyState.poolConfigured~=(cfg.RUNTIME.RAIN_PHYSICS_P4_POOL_PREVIEW==true)
+    if siChanged then
+        rainDynamicSceneCopyState.siEpoch=(rainDynamicSceneCopyState.siEpoch or 0)+1
+        rainDynamicStateReadbackReady=false
+        rainStateSingleDropDirty=true
+        rainDynamicSceneCopyState.siConfigured=cfg.RUNTIME.RAIN_PHYSICS_SI_PREVIEW
+        rainDynamicSceneCopyState.birthConfigured=cfg.RUNTIME.RAIN_PHYSICS_P2_BIRTH_PREVIEW==true
+        rainDynamicSceneCopyState.filmConfigured=cfg.RUNTIME.RAIN_PHYSICS_P3_FILM_PREVIEW==true
+        rainDynamicSceneCopyState.flowConfigured=cfg.RUNTIME.RAIN_PHYSICS_P4_TRANSPORT_PREVIEW==true
+        rainDynamicSceneCopyState.poolConfigured=cfg.RUNTIME.RAIN_PHYSICS_P4_POOL_PREVIEW==true
+        rainDynamicSceneCopyState.gpuHeadsActive=false
+        rainDynamicStateHasSnapshot=false
+        if rainDynamicSceneCopyState.newTrail then rainDynamicSceneCopyState.newTrail:dispose() end
+        rainDynamicSceneCopyState.waterTrailRead=nil;rainDynamicSceneCopyState.waterTrailReady=false
+        rainDynamicSceneCopyState.trailMaskRead=nil;rainDynamicSceneCopyState.newTrailActive=false
+    end
     if rainStateSingleDropDirty
         or (
             rainStateConfiguredMode ~= nil
             and rainStateConfiguredMode ~= cfg.RUNTIME.RAIN_GPU_STATE_MODE
         )
     then
+        if not siChanged then
+            rainDynamicSceneCopyState.siEpoch=(rainDynamicSceneCopyState.siEpoch or 0)+1
+            rainDynamicStateReadbackReady=false;rainDynamicStateHasSnapshot=false
+            rainDynamicSceneCopyState.gpuHeadsActive=false
+        end
+        if rainDynamicSceneCopyState.physicalBirthGPU then rainDynamicSceneCopyState.physicalBirthGPU:dispose() end
+        if rainDynamicSceneCopyState.physicalFilmGPU then rainDynamicSceneCopyState.physicalFilmGPU:dispose() end
+        rainStateUpdateParams.textures.txRainBirthEvent=false
+        rainStateMetaUpdateParams.textures.txRainBirthEvent=false
+        if rainStateA then rainStateA:dispose() end
+        if rainStateB then rainStateB:dispose() end
+        if rainStateMetaA then rainStateMetaA:dispose() end
+        if rainStateMetaB then rainStateMetaB:dispose() end
         rainStateA = nil
         rainStateB = nil
         rainStateMetaA = nil
@@ -6780,6 +7552,8 @@ local function updateRainGPUState(sim)
     if not initializeRainGPUState() or not rainStateInitialized then
         return
     end
+    rainDynamicSceneCopyState.bindSIParams(rainStateUpdateParams)
+    rainDynamicSceneCopyState.bindSIParams(rainStateMetaUpdateParams)
 
     local frame = sim and sim.frame
     if frame == nil or rainStateLastFrame == frame then
@@ -6913,6 +7687,12 @@ local function updateRainGPUState(sim)
         cfg.RUNTIME.RAIN_ADHESION_MAX
     rainStateUpdateParams.values.gRainObjectToWorld =
         transform
+    rainDynamicSceneCopyState.surface.scale=transform:transformVector(vec3(1,0,0)):length()
+    rainDynamicSceneCopyState.surface:bind(rainStateUpdateParams)
+    rainStateUpdateParams.textures.txRainPhysicalSites=rainDynamicSceneCopyState.surface.root..'spawn_sites.dds'
+    rainDynamicSceneCopyState.surface:bind(rainStateMetaUpdateParams)
+    rainStateUpdateParams.values.gRainCoatAdhesion=cfg.RUNTIME.RAIN_SURFACE_COAT_ADHESION
+    rainStateUpdateParams.values.gRainGlassExtraDrag=cfg.RUNTIME.RAIN_SURFACE_GLASS_EXTRA_DRAG
 
     rainStateUpdateParams.values.gRainStateBoundaryMargin =
         cfg.RUNTIME.RAIN_GPU_STATE_BOUNDARY_MARGIN
@@ -6953,6 +7733,9 @@ local function updateRainGPUState(sim)
             * (1.0 - math.exp(-math.min(dt, 0.05) * response))
         rainDynamicSceneCopyState.lifecycleRainSmoothed = liveRain
     end
+    if cfg.RUNTIME.RAIN_PHYSICS_SI_PREVIEW and rainDynamicSceneCopyState.physicsInputs then
+        liveRain=rainDynamicSceneCopyState.physicsInputs.liquidIntensity
+    end
     liveRain = math.max(0.0, math.min(1.0, liveRain))
     local activeCar = ac.getCar(0)
     local activeVelocity = activeCar and activeCar.velocity
@@ -6962,15 +7745,14 @@ local function updateRainGPUState(sim)
     rainStateUpdateParams.values.gRainStateTravelMix = travelMix
     local exposure = rainDynamicSceneCopyState.lifecycleExposureForVelocity(
         activeVelocity)
-    rainStateUpdateParams.values.gRainStateRainIntensity = liveRain
     -- Birth-size controls affect the next generation without rebuilding state.
     for _, pair in ipairs({
-        {'gRainSizeMinDry', 'RAIN_GPU_SIZE_MIN_DRY'},
+        {'gRainSizeMinDrizzle', 'RAIN_GPU_SIZE_MIN_DRIZZLE'},
         {'gRainSizeMinLight', 'RAIN_GPU_SIZE_MIN_LIGHT'},
         {'gRainSizeMinRain', 'RAIN_GPU_SIZE_MIN_RAIN'},
         {'gRainSizeMinHeavy', 'RAIN_GPU_SIZE_MIN_HEAVY'},
         {'gRainSizeMinRare', 'RAIN_GPU_SIZE_MIN_RARE'},
-        {'gRainSizeMaxDry', 'RAIN_GPU_SIZE_MAX_DRY'},
+        {'gRainSizeMaxDrizzle', 'RAIN_GPU_SIZE_MAX_DRIZZLE'},
         {'gRainSizeMaxLight', 'RAIN_GPU_SIZE_MAX_LIGHT'},
         {'gRainSizeMaxRain', 'RAIN_GPU_SIZE_MAX_RAIN'},
         {'gRainSizeMaxHeavy', 'RAIN_GPU_SIZE_MAX_HEAVY'},
@@ -6979,7 +7761,6 @@ local function updateRainGPUState(sim)
         {'gRainSizeRareChanceDry', 'RAIN_GPU_SIZE_RARECHANCE_DRY'},
         {'gRainSizeRareChanceHeavy', 'RAIN_GPU_SIZE_RARECHANCE_HEAVY'},
     }) do
-        --rainStateUpdateParams.values[pair[1]] = cfg.RUNTIME[pair[2]]
         rainStateMetaUpdateParams.values[pair[1]] = cfg.RUNTIME[pair[2]]
     end
 
@@ -7023,7 +7804,7 @@ local function updateRainGPUState(sim)
     local lifecycleOn =
         rainStateMetaUpdateParams.values.gRainStateLifecycle > 0.5
     local mergeOk, mergeReady = pcall(
-        rainDynamicSceneCopyState.updateMergeCommands, count, lifecycleOn)
+        rainDynamicSceneCopyState.measure,'Merge CPU',rainDynamicSceneCopyState.updateMergeCommands,count,lifecycleOn)
     if not mergeOk and not rainDynamicSceneCopyState.mergeWarned then
         ac.warn(appNameDebug .. ' Merge commands failed: '
             .. tostring(mergeReady))
@@ -7050,12 +7831,14 @@ local function updateRainGPUState(sim)
         and rainDynamicSceneCopyState.waterTrailReady
         and rainDynamicSceneCopyState.waterTrailRead or false
     rainStateUpdateParams.textures.txRainWetPath = wetPath
+    rainStateUpdateParams.values.gRainTrailFrictionGain = wetPath
+        and rainDynamicSceneCopyState.newTrailActive and cfg.RUNTIME.RAIN_NEW_TRAIL_WET_FRICTION_GAIN or 0
     rainStateUpdateParams.values.gRainWetPathGain =
         wetPath and cfg.RUNTIME.RAIN_GPU_STATE_WETPATH_GAIN or 0.0
     rainStateUpdateParams.values.gRainWetPathMinSpeed =
         cfg.RUNTIME.RAIN_GPU_STATE_WETPATH_MIN_SPEED
     rainStateUpdateParams.values.gRainWetPathTexel =
-        1.0 / math.max(rainDynamicSceneCopyState.waterTrailSize or 1024, 1)
+        vec2(1.0,4.0) / math.max(rainDynamicSceneCopyState.waterTrailSize or 1024, 1)
     rainStateUpdateParams.values.gRainWetPathAhead =
         cfg.RUNTIME.RAIN_GPU_STATE_WETPATH_AHEAD
     rainStateUpdateParams.values.gRainSteerTurnRate =
@@ -7065,8 +7848,35 @@ local function updateRainGPUState(sim)
     rainStateUpdateParams.values.gRainBirthRamp =
         cfg.RUNTIME.RAIN_GPU_STATE_BIRTH_RAMP_SECONDS
 
-    writeState:updateWithShader(rainStateUpdateParams)
-    writeMeta:updateWithShader(rainStateMetaUpdateParams)
+    if rainStateUpdateParams.values.gRainBirthOn>.5 then
+        if not rainDynamicSceneCopyState.preparePhysicsBirth(readState,readMeta,count,sim,transform) then return false end
+        rainStateUpdateParams.textures.txRainBirthEvent=rainDynamicSceneCopyState.physicalBirthGPU.events
+        rainStateMetaUpdateParams.textures.txRainBirthEvent=rainDynamicSceneCopyState.physicalBirthGPU.events
+    end
+    local transportReady=rainDynamicSceneCopyState.measure('State transport',writeState.updateWithShader,writeState,rainStateUpdateParams)
+    local lifecycleReady=rainDynamicSceneCopyState.measure('State lifecycle',writeMeta.updateWithShader,writeMeta,rainStateMetaUpdateParams)
+    if transportReady==false or lifecycleReady==false then return false end
+    if rainStateUpdateParams.values.gRainBirthOn>.5 then
+        local st=rainDynamicSceneCopyState
+        local film=cfg.RUNTIME.RAIN_PHYSICS_P3_FILM_PREVIEW and true or false
+        local finalMeta=writeMeta
+        if film then
+            if not st.preparePhysicsFilm(readState,readMeta,writeState,writeMeta,st.physicalBirthGPU.events,count,sim,
+                rainStateUpdateParams.values.gRainStateDeltaTime) then return false end
+            finalMeta=st.physicalFilmGPU.metaScratch
+        end
+        if not st.physicalBirthGPU:budget(finalMeta,sim,film and st.physicalFilmGPU.descriptors or nil) then return false end
+        if film then
+            local ok,ready=pcall(st.physicalFilmGPU.budget,st.physicalFilmGPU,st.physicalBirthGPU.write,sim)
+            if not ok then st.physicsFilmError=tostring(ready);return false end
+            if not ready then return false end
+        end
+        if not rainDynamicSceneCopyState.physicalBirthGPU:publish(sim) then return false end
+        if film then
+            finalMeta=st.physicalFilmGPU:publish(sim,writeMeta)
+            if rainStateReadIsA then rainStateMetaB=finalMeta else rainStateMetaA=finalMeta end
+        end
+    end
 
     rainStateReadIsA = not rainStateReadIsA
 end
@@ -7268,7 +8078,7 @@ end
 -- canonical fullscreen path until the dynamic optical shader is designed).
 --
 -- Replace the synthetic curved surface from Stage 1.1 with the actual
--- GLASS_EXT_DUMMY KN5 mesh. getVertices()/getIndices() are called once,
+-- GLASS_RAINFX KN5 mesh. getVertices()/getIndices() are called once,
 -- then a UV-space bucket index is built for CPU barycentric lookup.
 --
 -- This stage intentionally does NOT consume rainStateA/metaA yet. It uses
@@ -7396,7 +8206,7 @@ local function rainDynamicSurfaceBuildLookup(vertices, indices)
         local dv2 = u2.y - u0.y
         local determinant = du1 * dv2 - du2 * dv1
 
-        if math.abs(determinant) > 0.0000001 then
+        if math.abs(determinant) > 1e-12 then
             local triMinU = math.min(u0.x, u1.x, u2.x)
             local triMaxU = math.max(u0.x, u1.x, u2.x)
             local triMinV = math.min(u0.y, u1.y, u2.y)
@@ -7407,7 +8217,7 @@ local function rainDynamicSurfaceBuildLookup(vertices, indices)
             local minY = uvToBucketY(triMinV)
             local maxY = uvToBucketY(triMaxV)
 
-            local uvArea = math.abs(determinant) * 0.5
+            local uvArea = (v1.pos-v0.pos):cross(v2.pos-v0.pos):length() * 0.5
             totalUVArea = totalUVArea + uvArea
 
             local triangle = {
@@ -7631,7 +8441,7 @@ local function rainDynamicSurfaceSample(lookup, vertices, uv)
     local du1, dv1 = v1.uv.x - v0.uv.x, v1.uv.y - v0.uv.y
     local du2, dv2 = v2.uv.x - v0.uv.x, v2.uv.y - v0.uv.y
     local det = du1 * dv2 - du2 * dv1
-    if math.abs(det) < 0.0000001 then return nil end
+    if math.abs(det) < 1e-12 then return nil end
 
     local tangentU = (edge1 * dv2 - edge2 * dv1) / det
     local tangentV = (edge2 * du1 - edge1 * du2) / det
@@ -7678,7 +8488,17 @@ local function initializeRainDynamicSurfaceTest()
 
     rainDynamicSurfaceVertices = vertices
     rainDynamicSurfaceIndices = indices
-    rainDynamicSurfaceLookup = rainDynamicSurfaceBuildLookup(vertices, indices)
+    if cfg.RUNTIME.RAIN_DYNAMIC_BIRTH_MASK_ENABLED and cfg.RUNTIME.RAIN_DYNAMIC_BIRTH_MASK_ONLY then
+        local minU,minV,maxU,maxV=math.huge,math.huge,-math.huge,-math.huge
+        for i=1,#vertices do local uv=vertices:get(i).uv
+            minU,minV=math.min(minU,uv.x),math.min(minV,uv.y)
+            maxU,maxV=math.max(maxU,uv.x),math.max(maxV,uv.y)
+        end
+        rainDynamicSurfaceLookup={minU=minU,minV=minV,maxU=maxU,maxV=maxV,
+            rangeU=math.max(maxU-minU,1e-7),rangeV=math.max(maxV-minV,1e-7),
+            bboxUVArea=(maxU-minU)*(maxV-minV),totalUVArea=0,
+            validTriangleCount=math.floor(#indices/3),boundsOnly=true}
+    else rainDynamicSurfaceLookup = rainDynamicSurfaceBuildLookup(vertices, indices) end
 
     ac.log(
         appNameDebug
@@ -7712,7 +8532,12 @@ local function initializeRainDynamicSurfaceTest()
         .. '%'
     )
 
-    local lookupValidation = rainDynamicSurfaceValidateLookup(rainDynamicSurfaceLookup)
+    local lookupValidation=rainDynamicSurfaceLookup.boundsOnly
+        and {total=0,hitCount=0,missCount=0,bucketMembershipMiss=0,containmentMiss=0}
+        or rainDynamicSurfaceValidateLookup(rainDynamicSurfaceLookup)
+    if rainDynamicSurfaceLookup.boundsOnly then
+        ac.log(appNameDebug..' Shared GPU rain mesh: obsolete per-triangle lookup/probes skipped')
+    end
     local lookupAccuracy =
         lookupValidation.total > 0
         and (lookupValidation.hitCount / lookupValidation.total) * 100.0
@@ -7763,13 +8588,14 @@ local function initializeRainDynamicSurfaceTest()
         )
     end
 
+    rainDynamicSceneCopyState.surface.scale=rainTargetMesh:getWorldTransformationRaw():transformVector(vec3(1,0,0)):length()
     rainDynamicSurfaceParent = parent
 
     local count = cfg.RUNTIME.RAIN_DYNAMIC_BIRTH_MASK_ENABLED
         and cfg.RUNTIME.RAIN_DYNAMIC_BIRTH_MASK_ONLY
         and 0 or rainStateCountForMode()
-    local useMicroPattern = cfg.RUNTIME.RAIN_DYNAMIC_MICRO_LAYER_ENABLED
-        and cfg.RUNTIME.RAIN_DYNAMIC_MICRO_PATTERN_ENABLED
+    -- Shared full surface is required by water fields and mirrors even with micro optics off.
+    local useMicroPattern = true
     -- Legacy per-disk micro quads removed (the shader draws only the
     -- surface layer, docs/RAINFX_WATER_FIELD.md §10).
     local microCount = 0
@@ -7817,8 +8643,8 @@ local function initializeRainDynamicSurfaceTest()
         if sample then
             hitCount = hitCount + 1
             local center = sample.position + sample.normal * surfaceOffset
-            local uOffset = sample.tangentU * (radiusUV * sample.metersPerUVU)
-            local vOffset = sample.tangentV * (radiusUV * sample.metersPerUVV)
+            local uOffset = sample.tangentU * (radiusUV * rainDynamicSceneCopyState.surface:unit())
+            local vOffset = sample.tangentV * (radiusUV * rainDynamicSceneCopyState.surface:unit())
 
             meshVertices:set(vertexIndex,     ac.MeshVertex.new(center - uOffset - vOffset, sample.normal, vec2(shapeBand, 0)))
             meshVertices:set(vertexIndex + 1, ac.MeshVertex.new(center + uOffset - vOffset, sample.normal, vec2(shapeBand + 1, 0)))
@@ -7876,17 +8702,21 @@ local function initializeRainDynamicSurfaceTest()
                     cfg.RUNTIME.RAIN_DYNAMIC_MICRO_PATTERN_TEXELS_PER_CELL)
                 + 0.5)))
             rainDynamicSceneCopyState.microPatternGrid = patternGrid
-            if rainDynamicSceneCopyState.microPatternCanvas then
+            local requestedPatternSize=patternSize
+            if rainDynamicSceneCopyState.microPatternCanvas and rainDynamicSceneCopyState.microPatternRequestedSize~=requestedPatternSize then
                 rainDynamicSceneCopyState.microPatternCanvas:dispose()
-                rainDynamicSceneCopyState.microPatternCanvas = nil
+                rainDynamicSceneCopyState.microPatternCanvas=nil
             end
+            rainDynamicSceneCopyState.microPatternRequestedSize=requestedPatternSize
             rainDynamicSceneCopyState.microPatternReady = false
+            if rainDynamicSceneCopyState.microPatternCanvas then patternSize=rainDynamicSceneCopyState.microPatternSize end
             -- A threefold linear increase uses nine times the texture memory.
             -- Fall back if a large allocation is unavailable on the active GPU.
+            if not rainDynamicSceneCopyState.microPatternCanvas then
             for _, size in ipairs({ patternSize, math.min(patternSize, 8192),
                 math.min(patternSize, 4096) }) do
                 local canvasOk, canvas = pcall(function()
-                    return ui.ExtraCanvas(vec2(size, size), 1,
+                    return ui.ExtraCanvas(vec2(size, math.max(1,math.floor(size/4))), 1,
                         render.TextureFormat.R8G8B8A8.UNorm)
                 end)
                 if canvasOk and canvas then
@@ -7896,14 +8726,25 @@ local function initializeRainDynamicSurfaceTest()
                     break
                 end
             end
+            end -- retain a pending bake's canvas for retry
             if rainDynamicSceneCopyState.microPatternCanvas then
                 local maskOk, maskResult = pcall(function()
                     return rainDynamicSceneCopyState.microPatternCanvas:updateWithShader({
+                        async=true,
                         -- Opaque: the rim class (A = 0.5) must not be
                         -- premultiplied into the stored lens coordinates.
                         blendMode = render.BlendMode.Opaque,
+                        textures={txRainDu=rainDynamicSceneCopyState.surface.root..'du.dds',
+                            txRainDv=rainDynamicSceneCopyState.surface.root..'dv.dds',
+                            txRainBoundaryMask=textureRainBoundaryMask},
                         values = {
                             gMicroPatternGrid = patternGrid,
+                            gMicroGridUV=vec2(patternGrid,patternGrid/4),
+                            gMicroSearch=rainDynamicSceneCopyState.surface:microSearch(math.max(
+                                cfg.RUNTIME.RAIN_DYNAMIC_MICRO_PATTERN_RADIUS_MIN,
+                                cfg.RUNTIME.RAIN_DYNAMIC_MICRO_PATTERN_RADIUS_MAX)),
+                            gRainMetersPerUnit=rainDynamicSceneCopyState.surface:unit(),
+                            gRainReferencePerMM=cfg.RUNTIME.RAIN_GPU_STATE_PHYSICAL_DIAMETER_UV_PER_MM,
                             gMicroStrata = math.max(1, math.min(6, math.floor(
                                 cfg.RUNTIME.RAIN_DYNAMIC_MICRO_PATTERN_STRATA + 0.5))),
                             gMicroPresence =
@@ -7915,11 +8756,12 @@ local function initializeRainDynamicSurfaceTest()
                             gMicroRadiusMax =
                                 cfg.RUNTIME.RAIN_DYNAMIC_MICRO_PATTERN_RADIUS_MAX,
                             -- Invisible cut line: a ring of fixed TEXEL width.
+                            gMicroRimD=cfg.RUNTIME.RAIN_NEW_TRAIL_ENABLED and cfg.RUNTIME.RAIN_NEW_TRAIL_MICRO_RIM_D or -1,
                             gMicroRimCells =
                                 cfg.RUNTIME.RAIN_DYNAMIC_MICRO_PATTERN_RIM_TEXELS
                                 * patternGrid / math.max(patternSize, 1),
                         },
-                        shader = [[
+                        shader = rainDynamicSceneCopyState.surface.shader..[[
                             float3 hashMicroCell(float2 cell)
                             {
                                 float3 p = frac(float3(cell.x, cell.y, cell.x)
@@ -7938,7 +8780,7 @@ local function initializeRainDynamicSurfaceTest()
                             // 1 interior, 0.5 outline rim, 0 empty.
                             float4 main(PS_IN pin)
                             {
-                                float2 p = pin.Tex * gMicroPatternGrid;
+                                float2 p = pin.Tex * gMicroGridUV;
                                 float2 baseCell = floor(p);
                                 float best = -1.0;
                                 float2 chosen = float2(0.0, 0.0);
@@ -7951,9 +8793,9 @@ local function initializeRainDynamicSurfaceTest()
                                     float fl = (float)layer;
                                     float presenceLimit = layer == 0
                                         ? gMicroFirstPresence : gMicroPresence;
-                                    [unroll] for (int y = -1; y <= 1; ++y)
+                                    [loop] for (int y = -(int)gMicroSearch.y; y <= (int)gMicroSearch.y; ++y)
                                     {
-                                        [unroll] for (int x = -1; x <= 1; ++x)
+                                        [loop] for (int x = -(int)gMicroSearch.x; x <= (int)gMicroSearch.x; ++x)
                                         {
                                             float2 cell = baseCell
                                                 + float2((float)x, (float)y);
@@ -7966,7 +8808,10 @@ local function initializeRainDynamicSurfaceTest()
                                                 + (h.xy - 0.5) * 0.90;
                                             float radius = lerp(gMicroRadiusMin,
                                                 gMicroRadiusMax, g.x);
-                                            float2 local = (p - center) / radius;
+                                            float2 uvCenter=center/gMicroGridUV;
+                                            float2 rawCenter=float2(uvCenter.x,uvCenter.y-1);
+                                            float2 local = rainMetricPlane(rawCenter,pin.Tex-uvCenter)*gMicroPatternGrid/radius;
+                                            if(rainValid(rawCenter)<.5)continue;
                                             float presence = frac(h.x * 13.71
                                                 + h.y * 7.17);
                                             float gate = clamp((fl + g.y)
@@ -7987,8 +8832,8 @@ local function initializeRainDynamicSurfaceTest()
                                 float dist = saturate(length(chosen));
                                 // The winner keeps a thin outline ring of fixed
                                 // width in cells: fragments stay separated.
-                                float rimStart = 1.0 - gMicroRimCells
-                                    / max(chosenRadius, 0.05);
+                                float rimStart = 1.0 - (gMicroRimD>=0 ? 2*gMicroRimD
+                                    : gMicroRimCells/max(chosenRadius,0.05));
                                 float cls = best < 0.0 ? 0.0
                                     : (dist < rimStart ? 1.0 : 0.5);
                                 float gateQ = floor(chosenGate * 15.999);
@@ -8011,14 +8856,14 @@ local function initializeRainDynamicSurfaceTest()
                 rainDynamicSceneCopyState.microPatternReady = false
             end
             rainDynamicSceneCopyState.microPatternSize = patternSize
-            rainDynamicSceneCopyState.microBakeKey =
-                rainDynamicSceneCopyState.microBakeKeyNow()
+            rainDynamicSceneCopyState.microBakeKey = rainDynamicSceneCopyState.microPatternReady
+                and rainDynamicSceneCopyState.microBakeKeyNow() or nil
             return patternSize, patternGrid
         end
         local patternSize, patternGrid =
             rainDynamicSceneCopyState.bakeMicroPattern()
         ac.log(appNameDebug .. ' Micro pattern: '
-            .. tostring(patternSize) .. 'x' .. tostring(patternSize)
+            .. tostring(patternSize) .. 'x' .. tostring(math.max(1,math.floor(patternSize/4)))
             .. ' grid=' .. tostring(patternGrid)
             .. ' boundsU=' .. tostring(rainDynamicSurfaceLookup.minU)
             .. '..' .. tostring(rainDynamicSurfaceLookup.maxU)
@@ -8049,6 +8894,7 @@ local function initializeRainDynamicSurfaceTest()
     -- of render.mesh(), because that API also respects SceneReference
     -- visibility on the target CSP build.
     rainDynamicSurfaceMesh:setVisible(false, false)
+    rainDynamicSurfaceMesh:setShadows(false) -- manual colour only; never an opaque visor sun caster
 
     rainDynamicSurfaceInitialized = true
 
@@ -8071,8 +8917,8 @@ end
 -- only the renderer ABI required by the CPU:
 --   [0..N)     U
 --   [N..2N)    V encoded as V + 1 (signed visor V is -1..0)
---   [2N..3N)   velocity U encoded around 0.5
---   [3N..4N)   velocity V encoded around 0.5
+--   [2N..3N)   signed U velocity, bounded rational encoding (R32FLOAT)
+--   [3N..4N)   signed V velocity, bounded rational encoding (R32FLOAT)
 --   [4N..5N)   physical radius in UV
 --   [5N..6N)   packed generation*4 + lifecycle status
 --
@@ -8111,9 +8957,9 @@ float4 main(PS_IN pin)
         // Encode signed visor V (-1..0) into documented 0..1 CPU scalar range.
         value = saturate(state.g + 1.0);
     } else if (channel < 2.5) {
-        value = saturate(0.5 + state.b / (2.0 * velocityRange));
+        value = 0.5 + 0.5 * state.b / (abs(state.b) + velocityRange);
     } else if (channel < 3.5) {
-        value = saturate(0.5 + state.a / (2.0 * velocityRange));
+        value = 0.5 + 0.5 * state.a / (abs(state.a) + velocityRange);
     } else if (channel < 4.5) {
         value = max(meta.r, 0.0);
     } else {
@@ -8294,8 +9140,10 @@ local function requestRainDynamicStateReadback()
     slot.params.values.gRainReadbackHeight = slot.height
     slot.params.values.gRainStateVelocityEncodeRange =
         cfg.RUNTIME.RAIN_DYNAMIC_STATE_VELOCITY_ENCODE_RANGE
+    slot.velocityRange=slot.params.values.gRainStateVelocityEncodeRange
     slot.requestFrame = requestFrame
     slot.requestTime = rainDynamicStateRenderClock
+    slot.modelEpoch=rainDynamicSceneCopyState.siEpoch or 0
 
     slot.canvas:updateWithShader(slot.params)
 
@@ -8304,6 +9152,11 @@ local function requestRainDynamicStateReadback()
 
     slot.canvas:accessData(function(err, data)
         slot.pending = false
+        if slot.modelEpoch~=(rainDynamicSceneCopyState.siEpoch or 0) then
+            if data then data:dispose() end
+            return
+        end
+        local profileStart=cfg.RUNTIME.RAIN_PERFORMANCE_PROFILING and os.preciseClock() or 0
 
         if err or not data then
             if not rainDynamicStateReadbackErrorLogged then
@@ -8314,6 +9167,7 @@ local function requestRainDynamicStateReadback()
                 )
                 rainDynamicStateReadbackErrorLogged = true
             end
+            if data then data:dispose() end
             return
         end
 
@@ -8396,13 +9250,14 @@ local function requestRainDynamicStateReadback()
         -- Multiple readbacks are now in flight. Do not let an unusually late
         -- older callback overwrite state from a newer completed request.
         if sourceRequestFrame < rainDynamicStateLatestAcceptedRequestFrame then
+            data:dispose()
             return
         end
 
         rainDynamicStateLatestAcceptedRequestFrame = sourceRequestFrame
 
-        local velocityRange =
-            cfg.RUNTIME.RAIN_DYNAMIC_STATE_VELOCITY_ENCODE_RANGE
+        local velocityRange = slot.velocityRange
+            or cfg.RUNTIME.RAIN_DYNAMIC_STATE_VELOCITY_ENCODE_RANGE
 
         rainDynamicSceneCopyState.generation =
             rainDynamicSceneCopyState.generation or {}
@@ -8415,14 +9270,12 @@ local function requestRainDynamicStateReadback()
             rainDynamicStateV[dst] =
                 data:floatValue((count + i) % width,
                     math.floor((count + i) / width)) - 1.0
-            rainDynamicStateVelocityU[dst] =
-                (data:floatValue((count * 2 + i) % width,
-                    math.floor((count * 2 + i) / width)) - 0.5)
-                * 2.0 * velocityRange
-            rainDynamicStateVelocityV[dst] =
-                (data:floatValue((count * 3 + i) % width,
-                    math.floor((count * 3 + i) / width)) - 0.5)
-                * 2.0 * velocityRange
+            local encodedU=data:floatValue((count * 2 + i) % width,
+                math.floor((count * 2 + i) / width))*2-1
+            local encodedV=data:floatValue((count * 3 + i) % width,
+                math.floor((count * 3 + i) / width))*2-1
+            rainDynamicStateVelocityU[dst]=velocityRange*encodedU/math.max(1-math.abs(encodedU),1e-7)
+            rainDynamicStateVelocityV[dst]=velocityRange*encodedV/math.max(1-math.abs(encodedV),1e-7)
             rainDynamicStateRadius[dst] =
                 data:floatValue((count * 4 + i) % width,
                     math.floor((count * 4 + i) / width))
@@ -8512,10 +9365,16 @@ local function requestRainDynamicStateReadback()
         rainDynamicStateSnapshotTime = slot.requestTime
         rainDynamicStateHasSnapshot = true
         rainDynamicStateReadbackReady = true
+        data:dispose()
+        rainDynamicSceneCopyState.profReadbackMs=cfg.RUNTIME.RAIN_PERFORMANCE_PROFILING
+            and (os.preciseClock()-profileStart)*1000 or 0
     end)
 end
 
 local function applyRainDynamicStateToSurfaceMesh()
+    -- Production shades the fixed RainFX surface and canvas heads. Legacy
+    -- individual quads are clipped by the shader: do not upload them again.
+    if cfg.RUNTIME.RAIN_DYNAMIC_SURFACE_STATE_ENABLED then return end
     if rainDynamicSurfaceMeshCount == 0 then return end
     if not rainDynamicStateHasSnapshot
         or not rainDynamicSurfaceMesh
@@ -8647,9 +9506,9 @@ local function applyRainDynamicStateToSurfaceMesh()
             local center =
                 sample.position + sample.normal * surfaceOffset
             local uOffset =
-                sample.tangentU * (radiusUV * sample.metersPerUVU)
+                sample.tangentU * (radiusUV * rainDynamicSceneCopyState.surface:unit())
             local vOffset =
-                sample.tangentV * (radiusUV * sample.metersPerUVV)
+                sample.tangentV * (radiusUV * rainDynamicSceneCopyState.surface:unit())
 
             rainDynamicSurfaceMeshVertices:set(
                 vertexIndex,
@@ -9048,24 +9907,47 @@ render.onSceneReady(function()
         or not cfg.RUNTIME.RAIN_ENABLED then return end
     local sim = ac.getSim()
     if not sim then return end
-    updateRainGPUState(sim)
+    local st=rainDynamicSceneCopyState
+    if st.productPreview and st.productPreview:isEnabled() and ((st.offscreenCaptureActive or 0)>0 or (st.nativeCaptureActive or 0)>0) then return end
+    st.productOptics=nil
+    if st.productPreview and (st.offscreenCaptureActive or 0)==0 and (st.nativeCaptureActive or 0)==0 then
+        local ok,view=pcall(st.productPreview.tick,st.productPreview,sim)
+        if not ok then st.productError=tostring(view) end
+        if ok and view then
+            local ready,why=pcall(function()
+                local size=math.max(128,math.floor(cfg.RUNTIME.RAIN_DYNAMIC_BIRTH_MASK_SIZE))
+                if not st.productBirth then
+                    st.productBirth=ui.ExtraCanvas(vec2(size,math.max(1,math.floor(size/4))),1,
+                        render.AntialiasingMode.None,render.TextureFormat.R16G16B16A16.Float)
+                    st.productBirth:setName('RainFX physical product heads');st.productBirthSize=size
+                end
+                assert(size==st.productBirthSize,'Reload before changing product mask resolution')
+                if not st.gpuHeadsRun(st.productBirth,size,sim,view) then return false end
+                st.birthMaskRead=st.productBirth;st.birthMaskSize=size;st.birthMaskReady=true;st.birthMaskFrame=sim.frame
+                st.trailMaskRead=nil;st.waterTrailRead=nil;st.waterTrailReady=false;st.waterTrailComposite=nil;st.newTrailActive=false
+                st.productOptics=view.film;st.gpuHeadsActive=true;st.stateReadyFrame=sim.frame
+                if not initializeRainDynamicSurfaceTest() then st.productOptics=nil;return false end
+                st.preparedFrame=sim.frame;return true
+            end)
+            if not ready then st.productError=tostring(why) end
+            -- While the new state is live, never mix it with legacy water.
+            if ready and why then st.productError=nil end
+            return
+        end
+    end
+    rainDynamicSceneCopyState.measure('Physics total',updateRainGPUState,sim)
     if cfg.RUNTIME.RAIN_GPU_STATE_MODE > 0
         and not rainStateInitialized then return end
     rainDynamicSceneCopyState.stateReadyFrame = sim.frame
+    rainDynamicSceneCopyState.smearUpdate(rainDynamicSceneCopyState,sim)
+    if rainDynamicSceneCopyState.newTrailMode(sim)==false then return end
     if cfg.RUNTIME.RAIN_DYNAMIC_SURFACE_STATE_ENABLED then
-        local maskOk, maskError = pcall(
-            rainDynamicSceneCopyState.updateTrailMaskTimed, sim)
-        if not maskOk and not rainDynamicSceneCopyState.maskWarned then
-            ac.warn(appNameDebug .. ' Dynamic UV mask update failed: '
-                .. tostring(maskError))
-            rainDynamicSceneCopyState.maskWarned = true
-        end
         rainDynamicSceneCopyState.microRebakeIfNeeded(
             rainDynamicSceneCopyState)
         if cfg.RUNTIME.RAIN_DYNAMIC_BIRTH_MASK_ENABLED then
             local tB0 = cfg.RUNTIME.RAIN_PERFORMANCE_PROFILING and os.preciseClock() or 0.0
             local birthOk, birthError = pcall(
-                rainDynamicSceneCopyState.updateBirthMask, sim)
+                rainDynamicSceneCopyState.measure,'Water canvases total',rainDynamicSceneCopyState.updateBirthMask,sim)
             -- R1.0 profiling (docs/RAINFX_GPU_PRELAID.md): CPU cost of the
             -- per-drop stamping (birth mask + water-field heads + trails).
             rainDynamicSceneCopyState.profBirthMs = ((cfg.RUNTIME.RAIN_PERFORMANCE_PROFILING and os.preciseClock() or 0.0) - tB0) * 1000.0
@@ -9074,8 +9956,15 @@ render.onSceneReady(function()
                     .. tostring(birthError))
                 rainDynamicSceneCopyState.birthMaskWarned = true
             end
+            if not birthOk or birthError==false then return end
         else
             rainDynamicSceneCopyState.birthMaskSuspended = true
+        end
+        local maskOk, maskError = pcall(
+            rainDynamicSceneCopyState.measure,'Wipe mask',rainDynamicSceneCopyState.updateTrailMaskTimed,sim)
+        if not maskOk and not rainDynamicSceneCopyState.maskWarned then
+            ac.warn(appNameDebug .. ' Dynamic UV mask update failed: '..tostring(maskError))
+            rainDynamicSceneCopyState.maskWarned = true
         end
         if not initializeRainDynamicSurfaceTest() then return end
         rainDynamicSceneCopyState.preparedFrame = sim.frame
@@ -9092,6 +9981,7 @@ end)
 -- Stage 1: low-resolution persistent visor-UV motion mask. Existing
 -- readback supplies head centers; no per-drop surface lookup or trail mesh.
 rainDynamicSceneCopyState.updateTrailMask = function(sim)
+    if rainDynamicSceneCopyState.newTrailActive then return end
     if not cfg.RUNTIME.RAIN_DYNAMIC_TRAIL_MASK_ENABLED
         or not rainDynamicStateHasSnapshot then return end
     local size = math.max(128, math.floor(
@@ -9105,10 +9995,10 @@ rainDynamicSceneCopyState.updateTrailMask = function(sim)
         -- v < 0.5 / (1 - decay) (e.g. ~12 % at 60 fps / 3.1 s, ~40 % with
         -- longer seconds), so wiped paths never recovered and kept
         -- accumulating. fp16 RG (only R/G are read) + an explicit cutoff.
-        state.trailMaskA = ui.ExtraCanvas(vec2(size, size), 1,
+        state.trailMaskA = ui.ExtraCanvas(vec2(size, math.max(1,math.floor(size/4))), 1,
             render.TextureFormat.R16G16.Float)
             :setName('RainFX Wipe Mask A')
-        state.trailMaskB = ui.ExtraCanvas(vec2(size, size), 1,
+        state.trailMaskB = ui.ExtraCanvas(vec2(size, math.max(1,math.floor(size/4))), 1,
             render.TextureFormat.R16G16.Float)
             :setName('RainFX Wipe Mask B')
         state.trailMaskA:clear(rgbm.colors.transparent)
@@ -9130,10 +10020,11 @@ rainDynamicSceneCopyState.updateTrailMask = function(sim)
         / math.max(cfg.RUNTIME.RAIN_DYNAMIC_TRAIL_MASK_RIDGE_SECONDS, 0.05))
     local copied = target:updateWithShader({
         async = true,
-        textures = { txWipePrevious = source },
+        textures = { txWipePrevious = source,txWipeSwept=state.birthMaskRead or false },
         values = {
             gWipeDecay = wipeDecay,
             gRidgeDecay = ridgeDecay,
+            gWipeSwept=state.gpuHeadsActive and state.birthMaskFrame==sim.frame and 1 or 0,
         },
         shader = [[
             float4 main(PS_IN pin)
@@ -9142,6 +10033,12 @@ rainDynamicSceneCopyState.updateTrailMask = function(sim)
                     samLinearClamp, pin.Tex, 0.0);
                 float r = previous.r * gRidgeDecay;
                 float g = previous.g * gWipeDecay;
+                // Current GPU transport segments cover every moving drop,
+                // independent of CPU readback age and the 384-stamp budget.
+                if(gWipeSwept>.5) {
+                    float swept=txWipeSwept.SampleLevel(samLinearClamp,pin.Tex,0).a;
+                    g=max(g,.95*smoothstep(0,.1,swept));
+                }
                 return float4(r < 0.004 ? 0.0 : r, g < 0.004 ? 0.0 : g,
                     0.0, 1.0);
             }
@@ -9164,19 +10061,18 @@ rainDynamicSceneCopyState.updateTrailMask = function(sim)
             and state.generation[index] or 0
         local old = state.trailMaskLast[index]
         if (rainDynamicStateAlive[index] or 0) > 0.5 then
-            local u = (rainDynamicStateU[index] or 0.0)
-                + (rainDynamicStateVelocityU[index] or 0.0)
-                    * predictedAge
-            local v = (rainDynamicStateV[index] or -1.0)
-                + (rainDynamicStateVelocityV[index] or 0.0)
-                    * predictedAge
+            local u,v=state.surface:preview(rainDynamicStateU[index] or -1,
+                rainDynamicStateV[index] or -2,rainDynamicStateVelocityU[index] or 0,
+                rainDynamicStateVelocityV[index] or 0,predictedAge,index)
             local radius = rainDynamicStateRadius[index] or 0.0
-            if u >= 0.0 and u <= 1.0 and v >= -1.0 and v <= 0.0 then
-                if old and old.generation ~= generation then old = nil end
+            if state.surface:valid(u,v) then
+                if old and (old.generation ~= generation
+                    or not state.surface:segment(old.u,old.v,u,v)) then old = nil end
                 local du = old and u - old.u or 0.0
                 local dv = old and v - old.v or 0.0
                 local minimum = math.max(radius * 0.4, 1.0 / size)
-                local distance2 = du * du + dv * dv
+                local distance = state.surface:length(u,v,du,dv)
+                local distance2 = distance * distance
                 if not old or distance2 >= minimum * minimum then
                     -- New births stamp only at their current position.
                     -- Subsequent movement leaves the ordinary trail.
@@ -9212,7 +10108,7 @@ rainDynamicSceneCopyState.updateTrailMask = function(sim)
             cfg.RUNTIME.RAIN_DYNAMIC_TRAIL_MASK_RIDGE_WIDTH_OFFSET_MM
             * texelsPerMM
         local widthSum, widthCount = 0.0, 0
-        target:update(function()
+        state.surface:updateAtlas(target,size,function()
             local wipeColor = rgbm(0.0, 0.95, 0.0, 1.0)
             local ridgeColor = rgbm(0.95, 0.95, 0.0, 1.0)
             for _, stamp in ipairs(stamps) do
@@ -9222,11 +10118,9 @@ rainDynamicSceneCopyState.updateTrailMask = function(sim)
                     stamp.diameter * wipeScale + wipeOffset)
                 local ridgeWidth = math.max(minWidth,
                     stamp.diameter * ridgeScale + ridgeOffset)
-                ui.drawLine(first, last, wipeColor, wipeWidth)
-                ui.drawCircleFilled(last, wipeWidth * 0.5, wipeColor, 8)
+                state.surface:stroke(first.x,first.y,last.x,last.y,wipeWidth,wipeColor,size)
                 -- Narrow liquid core inside a wider wiped footprint.
-                ui.drawLine(first, last, ridgeColor, ridgeWidth)
-                ui.drawCircleFilled(last, ridgeWidth * 0.5, ridgeColor, 8)
+                state.surface:stroke(first.x,first.y,last.x,last.y,ridgeWidth,ridgeColor,size)
                 widthSum = widthSum + wipeWidth
                 widthCount = widthCount + 1
             end
@@ -9240,9 +10134,10 @@ rainDynamicSceneCopyState.updateTrailMask = function(sim)
     state.trailMaskStamps = (state.trailMaskStamps or 0) + #stamps
     if sim.frame % 180 == 0 then
         ac.log(appNameDebug .. ' Dynamic UV mask: '
-            .. tostring(size) .. 'x' .. tostring(size)
+            .. tostring(size) .. 'x' .. tostring(math.max(1,math.floor(size/4)))
             .. ' stamps=' .. tostring(state.trailMaskStamps)
             .. ' budget=' .. tostring(limit)
+            .. ' gpuSweep=' .. tostring(state.gpuHeadsActive and state.birthMaskFrame==sim.frame)
             .. ' recoverySeconds='
             .. tostring(cfg.RUNTIME.RAIN_DYNAMIC_TRAIL_MASK_SECONDS))
         state.trailMaskStamps = 0
@@ -9253,10 +10148,12 @@ end
 -- Micro pattern bake key: any change triggers a debounced re-bake.
 rainDynamicSceneCopyState.microBakeKeyNow = function()
     local r = cfg.RUNTIME
-    return string.format('%.3f|%.2f|%.2f|%d|%.2f|%.2f|%.2f|%.2f',
+    return string.format('%.5f|%.3f|%.2f|%.2f|%d|%.2f|%.2f|%.2f|%.2f',
+        rainDynamicSceneCopyState.surface.scale,
         r.RAIN_DYNAMIC_MICRO_PATTERN_DIAMETER_MM,
         r.RAIN_DYNAMIC_MICRO_PATTERN_TEXELS_PER_CELL,
         r.RAIN_DYNAMIC_MICRO_PATTERN_RIM_TEXELS,
+        r.RAIN_NEW_TRAIL_ENABLED and r.RAIN_NEW_TRAIL_MICRO_RIM_D or -1,
         math.floor(r.RAIN_DYNAMIC_MICRO_PATTERN_STRATA + 0.5),
         r.RAIN_DYNAMIC_MICRO_PATTERN_FIRST_PRESENCE,
         r.RAIN_DYNAMIC_MICRO_PATTERN_PRESENCE,
@@ -9284,7 +10181,7 @@ rainDynamicSceneCopyState.microRebakeIfNeeded = function(state)
     if not ok then
         ac.warn(appNameDebug .. ' Micro pattern re-bake failed: '
             .. tostring(err))
-        state.microBakeKey = key
+        state.microBakeKey = nil
     else
         ac.log(appNameDebug .. ' Micro pattern re-baked: ' .. key
             .. ' size=' .. tostring(state.microPatternSize))
@@ -9321,7 +10218,7 @@ rainDynamicSceneCopyState.uiHelp = {
     RAIN_DYNAMIC_SMEAR_MIP = 'Blur of the turbid colour (mip of the refraction source).',
     RAIN_DYNAMIC_SMEAR_VEIL = 'Turbid colour drifts toward the fog colour by this.',
     RAIN_DYNAMIC_SMEAR_HEAD_HIDE = 'Moving drops inside the region: visibility goes to G (1 = low G hides them fully).',
-    RAIN_DYNAMIC_SMEAR_TRAIL_HIDE = 'G-dependent legacy WF overlay visibility at smear transition edges; it does not hide neutral refraction in full smear interiors.',
+    RAIN_DYNAMIC_SMEAR_TRAIL_HIDE = 'G-dependent visibility of WF trails, including neutral refraction inside the smear region.',
     RAIN_DYNAMIC_SMEAR_R_TILING = 'How many times the mask R (region blobs) repeats over the visor. The texture must tile.',
     RAIN_DYNAMIC_SMEAR_G_TILING = 'How many times the mask G (class patches) repeats over the visor. Higher = denser pattern.',
     RAIN_DYNAMIC_SMEAR_CLASSES = 'Number of facet classes G is cut into. Each class bends and tones the scene its own way.',
@@ -9331,7 +10228,7 @@ rainDynamicSceneCopyState.uiHelp = {
     RAIN_DYNAMIC_SMEAR_TONE_RANGE = 'Brightness spread between classes (+-).',
     RAIN_DYNAMIC_SMEAR_CLASS_MIP_RANGE = 'Blur spread between classes (+- mip around the turbid blur).',
     RAIN_DYNAMIC_SMEAR_ERASE_SPAN = 'Below this reveal level the classes are erased one by one (random fixed order).',
-    RAIN_DYNAMIC_SMEAR_CLASS_WIPE = 'How strongly wiping/flowing water erases classes on its path.',
+    RAIN_DYNAMIC_SMEAR_CLASS_WIPE = 'How strongly flowing water erases classes; follows the region/G path weakening before class erasure.',
     RAIN_DYNAMIC_SMEAR_LINE_STRENGTH = 'Faint darkening on the boundaries between classes.',
     RAIN_DYNAMIC_SMEAR_LINE_WIDTH = 'Width of the boundary lines, in class units.',
     RAIN_DYNAMIC_SMEAR_FACET_ALPHA = 'Opacity of the class facet film on bare glass (no depth write, like haze).',
@@ -9380,8 +10277,46 @@ rainDynamicSceneCopyState.windWorldMS = function(state, sim)
 end
 
 rainDynamicSceneCopyState.appFolder = appFolder
+-- Parameter-only mask filtering: one 4:1 bake, reused by colour and depth.
+-- Reveal, density and class tuning remain live uniforms and do not rebake.
+rainDynamicSceneCopyState.smearBake = function(state)
+    local r=cfg.RUNTIME
+    if not r.RAIN_DYNAMIC_SMEAR_ENABLED or not r.RAIN_DYNAMIC_SMEAR_USE_TEXTURE or not state.smearTexturePath then
+        state.smearBakeReady=false;return
+    end
+    local rt,gt=math.max(r.RAIN_DYNAMIC_SMEAR_R_TILING,.01),math.max(r.RAIN_DYNAMIC_SMEAR_G_TILING,.01)
+    local key=state.smearTexturePath..':'..rt..':'..gt
+    if state.smearBakeReady and state.smearBakeKey==key then return end
+    state.smearBakeReady=false
+    if not state.smearBakeCanvas then
+        state.smearBakeCanvas=ui.ExtraCanvas(vec2(2048,512),1,render.AntialiasingMode.None,render.TextureFormat.R16G16B16A16.Float)
+        state.smearBakeCanvas:setName('RainFX filtered smear mask (parameter cache)')
+    end
+    local ready=state.smearBakeCanvas:updateWithShader({async=true,blendMode=render.BlendMode.Opaque,
+        textures={txSmearSource=state.smearTexturePath},values={gSmearTiling=vec2(rt,gt)},shader=[[
+        float channel(float2 uv,float component) {
+            float4 t=txSmearSource.SampleLevel(samLinearClamp,frac(uv),0);
+            return component<.5 ? t.r : t.g;
+        }
+        float filtered(float2 uv,float tiling,float component) {
+            float2 d=float2(.003*tiling,0);
+            return .2*(channel(uv,component)+channel(uv+d,component)+channel(uv-d,component)
+                +channel(uv+d.yx,component)+channel(uv-d.yx,component));
+        }
+        float4 main(PS_IN pin) {
+            float2 r=pin.Tex*gSmearTiling.x,g=pin.Tex*gSmearTiling.y;
+            return float4(channel(r,0),filtered(g,gSmearTiling.y,1),filtered(r,gSmearTiling.x,0),
+                txSmearSource.SampleLevel(samLinearClamp,pin.Tex,0).a);
+        }]]})
+    state.smearBakeReady=ready~=false
+    if state.smearBakeReady then state.smearBakeKey=key end
+end
 rainDynamicSceneCopyState.smearUpdate = function(state, sim)
     local r = cfg.RUNTIME
+    if r.RAIN_PHYSICS_SI_PREVIEW then
+        state.smearLevel=0;state.smearDensity=0;state.smearFacing=0;state.smearTarget=0
+        state.smearTriggered=false;return 0
+    end
     if sim.frame ~= nil and state.smearFrame == sim.frame then
         return state.smearLevel or 0.0
     end
@@ -9391,6 +10326,7 @@ rainDynamicSceneCopyState.smearUpdate = function(state, sim)
         local path = state.appFolder .. '/' .. r.RAIN_DYNAMIC_SMEAR_TEXTURE
         state.smearTexturePath = io.fileExists(path) and path or nil
     end
+    state.smearBake(state)
     local dt = math.min(math.max(sim.dt or 0.0, 0.0), 0.1)
     local rain = math.max(0.0, math.min(1.0,
         r.RAIN_GPU_STATE_RAIN_OVERRIDE >= 0.0 and r.RAIN_GPU_STATE_RAIN_OVERRIDE
@@ -9448,21 +10384,27 @@ rainDynamicSceneCopyState.smearUpdate = function(state, sim)
     state.flowTick = ((state.flowTick or 0) + 1) % 4
     if state.flowTick == 0 then
         local n = rainDynamicStateReadbackCount or 0
-        local su, sv, sw = 0.0, 0.0, 0.0
+        local su,sv,sw,sx,sy,sz=0,0,0,0,0,0
         for i = 1, n do
             if (rainDynamicStateAlive[i] or 0.0) > 0.5 then
                 local fu = rainDynamicStateVelocityU[i] or 0.0
                 local fv = rainDynamicStateVelocityV[i] or 0.0
-                local sp = math.sqrt(fu * fu + fv * fv)
+                local u,v=rainDynamicStateU[i],rainDynamicStateV[i]
+                local sp = state.surface:length(u,v,fu,fv)
+                local x,y,z=state.surface:velocity(u,v,fu,fv)
                 if sp > 0.002 then
-                    su, sv, sw = su + fu * sp, sv + fv * sp, sw + sp
+                    su,sv,sw=su+fu*sp,sv+fv*sp,sw+sp
+                    sx,sy,sz=sx+x*sp,sy+y*sp,sz+z*sp
                 end
             end
         end
         state.flowTU = sw > 0.0 and su / sw or 0.0
         state.flowTV = sw > 0.0 and sv / sw or 0.0
+        state.flowObjectTarget=vec3(sw>0 and sx/sw or 0,sw>0 and sy/sw or 0,sw>0 and sz/sw or 0)
     end
     local fk = 1.0 - math.exp(-dt / 0.5)
+    state.flowObject=state.flowObject or vec3()
+    state.flowObject:lerp(state.flowObjectTarget or vec3(),fk)
     state.flowU = (state.flowU or 0.0) + ((state.flowTU or 0.0) - (state.flowU or 0.0)) * fk
     state.flowV = (state.flowV or 0.0) + ((state.flowTV or 0.0) - (state.flowV or 0.0)) * fk
     local fsp = math.sqrt(state.flowU * state.flowU + state.flowV * state.flowV)
@@ -9471,6 +10413,7 @@ rainDynamicSceneCopyState.smearUpdate = function(state, sim)
     end
     state.ripplePhase = ((state.ripplePhase or 0.0) + fsp * dt
         * r.RAIN_DYNAMIC_TRAIL_RIPPLE_ALONG * r.RAIN_DYNAMIC_TRAIL_RIPPLE_SPEED) % 4096.0
+    state.smearAirKmh=airKmh
     state.smearDensity, state.smearFacing = density, facing
     state.smearTriggered, state.smearTarget = triggered, target
     state.smearLevel = level
@@ -9531,7 +10474,7 @@ end
 --        one by one; small satellites are thrown beyond the rim.
 -- `quad(cx, cy, rx, ry, ux, uy, code, energy, amp)`; amp scales height.
 rainDynamicSceneCopyState.waterFieldSplashV2 = function(quad, origin, scale,
-    t, minKernel, ampScale)
+    t, minKernel, ampScale, surface, headSize)
     local r = cfg.RUNTIME
     local frac = rainDynamicSurfaceFrac
     local function sstep(a, b, x)
@@ -9541,6 +10484,11 @@ rainDynamicSceneCopyState.waterFieldSplashV2 = function(quad, origin, scale,
     local Rf, E = origin.radius, origin.energy or origin.amount
     local sa, sb = origin.seedA, origin.seedB
     local x, y = origin.x, origin.y
+    if not surface:valid(x/headSize,y/headSize-1) then return 0 end
+    local function piece(dx,dy,rx,ry,ux,uy,code,energy,amp)
+        local cx,cy=surface:shift(x,y,dx,dy,headSize)
+        quad(cx*scale,cy*scale,rx*scale,ry*scale,ux,uy,code,energy,amp)
+    end
     -- These values depend only on the drop life. Reuse them for every
     -- animation frame and for the final persistent-trail stamp.
     local pieces = origin.splashPieces
@@ -9607,8 +10555,7 @@ rainDynamicSceneCopyState.waterFieldSplashV2 = function(quad, origin, scale,
                 * (1.0 - 0.55 * brk) * (0.8 + 0.4 * E))
             -- Intact ring: stretched along the rim; broken: round beads.
             local along = rr * (1.0 + (0.8 + 0.6 * h2) * (1.0 - brk))
-            quad((x + ca * d) * scale, (y + sn * d) * scale, along * scale,
-                rr * scale, -sn, ca, rr / 32.0, 1.0, ringOn * amp0)
+            piece(ca*d,sn*d,along,rr,-sn,ca,rr/32.0,1.0,ringOn*amp0)
             count = count + 1
         end
     end
@@ -9621,9 +10568,7 @@ rainDynamicSceneCopyState.waterFieldSplashV2 = function(quad, origin, scale,
             local h2 = satellites[j + 1]
             local d = Rp * (1.05 + 0.9 * h2 * fly)
             local rr = math.max(minKernel, Rf * (0.08 + 0.14 * h2))
-            quad((x + satellites[j + 2] * d) * scale,
-                (y + satellites[j + 3] * d) * scale,
-                rr * scale, rr * scale, 1.0, 0.0, rr / 32.0, 1.0, amp0)
+            piece(satellites[j+2]*d,satellites[j+3]*d,rr,rr,1,0,rr/32.0,1.0,amp0)
             count = count + 1
         end
     end
@@ -9641,6 +10586,11 @@ rainDynamicSceneCopyState.waterFieldCollectGpuSplash = function(state, stamps,
     state.tearOrigin = origins
     state.gpuOverrides = overrides
     state.gpuSplashList = splashes
+    -- This list is frame-local in BOTH renderers. The CPU path previously
+    -- retained every old event and redrew an ever-growing history.
+    for i=#splashes,1,-1 do splashes[i]=nil end
+    if state.newTrailActive then state.pendingSplash=nil end
+    state.cpuSplashItems=state.cpuSplashItems or {}
     local tearing = 0
     if not r.RAIN_DYNAMIC_WATER_FIELD_SPLASH_V2 then
         state.waterFieldKernels = 0
@@ -9695,7 +10645,7 @@ rainDynamicSceneCopyState.waterFieldCollectGpuSplash = function(state, stamps,
                     if amount > 0.0 then
                         local Rf = math.max(R, radiusUV * size)
                         local sizeF = math.min(1.0, Rf / math.max(
-                            r.RAIN_DYNAMIC_WATER_FIELD_SPLASH_SIZE_REF, 0.5))
+                            state.splashReference(size), 0.5))
                         origin = { generation = generation, x = stamp.x,
                             y = stamp.y, radius = Rf,
                             seedA = rainDynamicSurfaceFrac(index * 0.7548776662
@@ -9716,9 +10666,17 @@ rainDynamicSceneCopyState.waterFieldCollectGpuSplash = function(state, stamps,
                     local bodyAmp = 1.0
                     local splashScale = 1.0
                     if st < 1.0 then
-                        splashes[#splashes + 1] = { index, origin.x,
-                            origin.y, origin.radius, origin.energy,
-                            st, generation }
+                        local item
+                        if not r.RAIN_GPU_SPLASH then
+                            item=state.cpuSplashItems[index]
+                            if not item then
+                                item={};state.cpuSplashItems[index]=item
+                                state.cpuSplashItemCount=(state.cpuSplashItemCount or 0)+1
+                            end
+                            item[1],item[2],item[3],item[4]=index,origin.x,origin.y,origin.radius
+                            item[5],item[6],item[7]=origin.energy,st,generation
+                        else item={index,origin.x,origin.y,origin.radius,origin.energy,st,generation} end
+                        splashes[#splashes+1]=item
                         local back = math.max(0.0,
                             math.min(1.0, (st - 0.7) / 0.3))
                         bodyAmp = back * back * (3.0 - 2.0 * back)
@@ -9726,7 +10684,7 @@ rainDynamicSceneCopyState.waterFieldCollectGpuSplash = function(state, stamps,
                         tearing = tearing + 1
                     elseif not origin.inked then
                         origin.inked = true
-                        if r.RAIN_DYNAMIC_WATER_FIELD_TRAIL_ENABLED then
+                        if r.RAIN_DYNAMIC_WATER_FIELD_TRAIL_ENABLED and not state.newTrailActive then
                             state.pendingSplash = state.pendingSplash or {}
                             state.pendingSplash[#state.pendingSplash + 1] =
                                 { origin = origin, v2 = true }
@@ -9751,6 +10709,33 @@ rainDynamicSceneCopyState.waterFieldCollectGpuSplash = function(state, stamps,
 end
 
 -- Draws every head stamp as soft kernels. Called inside canvas:update().
+rainDynamicSceneCopyState.waterFieldDrawCpuSplash = function(state,target,size)
+    local list=state.gpuSplashList or {}
+    state.cpuSplashFrameEvents=#list
+    local drawn=0
+    if #list>0 then
+        local kernel=state.waterKernel(state)
+        local ks=math.max(1,cfg.RUNTIME.RAIN_DYNAMIC_WATER_FIELD_KERNEL_SCALE)
+        local minimum=math.max(.5,state.splashMinimum(size))
+        local q1,q2,q3,q4=vec2(),vec2(),vec2(),vec2()
+        local color=rgbm(0,1,0,1)
+        state.surface:updateAtlas(target,size,function()
+            local function quad(cx,cy,rx,ry,ux,uy,code,energy,amp)
+                if not state.surface:quad(q1,q2,q3,q4,cx,cy,rx*ks,ry*ks,ux,uy,size) then return end
+                color.r=math.min(code,1);color.g=1;color.b=energy;color.mult=amp or 1
+                if color.mult>.005 then ui.drawImageQuad(kernel,q1,q2,q3,q4,color) end
+            end
+            for _,item in ipairs(list) do
+                local origin=state.tearOrigin and state.tearOrigin[item[1]]
+                if origin and origin.generation==item[7] then
+                    drawn=drawn+state.waterFieldSplashV2(quad,origin,1,item[6],minimum,1,state.surface,size)
+                end
+            end
+        end)
+    end
+    state.waterFieldKernels=drawn
+    for i=#list,1,-1 do list[i]=nil end -- release consumed events even without new births
+end
 rainDynamicSceneCopyState.waterFieldDrawStamps = function(state, stamps,
     size, sim)
     local kernel = state.waterKernel(state)
@@ -9762,10 +10747,7 @@ rainDynamicSceneCopyState.waterFieldDrawStamps = function(state, stamps,
     local function kernelQuad(cx, cy, rx, ry, ux, uy, code, energy, amp)
         local ax, ay = rx * ks, ry * ks
         local vx, vy = -uy, ux
-        q1.x, q1.y = cx - ux * ax - vx * ay, cy - uy * ax - vy * ay
-        q2.x, q2.y = cx + ux * ax - vx * ay, cy + uy * ax - vy * ay
-        q3.x, q3.y = cx + ux * ax + vx * ay, cy + uy * ax + vy * ay
-        q4.x, q4.y = cx - ux * ax + vx * ay, cy - uy * ax + vy * ay
+        if not state.surface:quad(q1,q2,q3,q4,cx,cy,ax,ay,ux,uy,size) then return end
         color.r = math.min(code, 1.0)
         color.g = 1.0
         color.b = energy
@@ -9794,7 +10776,7 @@ rainDynamicSceneCopyState.waterFieldDrawStamps = function(state, stamps,
     local sizeThresholdMM = heavyMin
         + (heavyMax - heavyMin) * heavyPercent * 0.01
     local tearMinKernel = math.max(0.5,
-        cfg.RUNTIME.RAIN_DYNAMIC_WATER_FIELD_TEAR_MIN_KERNEL_TEXELS)
+        state.splashMinimum(size))
     local drawn = 0
     local tearing = 0
     -- R1.1: in GPU-heads mode the body/tail/lobe/puddle kernels come from
@@ -9813,6 +10795,7 @@ rainDynamicSceneCopyState.waterFieldDrawStamps = function(state, stamps,
             local code = R / 32.0
             local vu = rainDynamicStateVelocityU[index] or 0.0
             local vv = rainDynamicStateVelocityV[index] or 0.0
+            vu,vv=state.surface:plane(stamp.x/size,stamp.y/size-1,vu,vv)
             local speed = math.sqrt(vu * vu + vv * vv)
             local ux, uy = 1.0, 0.0
             if speed > 1e-6 then ux, uy = vu / speed, vv / speed end
@@ -9856,7 +10839,7 @@ rainDynamicSceneCopyState.waterFieldDrawStamps = function(state, stamps,
                     local Rf = math.max(R,
                         (rainDynamicStateRadius[index] or 0.0) * size)
                     local sizeF = math.min(1.0, Rf / math.max(
-                        cfg.RUNTIME.RAIN_DYNAMIC_WATER_FIELD_SPLASH_SIZE_REF,
+                        state.splashReference(size),
                         0.5))
                     origin = { generation = generation, x = stamp.x,
                         y = stamp.y, radius = Rf, seedA = seedA,
@@ -9876,7 +10859,7 @@ rainDynamicSceneCopyState.waterFieldDrawStamps = function(state, stamps,
                                 origin.energy, st, generation }
                     else
                         drawn = drawn + state.waterFieldSplashV2(kernelQuad,
-                            origin, 1.0, st, tearMinKernel, 1.0)
+                            origin, 1.0, st, tearMinKernel, 1.0, state.surface, size)
                     end
                     local back = math.max(0.0, math.min(1.0, (st - 0.7) / 0.3))
                     bodyAmp = back * back * (3.0 - 2.0 * back)
@@ -9947,8 +10930,8 @@ rainDynamicSceneCopyState.waterFieldDrawStamps = function(state, stamps,
                         seedB * 7.13 + k * 0.29))
                     local rr = R * (0.45 + 0.30 * rainDynamicSurfaceFrac(
                         seedA * 5.71 + k * 0.53))
-                    bq(stamp.x + math.cos(a) * d,
-                        stamp.y + math.sin(a) * d, rr, rr, ux, uy,
+                    local lx,ly=state.surface:shift(stamp.x,stamp.y,math.cos(a)*d,math.sin(a)*d,size)
+                    bq(lx,ly, rr, rr, ux, uy,
                         R / 32.0, 0.0)
                 end
                 drawn = drawn + count
@@ -9976,10 +10959,10 @@ rainDynamicSceneCopyState.waterFieldUpdateImpactSheet = function(state,
     end
     local size = 512
     if not state.impactSheetA then
-        state.impactSheetA = ui.ExtraCanvas(vec2(size, size), 1,
+        state.impactSheetA = ui.ExtraCanvas(vec2(size, math.max(1,math.floor(size/4))), 1,
             render.TextureFormat.R16G16B16A16.Float)
             :setName('RainFX impact film A')
-        state.impactSheetB = ui.ExtraCanvas(vec2(size, size), 1,
+        state.impactSheetB = ui.ExtraCanvas(vec2(size, math.max(1,math.floor(size/4))), 1,
             render.TextureFormat.R16G16B16A16.Float)
             :setName('RainFX impact film B')
         state.impactSheetA:clear(rgbm.colors.transparent)
@@ -10054,18 +11037,25 @@ rainDynamicSceneCopyState.waterFieldUpdateImpactSheet = function(state,
             txImpactPrevious = source,
             txImpactSource = state.impactSource,
             txImpactBoundary = textureRainBoundaryMask,
+            txRainBoundaryMask=textureRainBoundaryMask,
+            txRainDu=state.surface.root..'du.dds',txRainDv=state.surface.root..'dv.dds',
         },
         values = {
             gImpactStep = vec2(flowU * dt, flowV * dt),
+            gImpactObjectStep=(state.flowObject or vec3())*dt,
+            gRainMetersPerUnit=state.surface:unit(),
+            gRainReferencePerMM=cfg.RUNTIME.RAIN_GPU_STATE_PHYSICAL_DIAMETER_UV_PER_MM,
             gImpactFeed = state.impactFeed * dt,
             gImpactDecay = math.exp(-dt * 1.05 / math.max(
                 cfg.RUNTIME.RAIN_DYNAMIC_IMPACT_SHEET_SECONDS, 0.05)),
             gImpactTexel = 1.0 / size,
         },
-        shader = [[
+        shader = state.surface.shader..[[
             float4 main(PS_IN pin)
             {
-                float2 uv = pin.Tex - gImpactStep;
+                float2 p=float2(pin.Tex.x,pin.Tex.y-1);
+                float2 stepUV=rainMetricProject(p,gImpactObjectStep/gRainMetersPerUnit);
+                float2 uv = pin.Tex - stepUV;
                 float4 centre = txImpactPrevious.SampleLevel(samLinearClamp, uv, 0.0);
                 float4 side = txImpactPrevious.SampleLevel(samLinearClamp,
                     uv + float2(gImpactTexel, 0.0), 0.0)
@@ -10082,8 +11072,8 @@ rainDynamicSceneCopyState.waterFieldUpdateImpactSheet = function(state,
                 // Clamp sampling negative raw V would read the all-zero
                 // top border of the boundary mask and erase every texel.
                 float boundary = txImpactBoundary.SampleLevel(samLinearClamp,
-                    pin.Tex, 0.0).r;
-                height *= smoothstep(0.45, 0.55, boundary);
+                    pin.Tex, 0.0).a;
+                height *= smoothstep(0.45,0.55,boundary)*rainValid(float2(uv.x,uv.y-1));
                 return float4(height * 0.75, height, height, height);
             }
         ]],
@@ -10105,7 +11095,7 @@ rainDynamicSceneCopyState.waterFieldCompositeImpact = function(state)
     local size = state.waterTrailSize
     if not state.impactComposite or state.impactCompositeSize ~= size then
         if state.impactComposite then state.impactComposite:dispose() end
-        state.impactComposite = ui.ExtraCanvas(vec2(size, size), 1,
+        state.impactComposite = ui.ExtraCanvas(vec2(size, math.max(1,math.floor(size/4))), 1,
             render.TextureFormat.R16G16B16A16.Float)
             :setName('RainFX trail and film render composite')
         state.impactCompositeSize = size
@@ -10136,6 +11126,11 @@ end
 -- Persistent, noisily decaying trail canvas (thinner copies of moving heads).
 rainDynamicSceneCopyState.waterFieldUpdateTrail = function(state, stamps,
     headSize, sim)
+    if cfg.RUNTIME.RAIN_PHYSICS_SI_PREVIEW then
+        state.waterTrailRead=nil;state.waterTrailReady=false;state.waterTrailComposite=nil
+        return
+    end
+    if state.newTrailActive then state.pendingSplash=nil;return end
     if not cfg.RUNTIME.RAIN_DYNAMIC_WATER_FIELD_TRAIL_ENABLED then
         state.waterTrailReady = false
         return
@@ -10156,10 +11151,10 @@ rainDynamicSceneCopyState.waterFieldUpdateTrail = function(state, stamps,
     if not state.waterTrailA or state.waterTrailSize ~= size then
         if state.waterTrailA then state.waterTrailA:dispose() end
         if state.waterTrailB then state.waterTrailB:dispose() end
-        state.waterTrailA = ui.ExtraCanvas(vec2(size, size), 1,
+        state.waterTrailA = ui.ExtraCanvas(vec2(size, math.max(1,math.floor(size/4))), 1,
             render.TextureFormat.R16G16B16A16.Float)
             :setName('RainFX water trail A')
-        state.waterTrailB = ui.ExtraCanvas(vec2(size, size), 1,
+        state.waterTrailB = ui.ExtraCanvas(vec2(size, math.max(1,math.floor(size/4))), 1,
             render.TextureFormat.R16G16B16A16.Float)
             :setName('RainFX water trail B')
         state.waterTrailA:clear(rgbm.colors.transparent)
@@ -10181,9 +11176,12 @@ rainDynamicSceneCopyState.waterFieldUpdateTrail = function(state, stamps,
         blendMode = render.BlendMode.Opaque,
         textures = {
             txTrailPrevious = source,
+            txTrailBoundary = textureRainBoundaryMask,
+            txTrailCoat = state.surface.root..'dv.dds',
         },
         values = {
-            gTrailTexel = 1.0 / size,
+            gTrailTexel = vec2(1.0,4.0) / size,
+            gTrailCoatRetention=cfg.RUNTIME.RAIN_SURFACE_COAT_RETENTION,
             -- 0.25 is the stability limit of the explicit 4-tap step.
             gTrailDiffuse = math.max(0.0, math.min(0.25,
                 cfg.RUNTIME.RAIN_DYNAMIC_WATER_FIELD_TRAIL_DIFFUSE)),
@@ -10219,24 +11217,26 @@ rainDynamicSceneCopyState.waterFieldUpdateTrail = function(state, stamps,
                 // Surface-tension levelling: all channels diffuse together,
                 // so the R/G and B/G ratio codes are preserved.
                 float4 around = txTrailPrevious.SampleLevel(samLinearClamp,
-                        pin.Tex + float2(gTrailTexel, 0.0), 0.0)
+                        pin.Tex + float2(gTrailTexel.x, 0.0), 0.0)
                     + txTrailPrevious.SampleLevel(samLinearClamp,
-                        pin.Tex - float2(gTrailTexel, 0.0), 0.0)
+                        pin.Tex - float2(gTrailTexel.x, 0.0), 0.0)
                     + txTrailPrevious.SampleLevel(samLinearClamp,
-                        pin.Tex + float2(0.0, gTrailTexel), 0.0)
+                        pin.Tex + float2(0.0, gTrailTexel.y), 0.0)
                     + txTrailPrevious.SampleLevel(samLinearClamp,
-                        pin.Tex - float2(0.0, gTrailTexel), 0.0);
+                        pin.Tex - float2(0.0, gTrailTexel.y), 0.0);
                 previous += (around * 0.25 - previous) * (4.0 * gTrailDiffuse);
                 // Spatially varying decay: thinning tracks break into
                 // beads where the noise keeps water longer.
                 float n = trailNoise(pin.Tex * gTrailNoiseCells);
                 // Sheet water (B/G) thins smoothly and lasts longer.
                 float sheet = saturate(previous.b / max(previous.g, 1e-3));
-                float k = pow(gTrailDecay,
+                float k = pow(max(gTrailDecay,1e-12),
                     max(0.05, (1.0 + gTrailNoise * (1.0 - sheet)
                         * (n * 2.0 - 1.0))
                         * (1.0 - gTrailSheetPersist * sheet)));
-                float4 next = previous * k;
+                float coat=txTrailCoat.SampleLevel(samLinearClamp,pin.Tex,0).a;
+                k=pow(max(k,1e-12),1/max(lerp(1,gTrailCoatRetention,coat),.05));
+                float4 next = previous * k * step(.5,txTrailBoundary.SampleLevel(samLinearClamp,pin.Tex,0).a);
                 return next.g < 0.02 ? float4(0.0, 0.0, 0.0, 0.0) : next;
             }
         ]]
@@ -10257,10 +11257,7 @@ rainDynamicSceneCopyState.waterFieldUpdateTrail = function(state, stamps,
     local function trailQuad(cx, cy, rx, ry, ux, uy, code, energy, amp)
         local ax, ay = rx * ks, ry * ks
         local vx, vy = -uy, ux
-        q1.x, q1.y = cx - ux * ax - vx * ay, cy - uy * ax - vy * ay
-        q2.x, q2.y = cx + ux * ax - vx * ay, cy + uy * ax - vy * ay
-        q3.x, q3.y = cx + ux * ax + vx * ay, cy + uy * ax + vy * ay
-        q4.x, q4.y = cx - ux * ax + vx * ay, cy - uy * ax + vy * ay
+        if not state.surface:quad(q1,q2,q3,q4,cx,cy,ax,ay,ux,uy,size) then return end
         color.r = math.min(code, 1.0)
         color.g = 1.0
         color.b = energy
@@ -10306,7 +11303,7 @@ rainDynamicSceneCopyState.waterFieldUpdateTrail = function(state, stamps,
     state.pendingSplash = nil
     local tearMinKernel = math.max(0.5,
         cfg.RUNTIME.RAIN_DYNAMIC_WATER_FIELD_TEAR_MIN_KERNEL_TEXELS)
-    target:update(function()
+    state.surface:updateAtlas(target,size,function()
         -- One-shot torn splashes at their impact origin.
         if pending then
             for _, item in ipairs(pending) do
@@ -10315,7 +11312,7 @@ rainDynamicSceneCopyState.waterFieldUpdateTrail = function(state, stamps,
                     -- Final scattered beads only (no centre, broken rim).
                     trails = trails + state.waterFieldSplashV2(splashQuad,
                         item.origin, scale, 1.0,
-                        tearMinKernel / math.max(scale, 0.05), 0.85)
+                        tearMinKernel / math.max(scale, 0.05), 0.85, state.surface, headSize)
                 end
             end
             color.mult = 1.0
@@ -10324,7 +11321,8 @@ rainDynamicSceneCopyState.waterFieldUpdateTrail = function(state, stamps,
             local index = stamp.index
             local vu = rainDynamicStateVelocityU[index] or 0.0
             local vv = rainDynamicStateVelocityV[index] or 0.0
-            local speed = math.sqrt(vu * vu + vv * vv)
+            local pu,pv=state.surface:plane(stamp.x/headSize,stamp.y/headSize-1,vu,vv)
+            local speed = math.sqrt(pu*pu+pv*pv)
             local R = stamp.radius or 0.0
             maxSpeed = math.max(maxSpeed, speed)
             -- Either speed or density can create a sheet; use the stronger
@@ -10360,19 +11358,17 @@ rainDynamicSceneCopyState.waterFieldUpdateTrail = function(state, stamps,
                     cfg.RUNTIME.RAIN_DYNAMIC_WATER_FIELD_SHEET_FORM))
                 local rr = R * width * (1.0 + widen * form)
                 local fx, fy = x, y
-                if lastGen[index] == generation and lastX[index] then
+                if lastGen[index] == generation and lastX[index]
+                    and state.surface:segment(lastX[index]/size,lastY[index]/size-1,x/size,y/size-1) then
                     local dx, dy = x - lastX[index], y - lastY[index]
                     -- Ignore teleports (respawn / readback jumps).
-                    if dx * dx + dy * dy < math.max(
-                        cfg.RUNTIME.RAIN_DYNAMIC_WATER_FIELD_SHEET_LINK_RADII * R * scale,
-                        cfg.RUNTIME.RAIN_DYNAMIC_WATER_FIELD_SHEET_LINK_MIN_TEXELS, 0.0) ^ 2 then
-                        fx, fy = lastX[index], lastY[index]
-                    end
+                    fx, fy = lastX[index], lastY[index] -- generation + physical segment validated above
                 end
                 local sx, sy = x - fx, y - fy
-                local len = math.sqrt(sx * sx + sy * sy)
-                local ux, uy = 1.0, 0.0
-                if len > 1e-4 then ux, uy = sx / len, sy / len end
+                local px,py=state.surface:plane(x/size,y/size-1,sx/size,sy/size)
+                local len = math.sqrt(px*px+py*py)*size
+                local ux,uy=1,0
+                if len>1e-4 then ux,uy=px*size/len,py*size/len end
                 -- Keep sheet height above the configurable visibility floor.
                 -- Aggressive thinning otherwise hides isolated sheets below
                 -- the WF threshold, leaving only overlapping slow trails.
@@ -10384,14 +11380,11 @@ rainDynamicSceneCopyState.waterFieldUpdateTrail = function(state, stamps,
                     -- taper), plus a round cap only where the path starts.
                     local hw = rr * scale * ks
                     local vx, vy = -uy, ux
-                    q1.x, q1.y = fx - vx * hw, fy - vy * hw
-                    q2.x, q2.y = x - vx * hw, y - vy * hw
-                    q3.x, q3.y = x + vx * hw, y + vy * hw
-                    q4.x, q4.y = fx + vx * hw, fy + vy * hw
+                    local supported=state.surface:ribbon(q1,q2,q3,q4,fx,fy,x,y,hw,ux,uy,size)
                     color.r = math.min(rr / 32.0, 1.0)
                     color.g = 1.0
                     color.b = form
-                    if len > 1e-3 then
+                    if supported and len > 1e-3 then
                         ui.drawImageQuad(ribbon, q1, q2, q3, q4, color)
                     end
                     if fx == x and fy == y then
@@ -10422,7 +11415,20 @@ rainDynamicSceneCopyState.waterFieldUpdateTrail = function(state, stamps,
                 color.g = 1.0
                 color.b = 0.0
                 color.mult = 1.0
-                ui.drawImage(kernel, p1, p2, color)
+                -- Slow trails also bridge readback intervals instead of
+                -- leaving isolated stamps whose spacing depends on FPS.
+                local fx,fy=x,y
+                if lastGen[index]==generation and lastX[index]
+                    and state.surface:segment(lastX[index]/size,lastY[index]/size-1,x/size,y/size-1) then
+                    fx,fy=lastX[index],lastY[index]
+                end
+                local px,py=state.surface:plane(x/size,y/size-1,(x-fx)/size,(y-fy)/size)
+                local len=math.sqrt(px*px+py*py);local ux,uy=1,0
+                if len>1e-9 then ux,uy=px/len,py/len end
+                if ribbon and len>1e-9 and state.surface:ribbon(q1,q2,q3,q4,fx,fy,x,y,r,ux,uy,size) then
+                    ui.drawImageQuad(ribbon,q1,q2,q3,q4,color)
+                end
+                trailQuad(x,y,r/ks,r/ks,ux,uy,R*width/32,0)
                 lastX[index], lastY[index] = x, y
                 lastGen[index] = generation
                 trails = trails + 1
@@ -10447,7 +11453,26 @@ end
 -- the footprint test is conservative, so nothing is cut at tile borders.
 -- (s59: shader strings live in rainDynamicSceneCopyState, not as chunk
 -- locals: the main chunk is at Lua's 200-local limit.)
+rainDynamicSceneCopyState.gpuMetricShader = rainDynamicSceneCopyState.surface.shader..[[
+float4 main(PS_IN pin) {
+    uint i=(uint)min(floor(pin.Tex.x*gCount),gCount-1);
+    float4 state=txRainState.Load(int3(i,0,0));
+    float3 u,v;rainMetric(state.rg,u,v);
+    float a=max(length(u),1e-9),b=dot(u/a,v),c=sqrt(max(dot(v,v)-b*b,1e-18));
+    return float4(float3(a,b,c)/gRainMetersPerUnit,rainValid(state.rg));
+}
+]]
 rainDynamicSceneCopyState.gpuHeadsCommon = [[
+static float3 rgFrame=float3(1,0,1);
+float2 rgExtent(float radius) {
+    float x=max(rgFrame.x,1e-9),z=max(rgFrame.z,1e-9);
+    return radius*float2(sqrt(1+rgFrame.y*rgFrame.y/(z*z))/x,1/z);
+}
+float2 rgPlane(float2 delta) {return float2(rgFrame.x*delta.x+rgFrame.y*delta.y,rgFrame.z*delta.y);}
+float2 rgShift(float2 pos,float2 physicalPixels) {
+    float dv=physicalPixels.y/max(rgFrame.z,1e-9);
+    return pos+float2((physicalPixels.x-rgFrame.y*dv)/max(rgFrame.x,1e-9),dv);
+}
 float rgFrac(float x) { return x - floor(x); }
 bool rgDrop(int i, out float2 pos, out float R, out float2 vel,
     out float idx, out float gen, out float rUV)
@@ -10457,9 +11482,12 @@ bool rgDrop(int i, out float2 pos, out float R, out float2 vel,
     float packed = me.a;
     float status = packed - 4.0 * floor(packed / 4.0);
     pos = float2(st.r, st.g + 1.0) * gSize;
-    vel = st.ba;
+    float4 metric=txRainDropMetric.Load(int3(i,0,0));
+    rgFrame=metric.rgb;
+    if(metric.a<.5) {pos=0;R=0;vel=0;idx=0;gen=0;rUV=0;return false;}
+    vel = rgPlane(st.ba);
     rUV = max(me.r, 0.0);
-    R = rUV * gSize;
+    R = rUV * gSize * (gHeadDisplayGain>0 ? gHeadDisplayGain : 1);
     idx = (float)i + 1.0;          // Lua slots are 1-based (seeds)
     gen = floor(packed / 4.0);
     if (abs(status - 1.0) > 0.25) return false;
@@ -10467,7 +11495,31 @@ bool rgDrop(int i, out float2 pos, out float R, out float2 vel,
     return R > 0.0;
 }
 ]]
-rainDynamicSceneCopyState.gpuHeadsPassA = rainDynamicSceneCopyState.gpuHeadsCommon .. [[
+rainDynamicSceneCopyState.gpuBoundsShader = rainDynamicSceneCopyState.gpuHeadsCommon .. [[
+float4 main(PS_IN pin) {
+    int i=(int)min(floor(pin.Tex.x*gCount),gCount-1);
+    float2 pos,vel;float R,idx,gen,rUV;
+    if(!rgDrop(i,pos,R,vel,idx,gen,rUV)) return float4(2e9,2e9,-2e9,-2e9);
+    float reach=R*(gKs*1.4+max(gMaxRadii,max(gPuddleReach*1.1,.6))+.1)+2;
+    float2 previous=pos;float valid=0;
+    if(gSweepEnabled>.5) {
+        float4 p=txRainPreviousState.Load(int3(i,0,0));
+        float4 m=txRainPreviousMeta.Load(int3(i,0,0));
+        float status=m.a-4*floor(m.a/4);
+        float2 q=float2(p.x,p.y+1)*gSize;
+        if(status==1 && floor(m.a/4)==gen && all(p.rg>=float2(0,-1)) && all(p.rg<=float2(1,0))
+            && length(rgPlane(pos-q))/gSize*gRainMetersPerUnit<.128) {previous=q;valid=1;}
+    }
+    float wipeRadius=max(gSweepMinRadius,R*gSweepWidthScale+gSweepWidthOffset);
+    reach=max(reach,wipeRadius);
+    float2 ext=rgExtent(reach);
+    uint row=(uint)floor(pin.Tex.y*3);
+    if(row==1u) return float4(previous,wipeRadius,valid);
+    if(row==2u) return float4(pos,ext);
+    return float4(min(pos,previous)-ext,max(pos,previous)+ext);
+}
+]]
+rainDynamicSceneCopyState.gpuHeadsPassA = [[
 // s60: one helper per channel (no dynamic l-value indexing, which forced
 // an unroll of a [loop] and failed to compile: X3550 / X3531).
 float rgBitsFor(int base, float2 tmin, float2 tmax)
@@ -10477,13 +11529,20 @@ float rgBitsFor(int base, float2 tmin, float2 tmax)
     {
         int i = base + b;
         if (i >= (int)gCount) break;
-        float2 pos; float R; float2 vel; float idx; float gen; float rUV;
-        if (rgDrop(i, pos, R, vel, idx, gen, rUV))
-        {
-            float reach = R * (gKs * 1.4 + max(gMaxRadii, max(gPuddleReach * 1.1, 0.6)) + 0.1) + 2.0;
-            float2 q = clamp(pos, tmin, tmax);
-            if (dot(q - pos, q - pos) <= reach * reach)
-                bits |= (1u << (uint)b);
+        // Bounds are evaluated once per slot, rather than in every tile.
+        float4 bounds=txRainDropBounds.Load(int3(i,0,0));
+        if(all(bounds.zw>=tmin)&&all(bounds.xy<=tmax)) {
+            // Clip the swept segment against the expanded tile. A diagonal
+            // AABB alone would enqueue many empty tiles at driving speeds.
+            float4 previous=txRainDropBounds.Load(int3(i,1,0));
+            float4 current=txRainDropBounds.Load(int3(i,2,0));
+            float2 travel=current.xy-previous.xy;
+            float2 safe=float2(travel.x>=0 ? max(travel.x,1e-5) : min(travel.x,-1e-5),
+                travel.y>=0 ? max(travel.y,1e-5) : min(travel.y,-1e-5));
+            float2 a=(tmin-current.zw-previous.xy)/safe;
+            float2 z=(tmax+current.zw-previous.xy)/safe;
+            float2 enter=min(a,z),leave=max(a,z);
+            if(max(max(enter.x,enter.y),0)<=min(min(leave.x,leave.y),1)) bits|=1u<<(uint)b;
         }
     }
     return (float)bits;
@@ -10508,19 +11567,19 @@ float4 main(PS_IN pin)
 rainDynamicSceneCopyState.gpuHeadsSummaryPass = [[
 float4 main(PS_IN pin)
 {
-    int x = (int)floor(pin.Tex.x * gSummaryW);
-    int ty = (int)floor(pin.Tex.y * gTilesY);
-    int tx = x / (int)gSummaryWords;
-    int block = x - tx * (int)gSummaryWords;
+    uint x = (uint)floor(pin.Tex.x * gSummaryW);
+    uint ty = (uint)floor(pin.Tex.y * gTilesY);
+    uint tx = x / (uint)gSummaryWords;
+    uint block = x - tx * (uint)gSummaryWords;
     uint bx = 0u, by = 0u, bz = 0u, bw = 0u;
-    [loop] for (int j = 0; j < 96; ++j)
+    [loop] for (uint j = 0u; j < 96u; ++j)
     {
-        int word = block * 96 + j;
-        if (word >= (int)gWords) break;
-        float4 m = txMask.Load(int3(tx * (int)gWords + word, ty, 0));
+        uint word = block * 96u + j;
+        if (word >= (uint)gWords) break;
+        float4 m = txMask.Load(int3(tx * (uint)gWords + word, ty, 0));
         if (m.x > 0.0 || m.y > 0.0 || m.z > 0.0 || m.w > 0.0)
         {
-            uint bit = 1u << (uint)(j % 24);
+            uint bit = 1u << (j % 24u);
             if (j < 24) bx |= bit;
             else if (j < 48) by |= bit;
             else if (j < 72) bz |= bit;
@@ -10530,23 +11589,36 @@ float4 main(PS_IN pin)
     return float4((float)bx, (float)by, (float)bz, (float)bw);
 }
 ]]
-rainDynamicSceneCopyState.gpuHeadsPassB = rainDynamicSceneCopyState.gpuHeadsCommon .. [[
+rainDynamicSceneCopyState.gpuHeadsPassB = rainDynamicSceneCopyState.surface.shader .. rainDynamicSceneCopyState.gpuHeadsCommon .. [[
 void rgKern(float2 px, float2 c, float ax, float ay, float2 u, float code,
     float amp, inout float4 acc)
 {
     ax *= gKs; ay *= gKs;
-    float2 d = px - c;
+    float2 d = rgPlane(px-c);
     float2 v = float2(-u.y, u.x);
     float2 p = float2(dot(d, u) / max(ax, 1e-3), dot(d, v) / max(ay, 1e-3));
     float k = saturate(1.0 - dot(p, p)) * amp;
     if (k <= 0.0 || amp <= 0.005) return;
     acc.rgb = float3(min(code, 1.0), 1.0, 0.0) * k + acc.rgb * (1.0 - k);
-    acc.a = k + acc.a * (1.0 - k);
+    // A is the independent swept wipe footprint. Water RGB stays unchanged.
 }
 void rgEval(int i, float2 px, inout float4 acc)
 {
     float2 pos; float R; float2 vel; float idx; float gen; float rUV;
     if (!rgDrop(i, pos, R, vel, idx, gen, rUV)) return;
+    if(gSweepEnabled>.5) {
+        float4 path=txRainDropBounds.Load(int3(i,1,0));
+        float2 travel=rgPlane(pos-path.xy),delta=rgPlane(px-path.xy);
+        float length2=dot(travel,travel);
+        if(path.a>.5 && length2>1e-6) {
+            float t=saturate(dot(delta,travel)/length2);
+            float2 d=delta-travel*t;
+            float k=saturate(1-dot(d,d)/max(path.z*path.z,1e-6));
+            acc.a=max(acc.a,k);
+        }
+    }
+    float reach = R * (gKs * 1.4 + max(gMaxRadii, max(gPuddleReach * 1.1, 0.6)) + 0.1) + 2.0;
+    if(any(abs(px-pos)>rgExtent(reach))) return;
     float speed = length(vel);
     float seedA = rgFrac(idx * 0.7548776662 + gen * 0.5698402911);
     float seedB = rgFrac(idx * 0.6180339887 + gen * 0.4142135623);
@@ -10555,7 +11627,7 @@ void rgEval(int i, float2 px, inout float4 acc)
     if (gBodyStretch > 0.5)
     {
         float mr = min(gMaxRadii, speed * gLookback / max(R / gSize, 1e-6));
-        if (speed > 0.0 && mr > 0.20) { tail = pos - vel / speed * (mr * R); hasTail = true; }
+        if (speed > 0.0 && mr > 0.20) { tail = rgShift(pos,-vel / speed * (mr * R)); hasTail = true; }
     }
     // shape lobe
     bool hasLobe = false; float2 lobe = pos; float lobeR = 0.0;
@@ -10564,7 +11636,7 @@ void rgEval(int i, float2 px, inout float4 acc)
         float jitter = (seedB - 0.5) * 1.10;
         float2 dir = float2((pos.x / gSize - 0.5) * 0.9 + jitter, 1.0 + (seedA - 0.5) * 0.30);
         dir /= max(length(dir), 1e-6);
-        lobe = pos + dir * (R * (0.45 + 0.15 * seedB) * gShapeStrength);
+        lobe = rgShift(pos,dir * (R * (0.45 + 0.15 * seedB) * gShapeStrength));
         lobeR = R * (0.55 + 0.10 * seedB);
         R = R * (1.0 - 0.10 * gShapeStrength);
         hasLobe = true;
@@ -10581,8 +11653,8 @@ void rgEval(int i, float2 px, inout float4 acc)
         float2 dd = float2(cos(ang), sin(ang)) * (1.0 - motion) + vd * motion;
         dd /= max(length(dd), 0.001);
         float reach = R * gPuddleReach;
-        p1 = pos + dd * reach; r1 = R * (0.58 + 0.12 * puddleSeed);
-        p2 = pos + float2(-dd.y * 0.7 - dd.x * 0.35, dd.x * 0.7 - dd.y * 0.35) * reach;
+        p1 = rgShift(pos,dd * reach); r1 = R * (0.58 + 0.12 * puddleSeed);
+        p2 = rgShift(pos,float2(-dd.y * 0.7 - dd.x * 0.35, dd.x * 0.7 - dd.y * 0.35) * reach);
         r2 = R * 0.42;
         hasPuddle = true;
     }
@@ -10620,7 +11692,7 @@ void rgEval(int i, float2 px, inout float4 acc)
             float a = (seedA + k * 0.37) * 6.28318530718;
             float d = R * (0.25 + 0.30 * rgFrac(seedB * 7.13 + k * 0.29));
             float rr = R * (0.45 + 0.30 * rgFrac(seedA * 5.71 + k * 0.53));
-            rgKern(px, pos + float2(cos(a), sin(a)) * d, rr, rr, u, R / 32.0, amp, acc);
+            rgKern(px, rgShift(pos,float2(cos(a), sin(a)) * d), rr, rr, u, R / 32.0, amp, acc);
         }
     }
 }
@@ -10639,10 +11711,10 @@ void rgWalkWord(int w, int tx, int ty, float2 px,
     inout float4 acc, inout int occupied)
 {
     float4 m = txMask.Load(int3(tx * (int)gWords + w, ty, 0));
-    rgWalk(m.x, w * 96, px, acc, occupied);
-    rgWalk(m.y, w * 96 + 24, px, acc, occupied);
-    rgWalk(m.z, w * 96 + 48, px, acc, occupied);
-    rgWalk(m.w, w * 96 + 72, px, acc, occupied);
+    // One loop body, rather than four inlined copies of the complete kernel.
+    // m is read-only; dynamic l-value indexing is deliberately avoided.
+    [loop] for(uint channel=0u;channel<4u;++channel)
+        rgWalk(m[channel],w*96+(int)channel*24,px,acc,occupied);
 }
 void rgWalkSummary(float fbits, int base, int tx, int ty, float2 px,
     inout float4 acc, inout int occupied)
@@ -10659,11 +11731,12 @@ void rgWalkSummary(float fbits, int base, int tx, int ty, float2 px,
 float4 main(PS_IN pin)
 {
     if (gDebug > 2.5) return float4(0.0, 0.0, 0.0, 0.0);
+    if(rainValid(float2(pin.Tex.x,pin.Tex.y-1))<.5) return 0;
     float2 tex = pin.Tex;
     if (gFlipY > 0.5) tex.y = 1.0 - tex.y;
     float2 px = tex * gSize;
-    int tx = (int)min(floor(px.x / gTile), gTilesX - 1.0);
-    int ty = (int)min(floor(px.y / gTile), gTilesY - 1.0);
+    int tx = (int)min(floor(px.x / gTile.x), gTilesX - 1.0);
+    int ty = (int)min(floor(px.y / gTile.y), gTilesY - 1.0);
     float4 acc = 0.0;
     int occupied = 0;
     if (gSparseWords > 0.5)
@@ -10672,10 +11745,8 @@ float4 main(PS_IN pin)
         {
             float4 s = txSummary.Load(int3(tx * (int)gSummaryWords + block, ty, 0));
             int base = block * 96;
-            rgWalkSummary(s.x, base, tx, ty, px, acc, occupied);
-            rgWalkSummary(s.y, base + 24, tx, ty, px, acc, occupied);
-            rgWalkSummary(s.z, base + 48, tx, ty, px, acc, occupied);
-            rgWalkSummary(s.w, base + 72, tx, ty, px, acc, occupied);
+            [loop] for(uint channel=0u;channel<4u;++channel)
+                rgWalkSummary(s[channel],base+(int)channel*24,tx,ty,px,acc,occupied);
         }
     }
     else
@@ -10683,21 +11754,26 @@ float4 main(PS_IN pin)
         [loop] for (int w = 0; w < (int)gWords; ++w)
             rgWalkWord(w, tx, ty, px, acc, occupied);
     }
+    acc *= rainValid(float2(pin.Tex.x,pin.Tex.y-1));
     if (gDebug > 0.5 && gDebug < 1.5)
         return float4(saturate(occupied / 64.0), acc.g, 0.0, 1.0);
     return acc;
 }
 ]]
-rainDynamicSceneCopyState.gpuHeadsRun = function(target, size, sim)
+rainDynamicSceneCopyState.gpuHeadsRun = function(target, size, sim, product)
     local st = rainDynamicSceneCopyState
     local r = cfg.RUNTIME
     local state = rainStateReadIsA and rainStateA or rainStateB
     local meta = rainStateReadIsA and rainStateMetaA or rainStateMetaB
     local count = rainDynamicStateReadbackCount or 0
+    if product then state,meta,count=product.state,product.meta,product.count end
     if not state or not meta or count <= 0 then return false end
     local tile = math.max(16, math.floor(r.RAIN_GPU_HEADS_TILE))
+    -- At 4:1 this remains square in backing pixels; finer bins reduce
+    -- per-pixel candidate traffic without changing kernels or slot order.
+    tile=math.min(tile,32)
     local tilesX = math.ceil(size / tile)
-    local tilesY = tilesX
+    local tilesY = math.ceil(size/(tile*4))
     local words = math.ceil(count / 96)
     local maskW = tilesX * words
     local summaryWords = math.ceil(words / 96)
@@ -10727,10 +11803,28 @@ rainDynamicSceneCopyState.gpuHeadsRun = function(target, size, sim)
         st.gpuOverride:clear(rgbm.colors.transparent)
         st.gpuOverrideN = count
     end
+    -- No CPU splash writer runs with WF disabled: discard its previous body
+    -- suppression rather than hiding heads/trails indefinitely in wipe-only mode.
+    if product or not r.RAIN_DYNAMIC_WATER_FIELD_ENABLED then
+        st.gpuOverride:clear(rgbm.colors.transparent)
+        st.gpuOverrides={};st.gpuOverrideCount=0
+    end
     local values = st.gpuValues or {}
     st.gpuValues = values
+    if not st.gpuMetric or st.gpuMetricCount~=count then
+        if st.gpuMetric then st.gpuMetric:dispose() end
+        st.gpuMetric=ui.ExtraCanvas(vec2(count,1),1,render.AntialiasingMode.None,render.TextureFormat.R32G32B32A32.Float)
+        st.gpuMetric:setName('RainFX per-drop physical frame');st.gpuMetricCount=count
+    end
+    local metricParams={async=true,blendMode=render.BlendMode.Opaque,textures={txRainState=state},
+        values={gCount=count},shader=st.gpuMetricShader}
+    st.surface:bind(metricParams)
+    local okMetric,metricUpdated=pcall(function() return st.measure('Head metric',st.gpuMetric.updateWithShader,st.gpuMetric,metricParams) end)
+    if not okMetric or metricUpdated==false then st.gpuHeadsErr='metric pending: '..tostring(metricUpdated);return false end
     values.gSize = size
-    values.gTile = tile
+    values.gRainMetersPerUnit = st.surface:unit()
+    values.gRainReferencePerMM=r.RAIN_GPU_STATE_PHYSICAL_DIAMETER_UV_PER_MM
+    values.gTile = vec2(tile,tile*4)
     values.gTilesX = tilesX
     values.gTilesY = tilesY
     values.gWords = words
@@ -10739,13 +11833,17 @@ rainDynamicSceneCopyState.gpuHeadsRun = function(target, size, sim)
     values.gSummaryWords = summaryWords
     values.gSparseWords = r.RAIN_GPU_HEADS_SPARSE_WORDS and 1.0 or 0.0
     values.gCount = count
+    values.gHeadDisplayGain=r.RAIN_PHYSICS_SI_PREVIEW and r.RAIN_PHYSICS_DISPLAY_DIAMETER_GAIN
+        *(r.RAIN_PHYSICS_P2_BIRTH_PREVIEW and r.RAIN_GPU_STATE_LIFECYCLE
+            and (r.RAIN_GPU_STATE_MODE==3 or r.RAIN_GPU_STATE_MODE==6) and r.RAIN_BIRTH_DISPLAY_SCALE or 1) or 1
+    if product then values.gHeadDisplayGain=r.RAIN_PHYSICS_DISPLAY_DIAMETER_GAIN*r.RAIN_BIRTH_DISPLAY_SCALE end
     values.gKs = math.max(1.0, r.RAIN_DYNAMIC_WATER_FIELD_KERNEL_SCALE)
     values.gMaxRadii = r.RAIN_DYNAMIC_BIRTH_MASK_BODY_MAX_RADII
     values.gLookback = r.RAIN_DYNAMIC_BIRTH_MASK_BODY_LOOKBACK_SECONDS
     values.gBodyStretch = r.RAIN_DYNAMIC_BIRTH_MASK_BODY_STRETCH and 1.0 or 0.0
     values.gShapeOn = r.RAIN_DYNAMIC_BIRTH_MASK_SHAPE_VARIATION and 1.0 or 0.0
     values.gShapeStrength = math.max(0.0, math.min(1.5, r.RAIN_DYNAMIC_BIRTH_MASK_SHAPE_STRENGTH))
-    values.gPuddleOn = r.RAIN_DYNAMIC_BIRTH_PUDDLE_ENABLED and 1.0 or 0.0
+    values.gPuddleOn = not product and r.RAIN_DYNAMIC_BIRTH_PUDDLE_ENABLED and 1.0 or 0.0
     values.gPuddleMinMM = r.RAIN_DYNAMIC_BIRTH_PUDDLE_MIN_MM
     values.gPuddleShare = r.RAIN_DYNAMIC_BIRTH_PUDDLE_SHARE
     values.gPuddleReach = r.RAIN_DYNAMIC_BIRTH_PUDDLE_REACH
@@ -10754,17 +11852,34 @@ rainDynamicSceneCopyState.gpuHeadsRun = function(target, size, sim)
     values.gLobesOn = r.RAIN_DYNAMIC_WATER_FIELD_LOBES and 1.0 or 0.0
     values.gFlipY = r.RAIN_GPU_HEADS_FLIP_Y and 1.0 or 0.0
     values.gDebug = r.RAIN_GPU_HEADS_DEBUG or 0
+    values.gSweepEnabled=not product and not r.RAIN_PHYSICS_SI_PREVIEW and not st.newTrailActive and r.RAIN_DYNAMIC_TRAIL_MASK_ENABLED and 1 or 0
+    values.gSweepWidthScale=r.RAIN_DYNAMIC_TRAIL_MASK_WIPE_WIDTH_SCALE
+    values.gSweepWidthOffset=r.RAIN_DYNAMIC_TRAIL_MASK_WIPE_WIDTH_OFFSET_MM*r.RAIN_GPU_STATE_PHYSICAL_DIAMETER_UV_PER_MM*size*.5
+    values.gSweepMinRadius=math.max(.25,r.RAIN_DYNAMIC_TRAIL_MASK_MIN_WIDTH_TEXELS)*size/math.max(r.RAIN_DYNAMIC_TRAIL_MASK_SIZE,1)*.5
+    if not st.gpuBounds or st.gpuBoundsCount~=count then
+        if st.gpuBounds then st.gpuBounds:dispose() end
+        st.gpuBounds=ui.ExtraCanvas(vec2(count,3),1,render.AntialiasingMode.None,render.TextureFormat.R32G32B32A32.Float)
+        st.gpuBounds:setName('RainFX per-drop conservative bounds');st.gpuBoundsCount=count
+    end
+    if st.measure('Head bounds',st.gpuBounds.updateWithShader,st.gpuBounds,{async=true,
+        blendMode=render.BlendMode.Opaque,values=values,
+        textures={txRainState=state,txRainStateMeta=meta,txRainDropMetric=st.gpuMetric,
+            txRainPreviousState=product and state or (rainStateReadIsA and rainStateB or rainStateA),
+            txRainPreviousMeta=product and meta or (rainStateReadIsA and rainStateMetaB or rainStateMetaA)},
+        shader=st.gpuBoundsShader})==false then return false end
     local okA, errA = pcall(function()
-        st.gpuMask:updateWithShader({
-            textures = { txRainState = state, txRainStateMeta = meta },
+        local updated=st.measure('Head tiles',st.gpuMask.updateWithShader,st.gpuMask,{async=true,
+            textures = {txRainDropBounds=st.gpuBounds},
             values = values,
             shader = rainDynamicSceneCopyState.gpuHeadsPassA,
         })
+        if updated==false then error('tile shader pending') end
     end)
     if not okA then st.gpuHeadsErr = 'pass A: ' .. tostring(errA); return false end
     if r.RAIN_GPU_HEADS_SPARSE_WORDS then
         local okS, errS = pcall(function()
             local updated = st.gpuSummary:updateWithShader({
+                async=true,
                 textures = { txMask = st.gpuMask },
                 values = values,
                 shader = st.gpuHeadsSummaryPass,
@@ -10774,17 +11889,73 @@ rainDynamicSceneCopyState.gpuHeadsRun = function(target, size, sim)
         if not okS then st.gpuHeadsErr = 'summary: ' .. tostring(errS); return false end
     end
     local okB, errB = pcall(function()
-        target:updateWithShader({
+        local updated=st.measure('Head kernels',target.updateWithShader,target,{async=true,
             blendMode = render.BlendMode.Opaque,
-            textures = { txRainState = state, txRainStateMeta = meta,
-                txMask = st.gpuMask, txOverride = st.gpuOverride,
+            textures = {txRainState=state,txRainStateMeta=meta,txRainDu=st.surface.root..'du.dds',txRainDv=st.surface.root..'dv.dds',txRainBoundaryMask=textureRainBoundaryMask,txRainDropMetric=st.gpuMetric,
+                txMask = st.gpuMask, txOverride = st.gpuOverride,txRainDropBounds=st.gpuBounds,
                 txSummary = st.gpuSummary or st.gpuMask },
             values = values,
             shader = rainDynamicSceneCopyState.gpuHeadsPassB,
         })
+        if updated==false then error('head shader pending') end
     end)
     if not okB then st.gpuHeadsErr = 'pass B: ' .. tostring(errB); return false end
+    if not product and st.newTrailActive then
+        if not st.newTrail:prepare({state=state,meta=meta,
+            previousState=rainStateReadIsA and rainStateB or rainStateA,
+            previousMeta=rainStateReadIsA and rainStateMetaB or rainStateMetaA,
+            lifecycle=rainStateMetaUpdateParams.values.gRainStateLifecycle>.5,
+            metric=st.gpuMetric,override=st.gpuOverride},values,sim,st) then
+            st.gpuHeadsErr='New Trail shaders preparing';return false
+        end
+        st.newTrail:publish(sim,st)
+    end
     st.gpuHeadsErr = nil
+    return true
+end
+rainDynamicSceneCopyState.splashReference=function(size)
+    local r=cfg.RUNTIME
+    return r.RAIN_NEW_TRAIL_ENABLED and r.RAIN_NEW_TRAIL_SPLASH_REF_MM>0
+        and r.RAIN_NEW_TRAIL_SPLASH_REF_MM*r.RAIN_GPU_STATE_PHYSICAL_DIAMETER_UV_PER_MM*size*.5
+        or r.RAIN_DYNAMIC_WATER_FIELD_SPLASH_SIZE_REF
+end
+rainDynamicSceneCopyState.splashMinimum=function(size)
+    local r=cfg.RUNTIME
+    return r.RAIN_NEW_TRAIL_ENABLED and r.RAIN_NEW_TRAIL_SPLASH_MIN_MM>0
+        and r.RAIN_NEW_TRAIL_SPLASH_MIN_MM*r.RAIN_GPU_STATE_PHYSICAL_DIAMETER_UV_PER_MM*size*.5
+        or r.RAIN_DYNAMIC_WATER_FIELD_TEAR_MIN_KERNEL_TEXELS
+end
+rainDynamicSceneCopyState.newTrailMode=function(sim)
+    local st=rainDynamicSceneCopyState
+    local want=not cfg.RUNTIME.RAIN_PHYSICS_SI_PREVIEW and cfg.RUNTIME.RAIN_NEW_TRAIL_ENABLED and cfg.RUNTIME.RAIN_GPU_HEADS
+    local r=cfg.RUNTIME
+    if want then
+        st.pendingSplash=nil -- retired CPU trail queue has no consumer in New Trail
+        local samplesPerMM=r.RAIN_DYNAMIC_BIRTH_MASK_SIZE*r.RAIN_GPU_STATE_PHYSICAL_DIAMETER_UV_PER_MM
+        if r.RAIN_NEW_TRAIL_SPLASH_REF_MM<=0 then r.RAIN_NEW_TRAIL_SPLASH_REF_MM=2*r.RAIN_DYNAMIC_WATER_FIELD_SPLASH_SIZE_REF/samplesPerMM end
+        if r.RAIN_NEW_TRAIL_SPLASH_MIN_MM<=0 then r.RAIN_NEW_TRAIL_SPLASH_MIN_MM=2*r.RAIN_DYNAMIC_WATER_FIELD_TEAR_MIN_KERNEL_TEXELS/samplesPerMM end
+        if r.RAIN_NEW_TRAIL_MICRO_RIM_D<0 then
+            r.RAIN_NEW_TRAIL_MICRO_RIM_D=r.RAIN_DYNAMIC_MICRO_PATTERN_RIM_TEXELS
+                /math.max(r.RAIN_DYNAMIC_MICRO_PATTERN_TEXELS_PER_CELL*(r.RAIN_DYNAMIC_MICRO_PATTERN_RADIUS_MIN+r.RAIN_DYNAMIC_MICRO_PATTERN_RADIUS_MAX),.01)
+        end
+    end
+    if want and not st.newTrail then
+        local factory,err=st.loadRuntimeModule('rain_trails.lua')
+        if not factory then st.gpuHeadsErr=err;return false end
+        local a=assert(st.gpuHeadsPassB:find('void rgWalk(',1,true))
+        st.newTrail=factory({folder=appFolder,runtime=cfg.RUNTIME,surface=st.surface,
+            boundary=textureRainBoundaryMask,measure=st.measure,
+            summary=st.gpuHeadsSummaryPass,traversal=st.gpuHeadsPassB:sub(a)})
+    end
+    if (want or false)~=st.newTrailActive then
+        for _,name in ipairs({'waterTrailA','waterTrailB','trailMaskA','trailMaskB'}) do
+            if st[name] then st[name]:dispose();st[name]=nil end
+        end
+        st.waterTrailRead=nil;st.waterTrailReady=false;st.trailMaskRead=nil;st.trailMaskFrame=nil
+        st.newTrailActive=want or false
+        if not want and st.newTrail then st.newTrail:dispose() end
+    end
+    if want then st.newTrail:environment(sim,st) end
     return true
 end
 -- Splash v2 overrides (body amplitude, residual scale) collected by the
@@ -10816,7 +11987,7 @@ void splashKern(float2 px, float2 c, float ax, float ay, float2 u,
     float code, float energy, float amp, inout float4 acc)
 {
     ax *= gKs; ay *= gKs;
-    float2 d = px - c;
+    float2 d = px-c;
     float2 v = float2(-u.y, u.x);
     float2 p = float2(dot(d, u) / max(ax, 1e-3),
         dot(d, v) / max(ay, 1e-3));
@@ -10914,18 +12085,17 @@ rainDynamicSceneCopyState.gpuSplashRender = function(target, size)
         local cols = 32
         local atlasW = st.gpuSplashAtlasW
         local atlasH = st.gpuSplashAtlasH
-        target:update(function()
+        st.surface:updateAtlas(target,size,function()
             for j = 1, #drawList do
                 local o = drawList[j]
                 local col = (j - 1) % cols
                 local row = math.floor((j - 1) / cols)
-                ui.drawImage(drawAtlas,
-                    vec2(o[2] - o[8], o[3] - o[8]),
-                    vec2(o[2] + o[8], o[3] + o[8]),
-                    rgbm(1.0, 1.0, 1.0, 1.0),
-                    vec2(col * tile / atlasW, row * tile / atlasH),
-                    vec2((col + 1) * tile / atlasW,
-                        (row + 1) * tile / atlasH))
+                local q1,q2,q3,q4=vec2(),vec2(),vec2(),vec2()
+                local supported=st.surface:quad(q1,q2,q3,q4,o[2],o[3],o[8],o[8],1,0,size)
+                local u0,v0=col*tile/atlasW,row*tile/atlasH
+                local u1,v1=(col+1)*tile/atlasW,(row+1)*tile/atlasH
+                if supported then ui.drawImageQuad(drawAtlas,q1,q2,q3,q4,rgbm(1,1,1,1),
+                    vec2(u0,v0),vec2(u1,v0),vec2(u1,v1),vec2(u0,v1)) end
             end
         end)
     end
@@ -10984,7 +12154,7 @@ rainDynamicSceneCopyState.gpuSplashRender = function(target, size)
         gSplashBreakAt = r.RAIN_DYNAMIC_WATER_FIELD_SPLASH_BREAK_AT,
         gSplashHollowAt = r.RAIN_DYNAMIC_WATER_FIELD_SPLASH_HOLLOW_AT,
         gSplashMinKernel = math.max(0.5,
-            r.RAIN_DYNAMIC_WATER_FIELD_TEAR_MIN_KERNEL_TEXELS) }
+            st.splashMinimum(size)) }
     local writeAtlas = st.gpuSplashWriteIsA
         and st.gpuSplashAtlasA or st.gpuSplashAtlasB
     local updated = writeAtlas:updateWithShader({
@@ -11006,7 +12176,15 @@ rainDynamicSceneCopyState.updateTrailMaskTimed = function(sim)
     return res
 end
 rainDynamicSceneCopyState.updateBirthMask = function(sim)
-    if not rainDynamicStateHasSnapshot then return end
+    if cfg.RUNTIME.RAIN_PHYSICS_SI_PREVIEW then
+        local st=rainDynamicSceneCopyState
+        st.waterTrailRead=nil;st.waterTrailReady=false;st.waterTrailComposite=nil
+        st.trailMaskRead=nil;st.newTrailActive=false
+        if st.gpuSplashList then for i=#st.gpuSplashList,1,-1 do st.gpuSplashList[i]=nil end end
+        if st.gpuOverrides then for i=#st.gpuOverrides,1,-1 do st.gpuOverrides[i]=nil end end
+        if st.gpuOverride then st.gpuOverride:clear(rgbm.colors.transparent) end
+    end
+    if not rainDynamicStateHasSnapshot and not cfg.RUNTIME.RAIN_PHYSICS_SI_PREVIEW then return end
     local state = rainDynamicSceneCopyState
     local size = math.max(128, math.floor(
         cfg.RUNTIME.RAIN_DYNAMIC_BIRTH_MASK_SIZE))
@@ -11018,7 +12196,7 @@ rainDynamicSceneCopyState.updateBirthMask = function(sim)
         if state.birthMaskA then state.birthMaskA:dispose() end
         if state.birthMaskB then state.birthMaskB:dispose() end
         state.birthMaskWaterField = true
-        state.birthMaskA = ui.ExtraCanvas(vec2(size, size), 1,
+        state.birthMaskA = ui.ExtraCanvas(vec2(size, math.max(1,math.floor(size/4))), 1,
             birthFormat)
             :setName('RainFX Birth Mask A')
         state.birthMaskB = nil
@@ -11037,6 +12215,7 @@ rainDynamicSceneCopyState.updateBirthMask = function(sim)
         state.birthMaskSuspended = false
     end
     if state.birthMaskFrame == sim.frame then return end
+    state.cpuSplashFrameEvents=0
     -- Water-field heads redraw every frame; the separate trail canvas keeps
     -- history. Self-accumulating heads would flatten into plateaus.
     local fullRedraw = true
@@ -11046,14 +12225,26 @@ rainDynamicSceneCopyState.updateBirthMask = function(sim)
     -- R1.1: GPU heads fill the canvas; the CPU pass then only overlays the
     -- splash / tear pieces and records splash overrides.
     state.gpuHeadsActive = false
-    if waterField and cfg.RUNTIME.RAIN_GPU_HEADS then
+    if (cfg.RUNTIME.RAIN_PHYSICS_SI_PREVIEW or waterField or state.newTrailActive) and cfg.RUNTIME.RAIN_GPU_HEADS then
         local tg = cfg.RUNTIME.RAIN_PERFORMANCE_PROFILING and os.preciseClock() or 0.0
-        local okG, resG = pcall(state.gpuHeadsRun, target, size, sim)
+        local okG, resG = pcall(state.measure,'Heads total',state.gpuHeadsRun,target,size,sim)
         state.gpuHeadsActive = okG and resG == true
+        state.gpuHeadsPending=not state.gpuHeadsActive
+        if state.gpuHeadsPending then
+            state.birthMaskReady=false
+            state.gpuHeadsErr=not okG and tostring(resG) or state.gpuHeadsErr or 'GPU head shaders pending'
+            return false -- no expensive CPU particle fallback while compiling
+        end
         if not okG then state.gpuHeadsErr = tostring(resG) end
         state.profGpuSubmitMs = ((cfg.RUNTIME.RAIN_PERFORMANCE_PROFILING and os.preciseClock() or 0.0) - tg) * 1000.0
     end
 
+    if cfg.RUNTIME.RAIN_PHYSICS_SI_PREVIEW then
+        state.birthMaskReady=state.gpuHeadsActive
+        state.birthMaskFrame=state.gpuHeadsActive and sim.frame or nil
+        if not state.gpuHeadsActive then state.birthMaskRead=nil end
+        return state.gpuHeadsActive
+    end
     local cpuBuildStart = cfg.RUNTIME.RAIN_PERFORMANCE_PROFILING and os.preciseClock() or 0.0
     local stamps = {}
     local count = rainDynamicStateReadbackCount
@@ -11070,6 +12261,47 @@ rainDynamicSceneCopyState.updateBirthMask = function(sim)
     local stretched = 0
     local maxMotionRadii = 0.0
 
+    local shaped,puddles=0,0
+    if state.newTrailActive and state.gpuHeadsActive then
+        -- Heads/shapes/paths are GPU-owned. CPU centres are only needed for
+        -- active impact splashes, never for every old living drop.
+        local r=cfg.RUNTIME
+        if r.RAIN_DYNAMIC_WATER_FIELD_SPLASH_V2 then
+            local car=ac.getCar(0);local kmh=car and car.speedKmh or 0
+            local threshold=math.min(r.RAIN_GPU_SIZE_MIN_HEAVY,r.RAIN_GPU_SIZE_MAX_HEAVY)
+                +math.abs(r.RAIN_GPU_SIZE_MAX_HEAVY-r.RAIN_GPU_SIZE_MIN_HEAVY)
+                *math.max(0,math.min(r.RAIN_DYNAMIC_WATER_FIELD_TEAR_HEAVY_SIZE_PERCENT,100))*.01
+            for index=1,count do
+                local age=state.birthSeenAt and state.birthSeenAt[index]
+                age=age and rainDynamicStateRenderClock-age
+                local gen=state.generation and state.generation[index] or 0
+                local origin=state.tearOrigin and state.tearOrigin[index]
+                local radius=rainDynamicStateRadius[index] or 0
+                local duration=origin and origin.generation==gen and origin.duration
+                    or r.RAIN_DYNAMIC_WATER_FIELD_SPLASH_SECONDS*1.4
+                local selected=origin and origin.generation==gen
+                    or radius*2/r.RAIN_GPU_STATE_PHYSICAL_DIAMETER_UV_PER_MM>=threshold
+                    or kmh>r.RAIN_DYNAMIC_WATER_FIELD_TEAR_MIN_KMH
+                        and rainDynamicSurfaceFrac(index*.438579+gen*.913247)<r.RAIN_DYNAMIC_WATER_FIELD_SPLASH_SPEED_SHARE
+                if selected and age and age>=0 and age<duration*3 and (rainDynamicStateAlive[index] or 0)>.5 then
+                    local u,v=state.surface:preview(rainDynamicStateU[index] or -1,rainDynamicStateV[index] or -2,
+                        rainDynamicStateVelocityU[index] or 0,rainDynamicStateVelocityV[index] or 0,predictedAge,index)
+                    if state.surface:valid(u,v) then
+                        local growth=age<growTime and (.28+.72*math.min(age/growTime,1)) or 1
+                        local R=radius*size*growth
+                        if r.RAIN_DYNAMIC_BIRTH_MASK_SHAPE_VARIATION and R>=1.2
+                            and rainDynamicSurfaceFrac(index*.7548776662+gen*.5698402911)>.34 then
+                            R=R*(1-.1*math.max(0,math.min(r.RAIN_DYNAMIC_BIRTH_MASK_SHAPE_STRENGTH,1.5)))
+                        end
+                        state.splashStampPool=state.splashStampPool or {}
+                        local stamp=state.splashStampPool[index] or {};state.splashStampPool[index]=stamp
+                        stamp.x,stamp.y,stamp.radius,stamp.index=u*size,(v+1)*size,R,index
+                        stamps[#stamps+1]=stamp
+                    end
+                end
+            end
+        end
+    else
     -- Give new births a few growing stamps before the rotating refresh
     -- sweep handles all living drops. Rotation avoids low-slot bias.
     for inspected = 0, count - 1 do
@@ -11081,13 +12313,10 @@ rainDynamicSceneCopyState.updateBirthMask = function(sim)
         if age and age >= 0.0 and age < growTime
             and (rainDynamicStateAlive[index] or 0.0) > 0.5
         then
-            local u = (rainDynamicStateU[index] or -1.0)
-                + (rainDynamicStateVelocityU[index] or 0.0)
-                    * predictedAge
-            local v = (rainDynamicStateV[index] or -2.0)
-                + (rainDynamicStateVelocityV[index] or 0.0)
-                    * predictedAge
-            if u >= 0.0 and u <= 1.0 and v >= -1.0 and v <= 0.0 then
+            local u,v=state.surface:preview(rainDynamicStateU[index] or -1,
+                rainDynamicStateV[index] or -2,rainDynamicStateVelocityU[index] or 0,
+                rainDynamicStateVelocityV[index] or 0,predictedAge,index)
+            if state.surface:valid(u,v) then
                 local growth = math.min(age / growTime, 1.0)
                 stamps[#stamps + 1] = {
                     x = u * size, y = (v + 1.0) * size,
@@ -11115,13 +12344,10 @@ rainDynamicSceneCopyState.updateBirthMask = function(sim)
                 and state.birthSeenAt[index]
             local age = birthAt and rainDynamicStateRenderClock - birthAt
             if not age or age >= growTime then
-                local u = (rainDynamicStateU[index] or -1.0)
-                    + (rainDynamicStateVelocityU[index] or 0.0)
-                        * predictedAge
-                local v = (rainDynamicStateV[index] or -2.0)
-                    + (rainDynamicStateVelocityV[index] or 0.0)
-                        * predictedAge
-                if u >= 0.0 and u <= 1.0 and v >= -1.0 and v <= 0.0 then
+                local u,v=state.surface:preview(rainDynamicStateU[index] or -1,
+                    rainDynamicStateV[index] or -2,rainDynamicStateVelocityU[index] or 0,
+                    rainDynamicStateVelocityV[index] or 0,predictedAge,index)
+                if state.surface:valid(u,v) then
                     local radiusPx =
                         (rainDynamicStateRadius[index] or 0.0) * size
                     local stamp = {
@@ -11135,9 +12361,7 @@ rainDynamicSceneCopyState.updateBirthMask = function(sim)
                             rainDynamicStateVelocityU[index] or 0.0
                         local velocityV =
                             rainDynamicStateVelocityV[index] or 0.0
-                        local speed = math.sqrt(
-                            velocityU * velocityU
-                            + velocityV * velocityV)
+                        local speed = state.surface:length(u,v,velocityU,velocityV)
                         local motionRadii = math.min(
                             cfg.RUNTIME.RAIN_DYNAMIC_BIRTH_MASK_BODY_MAX_RADII,
                             speed
@@ -11161,8 +12385,8 @@ rainDynamicSceneCopyState.updateBirthMask = function(sim)
     end
     state.birthMaskCursor = count > 0
         and (cursor - 1 + inspected) % count + 1 or 1
-    local shaped = 0
-    local puddles = 0
+    shaped = 0
+    puddles = 0
     if cfg.RUNTIME.RAIN_DYNAMIC_BIRTH_MASK_SHAPE_VARIATION
         or cfg.RUNTIME.RAIN_DYNAMIC_BIRTH_PUDDLE_ENABLED then
         local strength = math.max(0.0, math.min(1.5,
@@ -11188,8 +12412,7 @@ rainDynamicSceneCopyState.updateBirthMask = function(sim)
                     local length = math.sqrt(dirX * dirX + dirY * dirY)
                     local reach = radius
                         * (0.45 + 0.15 * secondary) * strength
-                    stamp.lobeX = stamp.x + dirX / length * reach
-                    stamp.lobeY = stamp.y + dirY / length * reach
+                    stamp.lobeX,stamp.lobeY=state.surface:shift(stamp.x,stamp.y,dirX/length*reach,dirY/length*reach,size)
                     stamp.lobeRadius = radius * (0.55 + 0.10 * secondary)
                 end
                 stamp.radius = radius * (1.0 - 0.10 * strength)
@@ -11212,8 +12435,8 @@ rainDynamicSceneCopyState.updateBirthMask = function(sim)
                     * math.pi * 2.0
                 local velocityU = rainDynamicStateVelocityU[stamp.index] or 0.0
                 local velocityV = rainDynamicStateVelocityV[stamp.index] or 0.0
-                local speed = math.sqrt(velocityU * velocityU
-                    + velocityV * velocityV)
+                velocityU,velocityV=state.surface:plane(stamp.x/size,stamp.y/size-1,velocityU,velocityV)
+                local speed = math.sqrt(velocityU * velocityU + velocityV * velocityV)
                 local motion = math.min(speed * 10.0, 1.0)
                 local dx = math.cos(angle) * (1.0 - motion)
                     + (speed > 0.000001 and velocityU / speed or 0.0)
@@ -11225,38 +12448,38 @@ rainDynamicSceneCopyState.updateBirthMask = function(sim)
                 dx, dy = dx / norm, dy / norm
                 local reach = stamp.radius
                     * cfg.RUNTIME.RAIN_DYNAMIC_BIRTH_PUDDLE_REACH
-                stamp.puddleX = stamp.x + dx * reach
-                stamp.puddleY = stamp.y + dy * reach
+                stamp.puddleX,stamp.puddleY=state.surface:shift(stamp.x,stamp.y,dx*reach,dy*reach,size)
                 stamp.puddleRadius = stamp.radius * (0.58 + 0.12 * puddleSeed)
-                stamp.puddle2X = stamp.x
-                    + (-dy * 0.7 - dx * 0.35) * reach
-                stamp.puddle2Y = stamp.y
-                    + (dx * 0.7 - dy * 0.35) * reach
+                stamp.puddle2X,stamp.puddle2Y=state.surface:shift(stamp.x,stamp.y,
+                    (-dy*.7-dx*.35)*reach,(dx*.7-dy*.35)*reach,size)
                 stamp.puddle2Radius = stamp.radius * 0.42
                 puddles = puddles + 1
             end
             end
         end
     end
+    end
     if waterField then
         state.profCpuBuildMs = ((cfg.RUNTIME.RAIN_PERFORMANCE_PROFILING and os.preciseClock() or 0.0) - cpuBuildStart) * 1000.0
         -- Bake the kernels outside any canvas:update() callback.
-        state.waterKernel(state)
-        if cfg.RUNTIME.RAIN_DYNAMIC_WATER_FIELD_SHEET_RIBBON then
+        if not state.newTrailActive then state.waterKernel(state) end
+        if not state.newTrailActive and cfg.RUNTIME.RAIN_DYNAMIC_WATER_FIELD_SHEET_RIBBON then
             state.waterRibbonKernel(state)
         end
         local overlayStart = cfg.RUNTIME.RAIN_PERFORMANCE_PROFILING and os.preciseClock() or 0.0
         if #stamps > 0 and not (state.gpuHeadsActive
                 and (cfg.RUNTIME.RAIN_GPU_HEADS_DEBUG or 0) >= 1.5) then
-            if state.gpuHeadsActive and cfg.RUNTIME.RAIN_GPU_SPLASH then
-                -- Metadata only: no head quads are submitted in R1.4.
+            if state.gpuHeadsActive then
+                -- GPU owns heads for both splash modes. Collect metadata once,
+                -- then draw only active CPU splashes, not every head's geometry.
                 local splashStateStart = cfg.RUNTIME.RAIN_PERFORMANCE_PROFILING and os.preciseClock() or 0.0
                 state.waterFieldCollectGpuSplash(state, stamps, size)
                 state.profSplashStateMs =
                     ((cfg.RUNTIME.RAIN_PERFORMANCE_PROFILING and os.preciseClock() or 0.0) - splashStateStart) * 1000.0
+                if not cfg.RUNTIME.RAIN_GPU_SPLASH then state.waterFieldDrawCpuSplash(state,target,size) end
             else
                 state.profSplashStateMs = 0.0
-                target:update(function()
+                state.surface:updateAtlas(target,size,function()
                     state.waterFieldDrawStamps(state, stamps, size, sim)
                 end)
             end
@@ -11296,7 +12519,7 @@ rainDynamicSceneCopyState.updateBirthMask = function(sim)
         end
         state.profHeadOverlayMs = ((cfg.RUNTIME.RAIN_PERFORMANCE_PROFILING and os.preciseClock() or 0.0) - overlayStart) * 1000.0
         local trailStart = cfg.RUNTIME.RAIN_PERFORMANCE_PROFILING and os.preciseClock() or 0.0
-        state.waterFieldUpdateTrail(state, stamps, size, sim)
+        state.measure('WF trail + film',state.waterFieldUpdateTrail,state,stamps,size,sim)
         state.profWaterTrailMs = ((cfg.RUNTIME.RAIN_PERFORMANCE_PROFILING and os.preciseClock() or 0.0) - trailStart) * 1000.0
     end
     state.birthMaskRead = target
@@ -11309,9 +12532,9 @@ rainDynamicSceneCopyState.updateBirthMask = function(sim)
     state.birthMaskPuddles = (state.birthMaskPuddles or 0) + puddles
     state.birthMaskMaxMotion = math.max(
         state.birthMaskMaxMotion or 0.0, maxMotionRadii)
-    if sim.frame % 180 == 0 then
+    if cfg.RUNTIME.RAIN_DYNAMIC_BIRTH_MASK_LOG and sim.frame % 180 == 0 then
         ac.log(appNameDebug .. ' Dynamic birth mask: '
-            .. tostring(size) .. 'x' .. tostring(size)
+            .. tostring(size) .. 'x' .. tostring(math.max(1,math.floor(size/4)))
             .. ' stamps=' .. tostring(state.birthMaskStamps)
             .. ' fresh=' .. tostring(state.birthMaskFresh)
             .. ' stretched=' .. tostring(state.birthMaskStretched)
@@ -11408,7 +12631,8 @@ render.onSceneReady(function()
         sim.cameraClipFar
     )
     local shotOk, shotResult = pcall(function()
-        local updated = rainDynamicSceneCopyState.geometryShot:update(
+        local updated = rainDynamicSceneCopyState.measure('World refraction capture',
+            rainDynamicSceneCopyState.captureUpdate,rainDynamicSceneCopyState.geometryShot,
             sim.cameraPosition,
             sim.cameraLook,
             sim.cameraUp,
@@ -11533,7 +12757,7 @@ rainDynamicSceneCopyState.rainOverlayRender = function(ov, sim)
     pcall(function() ov.shot:setClippingPlanes(
         math.max(sim.cameraClipNear or 0.05, 0.001), sim.cameraClipFar) end)
     local ok, res = pcall(function()
-        return ov.shot:update(sim.cameraPosition, sim.cameraLook,
+        return rainDynamicSceneCopyState.captureUpdate(ov.shot,sim.cameraPosition, sim.cameraLook,
             sim.cameraUp, sim.cameraFOV)
     end)
     if not ok then ov.err = tostring(res) end
@@ -11549,39 +12773,152 @@ render.onSceneReady(function()
 end)
 -- Visor layer V1 (docs/RAINFX_VISOR_LAYER.md).
 rainDynamicSceneCopyState.visorLayer = { hidden = false }
+rainDynamicSceneCopyState.e1SurfaceTest = {attempts = 0}
+rainDynamicSceneCopyState.e1SurfaceTarget = function()
+    local index = math.min(2, math.max(0, math.floor(cfg.RUNTIME.RAIN_VISOR_LAYER_E1_TEST_MESH + 0.5)))
+    return ({'GLASS_COAT_FX', 'GLASS_INT_FX', 'GLASS_EXT_FX'})[index + 1], index
+end
+rainDynamicSceneCopyState.e1SurfaceDraw = function(phase)
+    local r = cfg.RUNTIME
+    if not r.RAIN_VISOR_LAYER_E1_SURFACE_TEST then return end
+    local stage = math.min(2, math.max(0, math.floor(r.RAIN_VISOR_LAYER_E1_TEST_STAGE + 0.5)))
+    if (stage == 0 and phase ~= 'slot') or (stage ~= 0 and phase ~= 'final') then return end
+    local test = rainDynamicSceneCopyState.e1SurfaceTest
+    if r.RAIN_VISOR_LAYER == false then
+        test.status = 'Blocked: visor layer is off'
+        return
+    end
+    local name, index = rainDynamicSceneCopyState.e1SurfaceTarget()
+    local editor = rainDynamicSceneCopyState.visorLayerEditor(name)
+    if not editor or not editor.targetMesh or #editor.targetMesh == 0 then
+        test.status = 'Blocked: target mesh missing: ' .. name
+        return
+    end
+    if editor.visible == false then
+        test.status = 'Blocked: target Visible is off: ' .. name
+        return
+    end
+    test.params = test.params or {
+        transform = 'original', async = true, values = {},
+        -- Inline and independent of the common shader loader and all textures.
+        shader = [[float4 main(PS_IN pin) {
+            float a = saturate(gE1TestAlpha);
+            return float4(gE1TestColor * a, a);
+        }]],
+    }
+    local p = test.params
+    p.mesh = editor.targetMesh
+    p.values.gE1TestAlpha = r.RAIN_VISOR_LAYER_E1_TEST_ALPHA
+    p.values.gE1TestColor = index == 0 and rgb(0, 1, 0)
+        or index == 1 and rgb(0, 1, 1) or rgb(1, 0, 1)
+    render.setBlendMode(render.BlendMode.BlendPremultiplied)
+    render.setCullMode(render.CullMode.None)
+    render.setDepthMode(stage == 2 and render.DepthMode.Off or render.DepthMode.ReadOnly)
+    test.attempts = test.attempts + 1
+    test.frame=ac.getSim().frame
+    test.lastDrawTime = os.clock()
+    local ok, result = pcall(function()
+        editor.targetMesh:setVisible(true, false)
+        return render.mesh(p)
+    end)
+    local hidden, hideErr = pcall(function() editor.targetMesh:setVisible(false, false) end)
+    local vd = rainDynamicSceneCopyState.visorDefocus   -- section 179: drawn after the V-D background
+    if vd then vd.afterBg = (vd.afterBg or 0) + 1 end
+    -- Restore the surrounding glass-pass state even if the draw fails.
+    render.setBlendMode(render.BlendMode.BlendPremultiplied)
+    render.setCullMode(render.CullMode.None)
+    render.setDepthMode(render.DepthMode.ReadOnly)
+    test.status = not ok and ('Draw error: ' .. tostring(result))
+        or not hidden and ('Hide error: ' .. tostring(hideErr))
+        or ('Draw API result: ' .. tostring(result) .. ' (visual confirmation required)')
+    if ok and result~=false and hidden then test.viewKey=rainDynamicSceneCopyState.renderViewKey() end
+end
+rainDynamicSceneCopyState.e1SurfaceUI = function()
+    local r = cfg.RUNTIME
+    local test = rainDynamicSceneCopyState.e1SurfaceTest
+    ui.text('E1 stage 1: custom surface visibility')
+    if ui.checkbox('E1 surface output test', r.RAIN_VISOR_LAYER_E1_SURFACE_TEST) then
+        r.RAIN_VISOR_LAYER_E1_SURFACE_TEST = not r.RAIN_VISOR_LAYER_E1_SURFACE_TEST
+        rainDynamicSceneCopyState.e1SurfaceTest = {attempts = 0}
+        test = rainDynamicSceneCopyState.e1SurfaceTest
+    end
+    for _, setting in ipairs({
+        {'E1 target: 0 coating / 1 INT / 2 EXT', 'RAIN_VISOR_LAYER_E1_TEST_MESH', 0, 2, '%.0f'},
+        {'E1 placement: 0 slot / 1 final / 2 final, depth off', 'RAIN_VISOR_LAYER_E1_TEST_STAGE', 0, 2, '%.0f'},
+        {'E1 surface test opacity', 'RAIN_VISOR_LAYER_E1_TEST_ALPHA', 0.05, 1.0, '%.2f'},
+    }) do
+        local value, changed = ui.slider(setting[1], r[setting[2]], setting[3], setting[4], setting[5])
+        if changed then
+            r[setting[2]] = setting[4] == 2 and math.floor(value + 0.5) or value
+            test.attempts, test.status, test.lastDrawTime = 0, nil, nil
+        end
+    end
+    local name = rainDynamicSceneCopyState.e1SurfaceTarget()
+    ui.text('Target: ' .. name)
+    ui.text('Draw attempts: ' .. tostring(test.attempts))
+    if r.RAIN_VISOR_LAYER_E1_SURFACE_TEST then
+        local editor = rainDynamicSceneCopyState.visorLayerEditor(name)
+        if not r.RAIN_VISOR_LAYER then ui.textWrapped('Blocked: visor layer is off')
+        elseif not r.RAIN_VISOR_OVERLAY and not r.RAIN_VISOR_SCENE_STACK then
+            ui.textWrapped('Blocked: no visor rendering path enabled')
+        elseif not editor or not editor.targetMesh or #editor.targetMesh == 0 then
+            ui.textWrapped('Blocked: target mesh missing')
+        elseif editor.visible == false then ui.textWrapped('Blocked: target Visible is off')
+        elseif not test.lastDrawTime or os.clock() - test.lastDrawTime > 1 then
+            ui.textWrapped('Waiting: no recent visor draw callback for the selected placement')
+        end
+        if test.status then ui.textWrapped(test.status) end
+    end
+    ui.textWrapped('Green=coating, cyan=INT, magenta=EXT. Final placement temporarily '
+        .. 'tints the band too. This tests geometry/blending only; it is not a reflection.')
+end
 rainDynamicSceneCopyState.visorLayerDefs = function()
     local T = appFolder .. '/texture/'
-    return {
+    -- BAND-SDF-1: signed-distance band (clean anti-aliased edge); RAIN_VISOR_LAYER_BAND_SDF=false -> the binary original
+    local BAND = cfg.RUNTIME.RAIN_VISOR_LAYER_BAND_SDF == false and 'GLASS/FX/ext_txBand.png' or 'GLASS/FX/ext_txBand_sdf.png'
+    local defs = {
         -- s44: all two-sided (user: single-sided parts were overdrawn by
         -- the two-sided ones; the cost difference is negligible).
         housing = {
-            { mesh = 'BODY_FRAME_OVERLAY', two = true, mat = 'FRAME',
-                tex = T .. 'BODY_FRAME/BODY_FRAME_1K_txDiff.dds',
-                nrm = T .. 'BODY_FRAME/BODY_FRAME_1K_txNormal.dds' },
-            { mesh = 'BODY_GLASSLINE_OVERLAY', two = true, grey = true, mat = 'RUBBER', interior = true,
-                nrm = T .. 'BODY_FRAME/BODY_INT_BORDER_GLASSLINE_2K_txNormal.dds' },
-            { mesh = 'BODY_FABRIC_OVERLAY', two = true, mat = 'FABRIC', interior = true,
-                tex = T .. 'BODY_FRAME/BODY_INT_FABRIC_2K_txDiff.dds',
-                nrm = T .. 'BODY_FRAME/BODY_INT_FABRIC_4K_txNormal.dds',
-                maps = T .. 'BODY_FRAME/BODY_INT_FABRIC_2K_txMaps.dds' },
+            { mesh = 'FRAME_MAIN', two = true, mat = 'FRAME',
+                tex = T .. 'GLASS/E1_GEOMETRY/frame_txDiffuse.dds',
+                nrm = T .. 'GLASS/E1_GEOMETRY/frame_txNormal.dds' },
+            { mesh = 'BAND_INNER', two = true, grey = true, mat = 'RUBBER', interior = true,
+                nrm = T .. 'GLASS/E1_GEOMETRY/rubber_txNormal.dds' },
+            { mesh = 'BODY_FABRIC_TRACE', two = true, mat = 'FABRIC', interior = true,
+                tex = T .. 'GLASS/E1_GEOMETRY/fabric_txDiffuse.dds',
+                nrm = T .. 'GLASS/E1_GEOMETRY/fabric_txNormal.dds',
+                maps = T .. 'GLASS/E1_GEOMETRY/fabric_txMaps.png' },
+            {mesh='CAM',two=true,mat='CAM',tex=T..'GLASS/E1_GEOMETRY/cam_txDiffuse.dds'},
+            {mesh='CAM_COVER',two=true,mat='CAM',tex=T..'GLASS/E1_GEOMETRY/camCover_txDiffuse.dds'},
+            {mesh='CAM_FABRIC',two=true,mat='CAM',tex=T..'GLASS/E1_GEOMETRY/camFabric_txDiffuse.dds',
+                nrm=T..'GLASS/E1_GEOMETRY/camFabric_txNormal.dds',maps=T..'GLASS/E1_GEOMETRY/camFabric_txMaps.dds'},
         },
         -- back to front (outermost first, as seen from the eye)
         glass = {
-            { mesh = 'GLASS_COATING_OVERLAY', two = true, kind = 2 },
+            { mesh = 'GLASS_COAT_FX', two = true, kind = 2,
+              scratch = T .. 'GLASS/FX/coat_scratch.dds' },   -- S1 (section 106): docs/tools/build_visor_scratch_dds.py
             { rain = true },
-            { mesh = 'GLASS_INT_OVERLAY', two = true, kind = 3,
-              band = T .. 'GLASS/GLASS_EXT_BAND_WITH_ALPHAMASK.dds',
+            -- GLASS-ORDER-1: EXT band before INT -- the eye looks through INT (innermost) at EXT, so the INT optics /
+            -- E2/E3 refract the band (their capture is taken after it). rev s55-s57 drew EXT last ('the band owns the
+            -- final overlap') because the band was not in the capture; RAIN_VISOR_LAYER_EXT_LAST restores that order.
+            { mesh = 'GLASS_EXT_FX', two = true, kind = 1,
+              tex = T .. BAND,
+              nrm = T .. 'GLASS/FX/ext_txNormal.png' },
+            { mesh = 'GLASS_INT_FX', two = true, kind = 3,
+              band = T .. BAND,
               bandUV = T .. 'GLASS/GLASS_INT_EXT_UV_FIELD.dds',
-              nrm = T .. 'GLASS/GLASS_INT_EXT_4k_txNormal.dds',
-              outline = T .. 'GLASS/GLASS_INT_OUTLINE_MASK.png',
-              lens = T .. 'GLASS/GLASS_INT_LENS_FIELD.dds' },
-            { mesh = 'GLASS_COATING_OVERLAY', two = true, kind = 4 },
-            -- The band owns the final overlap; inner optics never replace it.
-            { mesh = 'GLASS_EXT_OVERLAY', two = true, kind = 1,
-              tex = T .. 'GLASS/GLASS_EXT_BAND_WITH_ALPHAMASK.dds',
-              nrm = T .. 'GLASS/GLASS_INT_EXT_4k_txNormal.dds' },
+              nrm = T .. 'GLASS/FX/int_txNormal.dds',
+              outline = T .. 'GLASS/FX/int_outline.png',
+              lens = T .. 'GLASS/FX/int_lens.dds',
+              rim = T .. 'GLASS/FX/int_rim.dds' },   -- R1 (section 91): docs/tools/build_visor_rim_field.py
         },
     }
+    if cfg.RUNTIME.RAIN_VISOR_LAYER_EXT_LAST then   -- comparison: rev s55-s57 order (EXT over INT, band not refracted)
+        local g = defs.glass
+        g[#g - 1], g[#g] = g[#g], g[#g - 1]
+    end
+    return defs
 end
 -- s56: per-mesh parameter UI of the custom-shader (*_OVERLAY) meshes,
 -- shown in the KN5 tab material popup.
@@ -11589,22 +12926,45 @@ rainDynamicSceneCopyState.visorLayerItemFor = function(meshName)
     local vl = rainDynamicSceneCopyState.visorLayer
     local defs = vl.defs or rainDynamicSceneCopyState.visorLayerDefs()
     for _, it in ipairs(defs.housing) do
-        if it.mesh == meshName then return it end
+        if it.mesh == meshName then return nil end
     end
     for _, it in ipairs(defs.glass) do
         if it.mesh == meshName then return it end
     end
-    if meshName == 'GLASS_RAINFX_OVERLAY' then return { rainNote = true } end
+    if meshName == 'GLASS_RAINFX' then return { rainNote = true } end
     return nil
+end
+-- S1 (section 106): scratch wear W = the RainFX2 coat wear (B1d: grows with rain time at coatWearRate, tear-off resets) --
+-- read from the loaded core only (never loads it here); manual W when RainFX2 is off or the link is unticked
+rainDynamicSceneCopyState.scratchWear = function()
+    local r = cfg.RUNTIME
+    if r.RAIN_VISOR_LAYER_SCRATCH_W_RAINFX ~= false then
+        local core = rainDynamicSceneCopyState.rainfx2
+        if core then return math.min(math.max(core.coatWear or (core.p and core.p.coatWear) or 0, 0), 1) end
+    end
+    return r.RAIN_VISOR_LAYER_SCRATCH_W or 0.5
 end
 rainDynamicSceneCopyState.visorLayerParamUI = function(editor, item)
     local r = cfg.RUNTIME
     local function sl(label, key, a, b, fmt)
         local v, ch = ui.slider(label, r[key], a, b, fmt)
-        if ch then r[key] = v end
+        if ch then r[key] = v;rainDynamicSceneCopyState.materialSettings:markDirty() end
     end
     local function ck(label, key)
-        if ui.checkbox(label, r[key]) then r[key] = not r[key] end
+        if ui.checkbox(label, r[key]) then
+            r[key] = not r[key];rainDynamicSceneCopyState.materialSettings:markDirty()
+        end
+    end
+    if item.retired then
+        ui.textWrapped('Retired housing overlay: hidden and excluded from rendering and reflection capture.')
+        return
+    end
+    if item.mesh and not item.rain then   -- O1 (section 89)
+        ck('Claim depth over the car glass (O1: windscreen water cannot cover this layer where it owns its pixel)', 'RAIN_VISOR_LAYER_DEPTH_CLAIM_'..item.mesh)
+        sl('  claim where layer alpha >= (all glass layers)', 'RAIN_VISOR_LAYER_DEPTH_CLAIM_A', 0.05, 1.0, '%.2f')
+        ck('  O1 depth claim on (all glass layers)', 'RAIN_VISOR_LAYER_DEPTH_CLAIM')
+        local vl=rainDynamicSceneCopyState.visorLayer
+        ui.text(string.format('  claimed layers this frame: %d%s',vl.claimDrawn or 0,vl.claimErr and (' | '..vl.claimErr) or ''))
     end
     ui.text('Custom shader (rainVisorLayer.hlsl), scene stack. '
         .. 'Values are runtime config (RAIN_VISOR_LAYER_*).')
@@ -11638,39 +12998,97 @@ rainDynamicSceneCopyState.visorLayerParamUI = function(editor, item)
     elseif item.kind == 2 then
         sl('Glass film alpha (shared by coating / inner glass)', 'RAIN_VISOR_LAYER_GLASS_ALPHA', 0.0, 0.5, '%.3f')
         ui.separator()
-        ck('E1 mesh-normal Fresnel foundation', 'RAIN_VISOR_LAYER_E1')
-        ck('E1 reflected direction debug', 'RAIN_VISOR_LAYER_E1_DEBUG')
-        sl('E1 polycarbonate IOR', 'RAIN_VISOR_LAYER_E1_BASE_IOR', 1.01, 2.0, '%.3f')
-        sl('E1 reflection gain', 'RAIN_VISOR_LAYER_E1_BASE_GAIN', 0.0, 10.0, '%.3f')
-        ui.text('Camera HDR only; no screen offset, shell warp or scene captures. Offscreen rays have no source.')
-    elseif item.kind == 3 then
-        ck('E2/E3 inner glass optics (prototype)', 'RAIN_VISOR_LAYER_OPTICS')
-        ck('Preview effective sharp rim', 'RAIN_VISOR_LAYER_OPTICS_MASK_PREVIEW')
-        sl('Masked optics brightness', 'RAIN_VISOR_LAYER_OPTICS_BRIGHTNESS', 0.0, 2.0, '%.2f')
-        sl('E2 relief normal strength', 'RAIN_VISOR_LAYER_OPTICS_NORMAL', 0.0, 6.0, '%.3f')
-        sl('E3 refraction (pixels)', 'RAIN_VISOR_LAYER_OPTICS_REFRACTION_PX', 0.0, 48.0, '%.2f px')
-        sl('E3 lens slope gain', 'RAIN_VISOR_LAYER_OPTICS_LENS_GAIN', 0.0, 16.0, '%.2f')
-        sl('E3 hairline split (pixels)', 'RAIN_VISOR_LAYER_OPTICS_BLUR_PX', 0.0, 3.0, '%.2f px')
-        sl('Rim peak sharpness (higher = narrower)', 'RAIN_VISOR_LAYER_OPTICS_RIM_SHARPNESS', 1.0, 8.0, '%.2f')
-        sl('Rim normal peak threshold', 'RAIN_VISOR_LAYER_OPTICS_RIM_PEAK', 0.08, 1.0, '%.3f')
-        ui.text('E2 normal-map relief lighting (independent of E3)')
-        sl('Relief highlight', 'RAIN_VISOR_LAYER_OPTICS_RELIEF_SPEC', 0.0, 4.0, '%.2f')
-        sl('Relief gloss', 'RAIN_VISOR_LAYER_OPTICS_RELIEF_GLOSS', 0.0, 1.0, '%.2f')
-        sl('Relief shading', 'RAIN_VISOR_LAYER_OPTICS_RELIEF_SHADE', 0.0, 1.0, '%.2f')
-        sl('Rim transmission loss', 'RAIN_VISOR_LAYER_OPTICS_TRANSMISSION_LOSS', 0.0, 0.8, '%.2f')
-        sl('Rim environment reflection', 'RAIN_VISOR_LAYER_OPTICS_REFLECTION', 0.0, 1.0, '%.2f')
-        sl('Rim reflection reach (pixels)', 'RAIN_VISOR_LAYER_OPTICS_REFLECTION_PX', 0.0, 160.0, '%.1f px')
+        -- S1 scratch / dust (section 106)
+        ck('Scratch / dust (S1)', 'RAIN_VISOR_LAYER_SCRATCH')
+        if r.RAIN_VISOR_LAYER_SCRATCH ~= false then
+            if type(r.RAIN_VISOR_LAYER_SCRATCH_PREVIEW) ~= 'number' then
+                r.RAIN_VISOR_LAYER_SCRATCH_PREVIEW = r.RAIN_VISOR_LAYER_SCRATCH_PREVIEW == true and 1 or 0
+            end
+            sl('  preview: 0 off / 1 S0 texture (sharp) + UV grid / 2 lod (R used, G defocus, B screen; /12)', 'RAIN_VISOR_LAYER_SCRATCH_PREVIEW', 0, 2, '%.0f')
+            ck('  wear W from RainFX2 coat wear (tear-off resets)', 'RAIN_VISOR_LAYER_SCRATCH_W_RAINFX')
+            if r.RAIN_VISOR_LAYER_SCRATCH_W_RAINFX == false then
+                sl('  wear W (manual)', 'RAIN_VISOR_LAYER_SCRATCH_W', 0.0, 1.0, '%.2f')
+            end
+            ui.text(string.format('  W now: %.2f', rainDynamicSceneCopyState.scratchWear()))
+            sl('  grain floor (cut faint noise; strength below is removed)', 'RAIN_VISOR_LAYER_SCRATCH_FLOOR', 0.0, 0.5, '%.3f')
+            sl('  sun gain', 'RAIN_VISOR_LAYER_SCRATCH_GAIN', 0.0, 1.0, '%.3f')
+            sl('  groove wall tilt min (deg)', 'RAIN_VISOR_LAYER_SCRATCH_BETA_MIN', 0.0, 80.0, '%.0f')
+            sl('  groove wall tilt max (deg)', 'RAIN_VISOR_LAYER_SCRATCH_BETA_MAX', 0.0, 80.0, '%.0f')
+            sl('  groove scatter (white when lit)', 'RAIN_VISOR_LAYER_SCRATCH_DIFF', 0.0, 2.0, '%.2f')
+            sl('  refracted lobe through the walls', 'RAIN_VISOR_LAYER_SCRATCH_TRANS', 0.0, 4.0, '%.2f')
+            sl('  lobe sharpness', 'RAIN_VISOR_LAYER_SCRATCH_TRANS_EXP', 2.0, 400.0, '%.0f')
+            sl('  grazing-view coverage boost (Fresnel)', 'RAIN_VISOR_LAYER_SCRATCH_FRES_K', 0.0, 10.0, '%.1f')
+            sl('  dust halo share (screen sources)', 'RAIN_VISOR_LAYER_SCRATCH_ISO', 0.0, 1.0, '%.2f')
+            sl('  diffuse sky veil', 'RAIN_VISOR_LAYER_SCRATCH_VEIL', 0.0, 0.2, '%.3f')
+            sl('  defocus: pupil (mm; 0 = sharp)', 'RAIN_VISOR_LAYER_SCRATCH_PUPIL_MM', 0.0, 6.0, '%.1f')
+            sl('  defocus: real eye-to-visor distance (mm)', 'RAIN_VISOR_LAYER_SCRATCH_VISOR_MM', 20.0, 120.0, '%.0f')
+            ui.text(string.format('  blur angle %.2f deg', math.deg((r.RAIN_VISOR_LAYER_SCRATCH_PUPIL_MM or 0.2) / math.max(r.RAIN_VISOR_LAYER_SCRATCH_VISOR_MM or 74.0, 1))))
+            sl('  screen sources gain (floodlights / headlights; 0 = off)', 'RAIN_VISOR_LAYER_SCRATCH_IMG_GAIN', 0.0, 10.0, '%.2f')
+            sl('  screen source threshold (x scene mean)', 'RAIN_VISOR_LAYER_SCRATCH_THR', 0.0, 50.0, '%.1f')
+            sl('  dust halo blur (mip)', 'RAIN_VISOR_LAYER_SCRATCH_HALO_LOD', 0.0, 8.0, '%.1f')
+        end
         ui.separator()
-        ui.text('Optics inside the outline band (independent of the sharp rim)')
-        ck('Outline band interior refraction', 'RAIN_VISOR_LAYER_OPTICS_INTERIOR')
-        sl('Interior refraction (pixels)', 'RAIN_VISOR_LAYER_OPTICS_INTERIOR_PX', 0.0, 48.0, '%.2f px')
-        sl('Interior normal influence', 'RAIN_VISOR_LAYER_OPTICS_INTERIOR_NORMAL', 0.0, 6.0, '%.2f')
-        sl('Interior dome thickness (pixels)', 'RAIN_VISOR_LAYER_OPTICS_INTERIOR_BEND_PX', 0.0, 16.0, '%.2f px')
-        sl('Interior hairline split (pixels)', 'RAIN_VISOR_LAYER_OPTICS_INTERIOR_SPLIT_PX', 0.0, 3.0, '%.2f px')
-        sl('Interior blur radius (pixels)', 'RAIN_VISOR_LAYER_OPTICS_INTERIOR_BLUR_PX', 0.0, 12.0, '%.2f px')
-        sl('Interior blur amount', 'RAIN_VISOR_LAYER_OPTICS_INTERIOR_BLUR_AMOUNT', 0.0, 1.0, '%.2f')
-        sl('Interior soft defocus radius', 'RAIN_VISOR_LAYER_OPTICS_INTERIOR_SOFT_PX', 0.0, 24.0, '%.2f px')
-        sl('Interior soft defocus amount', 'RAIN_VISOR_LAYER_OPTICS_INTERIOR_SOFT_AMOUNT', 0.0, 1.0, '%.2f')
+        rainDynamicSceneCopyState.e1SurfaceUI()
+        rainDynamicSceneCopyState.cachedOptics:ui()
+        if not cfg.RUNTIME.RAIN_VISOR_OPTICS_ENABLED then
+            rainDynamicSceneCopyState.e1SourceUI()
+            rainDynamicSceneCopyState.e1PrimaryUI()
+        end
+    elseif item.kind == 3 then
+        rainDynamicSceneCopyState.cachedOptics:ui()
+        ck('INT rim optics (R2h: inner-liner step + cliff / gentle lens)', 'RAIN_VISOR_LAYER_OPTICS')
+        ui.separator()
+        ck('V-D0 whole-visor defocus (image-space bokeh, our thin-lens CoC; TRAIL_REVIEW3 section 142)', 'RAIN_VISOR_LAYER_VD')
+        if r.RAIN_VISOR_LAYER_VD == true then
+            sl('  entrance pupil A (mm)', 'RAIN_VISOR_LAYER_VD_APERTURE_MM', 0.0, 4.0, '%.2f')
+            sl('  focus distance zf (m)', 'RAIN_VISOR_LAYER_VD_FOCUS_M', 0.03, 2.0, '%.3f')
+            sl('  strength (x CoC)', 'RAIN_VISOR_LAYER_VD_GAIN', 0.0, 3.0, '%.2f')
+            sl('  max CoC radius (px)', 'RAIN_VISOR_LAYER_VD_MAX_PX', 2.0, 120.0, '%.0f')
+            sl('  taps', 'RAIN_VISOR_LAYER_VD_TAPS', 4.0, 48.0, '%.0f')
+            sl('  near-content depth slack (x visor distance)', 'RAIN_VISOR_LAYER_VD_NEAR_SLACK', 1.0, 4.0, '%.2f')
+            sl('  housing range without visor (m; beyond = far, kept sharp)', 'RAIN_VISOR_LAYER_VD_OPEN_NEAR_M', 0.1, 2.0, '%.2f')
+            do   -- section 178: per camera
+                local cur = rainDynamicSceneCopyState.vdCameraEntry()
+                ui.text('  cameras (current: ' .. (cur and cur[2] or '?') .. ')')
+                for i, c in ipairs(rainDynamicSceneCopyState.vdCameras) do
+                    if i % 2 == 0 then ui.sameLine(330, 0) end
+                    ck('    ' .. c[2], 'RAIN_VISOR_LAYER_VD_CAM_' .. c[1])
+                end
+            end
+            ck('  exclude the INT rim lens body (section 141)', 'RAIN_VISOR_LAYER_VD_EXCLUDE_RIM')
+            sl('  coverage estimate threshold (only without RainFX2 cover; 0 = additive)', 'RAIN_VISOR_LAYER_VD_COVER', 0.0, 1.0, '%.2f')
+            sl('  debug: 0 off / 1 CoC (R visor, G opaque depth, B opaque near) / 2 kept sharp: rim + haze (blue = visor) / 3 near coverage / 4 visor layer (difference x4) / 5 visor layer coverage / 6 G-buffer as used (R distance / 0.3 m, G kept, B coverage; grey = housing in front, black = no visor) / 7 hybrid class map (blue cheap, red full, green half candidate, yellow boundary) / 8 A/B difference / 9 A/B candidate', 'RAIN_VISOR_LAYER_VD_DEBUG', 0.0, 9.0, '%.0f')
+            ui.textWrapped('  '..(rainDynamicSceneCopyState.visorDefocus.status or 'V-D0 pending'))
+            rainDynamicSceneCopyState.vdEvalUI(ck,sl)
+        end
+        ui.separator()
+        -- A/B (E7 review): the pre-GLASS-ORDER-1 order -- INT right after rain, EXT last; both captures before EXT
+        if ui.checkbox('EXT band drawn last (pre GLASS-ORDER-1 order, A/B)', r.RAIN_VISOR_LAYER_EXT_LAST == true) then
+            r.RAIN_VISOR_LAYER_EXT_LAST = not r.RAIN_VISOR_LAYER_EXT_LAST
+            local vl = rainDynamicSceneCopyState.visorLayer;vl.defs = nil;vl.drawnSet = nil
+        end
+        ck('R1 rim field preview (red = crease / step, blue = inner edge, green = outward points up; isolines 0.1)', 'RAIN_VISOR_LAYER_RIM_PREVIEW')
+        sl('  cliff deviation right behind the liner (deg)', 'RAIN_VISOR_LAYER_RIM_DEV_DEG', 0.0, 40.0, '%.1f')
+        sl('  cliff width (share of the band)', 'RAIN_VISOR_LAYER_RIM_CLIFF_W', 0.01, 0.5, '%.3f')
+        sl('  cliff blur (mip)', 'RAIN_VISOR_LAYER_RIM_CLIFF_BLUR', 0.0, 6.0, '%.2f')
+        sl('  cliff smear (x the deviation a pixel spans)', 'RAIN_VISOR_LAYER_RIM_SMEAR_K', 0.0, 4.0, '%.2f')
+        sl('  gentle lens deviation at the outer edge (deg)', 'RAIN_VISOR_LAYER_RIM_END_DEG', 0.0, 45.0, '%.1f')
+        sl('  gentle lens growth power', 'RAIN_VISOR_LAYER_RIM_POWER', 0.5, 6.0, '%.2f')
+        sl('  step width (rim texels from the inner edge)', 'RAIN_VISOR_LAYER_RIM_STEP_TEX', 0.1, 8.0, '%.2f')
+        sl('  step strength', 'RAIN_VISOR_LAYER_RIM_STEP_K', 0.0, 1.0, '%.2f')
+        sl('  risers in the step (connected lines)', 'RAIN_VISOR_LAYER_RIM_STEP_N', 1, 6, '%.0f')
+        sl('  riser share of a step cell', 'RAIN_VISOR_LAYER_RIM_RISER', 0.05, 0.9, '%.2f')
+        sl('  incidence exponent (1 = physical; lower = sides bend like the top)', 'RAIN_VISOR_LAYER_RIM_INC_K', 0.0, 1.0, '%.2f')
+        sl('  radial share of the bend direction (0 edge normal .. 1 from the visor centre)', 'RAIN_VISOR_LAYER_RIM_RADIAL_K', 0.0, 1.0, '%.2f')
+        sl('  step facet deviation (deg)', 'RAIN_VISOR_LAYER_RIM_STEP_DEG', 0.0, 40.0, '%.1f')
+        sl('  step reflection', 'RAIN_VISOR_LAYER_RIM_REFLECT', 0.0, 3.0, '%.2f')
+        sl('  step sun glint', 'RAIN_VISOR_LAYER_RIM_SPEC', 0.0, 20.0, '%.1f')
+        sl('  gentle lens blur (mip)', 'RAIN_VISOR_LAYER_RIM_BLUR', 0.0, 4.0, '%.2f')
+        sl('  direction sign (+1 shows the scene beyond the rim)', 'RAIN_VISOR_LAYER_RIM_SIGN', -1.0, 1.0, '%.0f')
+        ck('  re-project the EXT band texture into the rim (A/B; off = the band as captured)', 'RAIN_VISOR_LAYER_RIM_BAND_OVERLAY')
+        sl('Rim optics brightness (effect gain)', 'RAIN_VISOR_LAYER_OPTICS_BRIGHTNESS', 0.0, 2.0, '%.2f')
+        sl('Convex region tint darkness', 'RAIN_VISOR_LAYER_OPTICS_CONVEX_TINT', 0.0, 1.0, '%.2f')
+        ui.textWrapped('Convex tint: 0 clear / 1 black. Uses the authored convex region including its crown; keeps the central window clear.')
     end
     if item.interior then
         ui.separator()
@@ -11686,6 +13104,12 @@ rainDynamicSceneCopyState.visorLayerParamUI = function(editor, item)
     end
     ui.separator()
     ui.text('Shared lighting (all custom-shader meshes)')
+    ck('Housing: native engine multimap', 'RAIN_VISOR_LAYER_NATIVE_HOUSING')
+    if r.RAIN_VISOR_LAYER_NATIVE_HOUSING and item.mat then
+        ui.textWrapped('Native housing uses engine lighting/shadows and original material textures. Custom light controls below apply to glass/legacy housing only.')
+        ui.textWrapped(rainDynamicSceneCopyState.nativeHousingStatus or 'Waiting for native material setup')
+    end
+    ck('Housing: reference multimap lighting', 'RAIN_VISOR_LAYER_REFERENCE_HOUSING')
     sl('Stack sun (x HDR light colour)', 'RAIN_VISOR_LAYER_SUN_HDR', 0.0, 3.0, '%.2f')
     sl('Ambient (x source-mean luminance)', 'RAIN_VISOR_LAYER_AMBIENT', 0.0, 2.0, '%.2f')
     sl('Ambient sky chroma', 'RAIN_VISOR_LAYER_AMBIENT_SAT', 0.0, 1.0, '%.2f')
@@ -11708,8 +13132,9 @@ rainDynamicSceneCopyState.visorLayerDrawnSet = function()
     if vl.drawnSet then return vl.drawnSet end
     local set = {}
     local defs = vl.defs or rainDynamicSceneCopyState.visorLayerDefs()
-    for _, it in ipairs(defs.housing) do if it.mesh then set[it.mesh] = true end end
     for _, it in ipairs(defs.glass) do if it.mesh then set[it.mesh] = true end end
+    -- Rain is drawn by its own callback, not by the native DUMMY material.
+    set.GLASS_RAINFX = true
     vl.drawnSet = set
     return set
 end
@@ -11721,66 +13146,31 @@ rainDynamicSceneCopyState.visorLayerSceneHide = function(hide)
     for _, e in ipairs(MATERIAL_EDITORS or {}) do
         if e.targetMesh and #e.targetMesh > 0 then
             local hideThis = hide and drawn[e.meshName]
+            -- Custom optical sheets have no native colour/shadow role. Hiding
+            -- only at HUD time is too late for the engine shadow render list.
+            if drawn[e.meshName] then e.targetMesh:setShadows(false) end
             e.targetMesh:setVisible((not hideThis) and e.visible or false, false)
         end
     end
     vl.hidden = hide
 end
--- s51 mirror / main pass switching (render.on stages exist for both).
-rainDynamicSceneCopyState.visorLayerPassSwitch = function(mirror)
-    local r = cfg.RUNTIME
-    if not (r.RAIN_VISOR_OVERLAY and r.RAIN_VISOR_LAYER and r.RAIN_VISOR_LAYER_MIRROR_STOCK) then
-        return
-    end
-    local vl = rainDynamicSceneCopyState.visorLayer
-    local drawn = rainDynamicSceneCopyState.visorLayerDrawnSet()
-    for _, e in ipairs(MATERIAL_EDITORS or {}) do
-        if drawn[e.meshName] and e.targetMesh and #e.targetMesh > 0 then
-            e.targetMesh:setVisible(mirror and e.visible or false, false)
-        end
-    end
-    if vl.probe then
-        vl.probe:setVisible((not mirror) and r.RAIN_VISOR_LAYER_SHADOW_PROBE and true or false)
-    end
+-- FX sheets have no native mirror colour/shadow role.
+rainDynamicSceneCopyState.visorLayerPassSwitch = function()
+    rainDynamicSceneCopyState.visorLayerSceneHide(true)
 end
-if cfg.RUNTIME.RAIN_VISOR_OVERLAY and cfg.RUNTIME.RAIN_VISOR_LAYER_MIRROR_STOCK then
-    render.on('mirror.track.opaque', function()
-        pcall(rainDynamicSceneCopyState.visorLayerPassSwitch, true)
-    end)
-    render.on('main.track.opaque', function()
-        pcall(rainDynamicSceneCopyState.visorLayerPassSwitch, false)
-    end)
-end
+render.on('mirror.track.opaque',rainDynamicSceneCopyState.visorLayerPassSwitch)
 rainDynamicSceneCopyState.visorLayerDrawItem = function(item, ov)
     local r = cfg.RUNTIME
+    if item.mat and not ov.internalSource then return end -- native KN5 main-camera draw
     local vl = rainDynamicSceneCopyState.visorLayer
-    local e = rainDynamicSceneCopyState.visorLayerEditor(item.mesh)
+    local e = ov.internalSource and rainDynamicSceneCopyState.e1SourceEditor(item.mesh)
+        or rainDynamicSceneCopyState.visorLayerEditor(item.mesh)
     if not e or not e.targetMesh or #e.targetMesh == 0 or e.visible == false then
         return
     end
-    if item.kind == 4 then
-        local ok,err=pcall(function()
-            local shader
-            for _,sh in ipairs(shaders) do if sh.ID=='RAINFXE1FOUNDATION' and sh.LOADED then shader=sh.HLSL end end
-            if not shader then vl.err='E1 foundation shader pending'; return end
-            local params={mesh=e.targetMesh,transform='original',shader=shader,
-                textures={txE1Source=ov.src},values={
-                    gE1Look=ac.getCameraForward(),gE1Side=ac.getCameraSide(),gE1Up=ac.getCameraUp(),
-                    gE1TanFov=math.tan(math.rad(ac.getCameraFOV())*0.5),
-                    gE1Aspect=math.max(ov.w or 1280,1)/math.max(ov.h or 720,1),
-                    gE1IOR=r.RAIN_VISOR_LAYER_E1_BASE_IOR or 1.585,
-                    gE1Gain=r.RAIN_VISOR_LAYER_E1_BASE_GAIN or 1.0,
-                    gE1Debug=r.RAIN_VISOR_LAYER_E1_DEBUG and 1 or 0}}
-            render.setCullMode(render.CullMode.None)
-            e.targetMesh:setVisible(true,false)
-            render.mesh(params)
-        end)
-        e.targetMesh:setVisible(false,false)
-        if not ok then vl.err='E1 foundation: '..tostring(err);ac.log(vl.err) end
-        return
-    end
     local shader = vl.shader
-    if not shader then return end
+    if not shader then return false end
+    if not ov.internalSource and ov.viewKey and item.drawViewKey==ov.viewKey then return true end
     local sim = ac.getSim()
     local lc = sim and sim.lightColor or rgb(1, 1, 1)
     local lmax = math.max(lc.r, lc.g, lc.b, 1e-3)
@@ -11790,30 +13180,54 @@ rainDynamicSceneCopyState.visorLayerDrawItem = function(item, ov)
         -- s53 scene stack: real HDR light colour, toned by post-processing
         sun = rgb(lc.r, lc.g, lc.b) * r.RAIN_VISOR_LAYER_SUN_HDR
     end
+    if ov.internalSource then sun = sun * r.RAIN_VISOR_LAYER_E1_SOURCE_SUN_WEIGHT end
     item.params = item.params or {
         mesh = e.targetMesh, transform = 'original', shader = shader,
         textures = { txLayerDiffuse = false, txLayerSource = false,
-            txLayerNormal = false, txLayerMaps = false, txLayerOutline = false, txLayerLens = false, txLayerBand = false, txLayerBandUV = false,
+            txLayerNormal = false, txLayerMaps = false, txLayerOutline = false, txLayerLens = false, txLayerRim = false, txLayerScratch = false, txLayerBand = false, txLayerBandUV = false,
             txLayerProbe = false },
         values = {},
     }
     local p = item.params
+    p.async=true
+    p.shader = ov.internalSource and r.RAIN_VISOR_LAYER_E1_SOURCE_MODE == 2 and [[
+        float4 main(PS_IN pin) {
+            float checker = fmod(floor(pin.Tex.x*16)+floor(pin.Tex.y*16),2);
+            float3 color = gLayerMat < 0.5 ? float3(1,0.15,0.05)
+                : gLayerMat < 1.5 ? float3(0.05,1,0.15)
+                : gLayerMat < 2.5 ? float3(0.1,0.2,1)
+                : gLayerMat < 3.5 ? float3(1,0.5,0.15) : float3(0.7,0.1,1);
+            return float4(color * lerp(0.3,1,checker),1);
+        }
+    ]] or shader
     p.mesh = e.targetMesh
     p.textures.txLayerDiffuse = item.tex or ov.src
     p.textures.txLayerSource = ov.src
     p.textures.txLayerNormal = item.nrm or ov.src
     p.textures.txLayerOutline = item.outline or ov.src
     p.textures.txLayerLens = item.lens or ov.src
+    p.textures.txLayerRim = item.rim or ov.src   -- R1 rim field (section 91)
+    p.textures.txLayerScratch = item.scratch or ov.src   -- S1 scratch / dust (section 106)
     p.textures.txLayerBand = item.band or ov.src
     p.textures.txLayerBandUV = item.bandUV or ov.src
     p.textures.txLayerMaps = item.maps or ov.src
+    if rainDynamicSceneCopyState.nativeGlass then
+        rainDynamicSceneCopyState.nativeGlass:bind(p,'Layer',not ov.internalSource and ov.hdr==true)
+    else
+        p.textures.txLayerNativeDepth=false
+        p.values.gLayerNativeOn=0
+        p.values.gLayerNativePixelScale=vec2(1,1)
+    end
     local v = p.values
     local M = item.mat or 'FRAME'
     local function mr(key, def)
         local val = r['RAIN_VISOR_LAYER_' .. M .. '_' .. key]
         return val == nil and def or val
     end
-    v.gLayerMat = M == 'FABRIC' and 2.0 or (M == 'RUBBER' and 1.0 or 0.0)
+    v.gLayerMat = item.mesh=='DRIVER_FACE' and 3.0
+        or item.mesh=='DRIVER_BALAKLAVA' and 4.0
+        or M == 'FABRIC' and 2.0 or (M == 'RUBBER' and 1.0 or 0.0)
+    v.gLayerReferenceHousing = r.RAIN_VISOR_LAYER_REFERENCE_HOUSING and 1.0 or 0.0
     v.gLayerUseNormal = item.nrm and 1.0 or 0.0
     v.gLayerUseMaps = item.maps and 1.0 or 0.0
     v.gLayerNormalFlipG = r.RAIN_VISOR_LAYER_NORMAL_FLIP_G and 1.0 or 0.0
@@ -11873,54 +13287,77 @@ rainDynamicSceneCopyState.visorLayerDrawItem = function(item, ov)
     v.gLayerAmbientMip = r.RAIN_VISOR_LAYER_AMBIENT_MIP
     v.gLayerGlassAlpha = r.RAIN_VISOR_LAYER_GLASS_ALPHA
     v.gLayerOptics = (item.kind == 3 and r.RAIN_VISOR_LAYER_OPTICS) and 1.0 or 0.0
-    v.gLayerOpticsNormal = r.RAIN_VISOR_LAYER_OPTICS_NORMAL
-    v.gLayerOpticsRefractionPx = r.RAIN_VISOR_LAYER_OPTICS_REFRACTION_PX
-    v.gLayerOpticsBlurPx = r.RAIN_VISOR_LAYER_OPTICS_BLUR_PX
-    v.gLayerOpticsRimSharpness = r.RAIN_VISOR_LAYER_OPTICS_RIM_SHARPNESS
-    v.gLayerOpticsRimPeak = r.RAIN_VISOR_LAYER_OPTICS_RIM_PEAK
-    v.gLayerOpticsLensGain = r.RAIN_VISOR_LAYER_OPTICS_LENS_GAIN
-    v.gLayerOpticsTransmissionLoss = r.RAIN_VISOR_LAYER_OPTICS_TRANSMISSION_LOSS
-    v.gLayerOpticsReflection = r.RAIN_VISOR_LAYER_OPTICS_REFLECTION
-    v.gLayerOpticsReflectionPx = r.RAIN_VISOR_LAYER_OPTICS_REFLECTION_PX
-    v.gLayerOpticsMaskPreview = r.RAIN_VISOR_LAYER_OPTICS_MASK_PREVIEW and 1.0 or 0.0
-    v.gLayerOpticsBrightness = r.RAIN_VISOR_LAYER_OPTICS_BRIGHTNESS
-    v.gLayerOpticsReliefSpec = r.RAIN_VISOR_LAYER_OPTICS_RELIEF_SPEC
-    v.gLayerOpticsReliefGloss = r.RAIN_VISOR_LAYER_OPTICS_RELIEF_GLOSS
-    v.gLayerOpticsReliefShade = r.RAIN_VISOR_LAYER_OPTICS_RELIEF_SHADE
-    v.gLayerOpticsInterior = r.RAIN_VISOR_LAYER_OPTICS_INTERIOR and 1.0 or 0.0
-    v.gLayerOpticsInteriorPx = r.RAIN_VISOR_LAYER_OPTICS_INTERIOR_PX
-    v.gLayerOpticsInteriorNormal = r.RAIN_VISOR_LAYER_OPTICS_INTERIOR_NORMAL
-    v.gLayerOpticsInteriorBendPx = r.RAIN_VISOR_LAYER_OPTICS_INTERIOR_BEND_PX
-    v.gLayerOpticsInteriorSplitPx = r.RAIN_VISOR_LAYER_OPTICS_INTERIOR_SPLIT_PX
-    v.gLayerOpticsInteriorBlurPx = r.RAIN_VISOR_LAYER_OPTICS_INTERIOR_BLUR_PX
-    v.gLayerOpticsInteriorBlurAmount = r.RAIN_VISOR_LAYER_OPTICS_INTERIOR_BLUR_AMOUNT
-    v.gLayerOpticsInteriorSoftPx = r.RAIN_VISOR_LAYER_OPTICS_INTERIOR_SOFT_PX or 4.0
-    v.gLayerOpticsInteriorSoftAmount = r.RAIN_VISOR_LAYER_OPTICS_INTERIOR_SOFT_AMOUNT or 1.0
+    v.gLayerRimPreview = r.RAIN_VISOR_LAYER_RIM_PREVIEW and 1.0 or 0.0   -- R1 (section 91)
+    v.gLayerRimDevDeg = r.RAIN_VISOR_LAYER_RIM_DEV_DEG or 1.5
+    v.gLayerRimEndDeg = r.RAIN_VISOR_LAYER_RIM_END_DEG or 7.7
+    v.gLayerRimPower = r.RAIN_VISOR_LAYER_RIM_POWER or 2.83
+    v.gLayerRimCliffW = r.RAIN_VISOR_LAYER_RIM_CLIFF_W or 0.143   -- R2h (section 100)
+    v.gLayerRimCliffBlur = r.RAIN_VISOR_LAYER_RIM_CLIFF_BLUR or 1.93
+    v.gLayerRimSmearK = r.RAIN_VISOR_LAYER_RIM_SMEAR_K or 1.03
+    v.gLayerRimStepTex = r.RAIN_VISOR_LAYER_RIM_STEP_TEX or 0.86
+    v.gLayerRimStepK = r.RAIN_VISOR_LAYER_RIM_STEP_K or 0.72
+    v.gLayerRimIncK = r.RAIN_VISOR_LAYER_RIM_INC_K or 1.0
+    v.gLayerRimRadialK = r.RAIN_VISOR_LAYER_RIM_RADIAL_K or 0.0   -- R2g (section 99)
+    v.gLayerRimCentreUV = vec2(r.RAIN_VISOR_LAYER_RIM_CENTRE_U or 0.4982, r.RAIN_VISOR_LAYER_RIM_CENTRE_V or 0.5788)
+    v.gLayerRimStepN = math.max(1, math.floor((r.RAIN_VISOR_LAYER_RIM_STEP_N or 1) + 0.5))
+    v.gLayerRimRiser = r.RAIN_VISOR_LAYER_RIM_RISER or 0.61
+    v.gLayerRimStepDeg = r.RAIN_VISOR_LAYER_RIM_STEP_DEG or 10.7
+    v.gLayerRimReflect = r.RAIN_VISOR_LAYER_RIM_REFLECT or 1.0
+    v.gLayerRimSpec = r.RAIN_VISOR_LAYER_RIM_SPEC or 4.8
+    v.gLayerRimBlur = r.RAIN_VISOR_LAYER_RIM_BLUR or 1.27
+    v.gLayerRimSign = r.RAIN_VISOR_LAYER_RIM_SIGN or 1.0
+    v.gLayerRimBandOverlay = r.RAIN_VISOR_LAYER_RIM_BAND_OVERLAY and 1.0 or 0.0   -- R2c (section 94)
+    do   -- tan(angle) -> uv of the shot (vertical FOV, aspect of the target)
+        local th = math.tan(math.rad(math.max((sim and sim.cameraFOV) or 56, 1)) * 0.5)
+        local asp = math.max(ov.w or 1, 1) / math.max(ov.h or 1, 1)
+        v.gLayerRimTanToUV = vec2(0.5 / (th * asp), 0.5 / th)
+    end
+    v.gLayerOpticsBrightness = r.RAIN_VISOR_LAYER_OPTICS_BRIGHTNESS or 1.0
+    v.gLayerOpticsConvexTint = r.RAIN_VISOR_LAYER_OPTICS_CONVEX_TINT or 0.41
+    v.gLayerScratchOn = (item.kind == 2 and item.scratch and r.RAIN_VISOR_LAYER_SCRATCH ~= false) and 1.0 or 0.0   -- S1 (section 106)
+    do local pv = r.RAIN_VISOR_LAYER_SCRATCH_PREVIEW; v.gLayerScratchPreview = pv == true and 1.0 or tonumber(pv) or 0.0 end
+    v.gLayerScratchW = rainDynamicSceneCopyState.scratchWear()
+    v.gLayerScratchSize = vec2(4096, 1024)
+    v.gLayerScratchGain = r.RAIN_VISOR_LAYER_SCRATCH_GAIN or 0.256
+    v.gLayerScratchFloor = math.min(math.max(r.RAIN_VISOR_LAYER_SCRATCH_FLOOR or 0.011, 0.0), 0.9)
+    v.gLayerScratchBetaMin = r.RAIN_VISOR_LAYER_SCRATCH_BETA_MIN or 15.0   -- S3 (section 110)
+    v.gLayerScratchBetaMax = r.RAIN_VISOR_LAYER_SCRATCH_BETA_MAX or 55.0
+    v.gLayerScratchDiff = r.RAIN_VISOR_LAYER_SCRATCH_DIFF or 0.39
+    v.gLayerScratchTrans = r.RAIN_VISOR_LAYER_SCRATCH_TRANS or 1.0
+    v.gLayerScratchTransExp = r.RAIN_VISOR_LAYER_SCRATCH_TRANS_EXP or 60.0
+    v.gLayerScratchFresK = r.RAIN_VISOR_LAYER_SCRATCH_FRES_K or 3.0
+    v.gLayerScratchIso = r.RAIN_VISOR_LAYER_SCRATCH_ISO or 0.30
+    v.gLayerScratchVeil = r.RAIN_VISOR_LAYER_SCRATCH_VEIL or 0.019
+    v.gLayerScratchBlurRad = (r.RAIN_VISOR_LAYER_SCRATCH_PUPIL_MM or 0.2) / math.max(r.RAIN_VISOR_LAYER_SCRATCH_VISOR_MM or 74.0, 1.0)
+    v.gLayerScratchImgGain = r.RAIN_VISOR_LAYER_SCRATCH_IMG_GAIN or 1.0
+    v.gLayerScratchThr = r.RAIN_VISOR_LAYER_SCRATCH_THR or 4.0
+    v.gLayerScratchHaloLod = r.RAIN_VISOR_LAYER_SCRATCH_HALO_LOD or 5.0
     v.gLayerCameraSide = sim.cameraSide
     v.gLayerCameraUp = sim.cameraUp
     v.gLayerCameraLook = sim.cameraLook
     v.gLayerCameraTanFov = math.tan(math.rad(sim.cameraFOV or 60.0) * 0.5)
-    v.gLayerE1 = r.RAIN_VISOR_LAYER_E1 and 1.0 or 0.0
-    v.gLayerE1Double = r.RAIN_VISOR_LAYER_E1_DOUBLE and 1.0 or 0.0
-    v.gLayerE1Exterior = r.RAIN_VISOR_LAYER_E1_EXTERIOR and 1.0 or 0.0
-    v.gLayerE1F0 = ((r.RAIN_VISOR_LAYER_E1_IOR - 1.0) / (r.RAIN_VISOR_LAYER_E1_IOR + 1.0)) ^ 2
-    v.gLayerE1IOR = r.RAIN_VISOR_LAYER_E1_BASE_IOR or 1.585
-    v.gLayerE1VirtualIOR = r.RAIN_VISOR_LAYER_E1_VIRTUAL_IOR
-    v.gLayerE1PathGain = r.RAIN_VISOR_LAYER_E1_PATH_GAIN
-    v.gLayerE1Radius = vec2(r.RAIN_VISOR_LAYER_E1_RADIUS_X, r.RAIN_VISOR_LAYER_E1_RADIUS_Y)
-    v.gLayerE1Compression = vec2(r.RAIN_VISOR_LAYER_E1_COMPRESSION_X, r.RAIN_VISOR_LAYER_E1_COMPRESSION_Y)
-    v.gLayerE1Thickness = r.RAIN_VISOR_LAYER_E1_THICKNESS
-    v.gLayerE1Threshold = r.RAIN_VISOR_LAYER_E1_THRESHOLD
-    v.gLayerE1Knee = r.RAIN_VISOR_LAYER_E1_KNEE
-    v.gLayerE1Gain = r.RAIN_VISOR_LAYER_E1_BASE_GAIN or 1.0
-    v.gLayerE1BlurPx = r.RAIN_VISOR_LAYER_E1_BLUR_PX
-    v.gLayerE1SourceFeather = r.RAIN_VISOR_LAYER_E1_SOURCE_FEATHER
-    v.gLayerE1Debug = r.RAIN_VISOR_LAYER_E1_DEBUG and 1.0 or 0.0
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
     v.gLayerBandOpacity = item.kind == 3 and 0.0 or r.RAIN_VISOR_LAYER_BAND_OPACITY
     v.gLayerBandExternalLight = r.RAIN_VISOR_LAYER_BAND_EXTERNAL_LIGHT and 1.0 or 0.0
     v.gLayerBandUnlitBrightness = r.RAIN_VISOR_LAYER_BAND_UNLIT_BRIGHTNESS
     v.gLayerBandAlphaMin = r.RAIN_VISOR_LAYER_BAND_ALPHA_MIN or 0.90
-    local probeOn = item.mat ~= nil
+    v.gLayerBandSDF = r.RAIN_VISOR_LAYER_BAND_SDF == false and 0 or 1   -- BAND-SDF-1
+    local probeOn = not r.RAIN_VISOR_LAYER_NATIVE_HOUSING and not ov.internalSource and item.mat ~= nil
         and r.RAIN_VISOR_LAYER_SHADOW_PROBE and vl.probeReady and vl.probeCanvas ~= nil
     p.textures.txLayerProbe = probeOn and vl.probeCanvas or ov.src
     v.gLayerProbeOn = probeOn and 1.0 or 0.0
@@ -11940,8 +13377,1698 @@ rainDynamicSceneCopyState.visorLayerDrawItem = function(item, ov)
     local ok, err = pcall(render.mesh, p)
     e.targetMesh:setVisible(false, false)
     if not ok then vl.err = item.mesh .. ': ' .. tostring(err) end
+    if ov.internalSource then
+        if not ok then error(item.mesh .. ': source draw ' .. tostring(err)) end
+        if err==false then ov.pending=true;return false end
+    end
+    if not ov.internalSource and item.kind == 3 then rainDynamicSceneCopyState.e1PrimaryDraw() end
+    if not ov.internalSource and r.RAIN_VISOR_LAYER_E1_SURFACE_TEST and item.mesh == rainDynamicSceneCopyState.e1SurfaceTarget() then
+        rainDynamicSceneCopyState.e1SurfaceDraw('slot')
+    end
+    if not ok or err==false then return false end
+    if not ov.internalSource then item.drawViewKey=ov.viewKey end
+    return true
+end
+-- Stage 2: capture available helmet housing only. No world pass, visor,
+-- RainFX, UI, or E1 reflection can feed back into this source.
+rainDynamicSceneCopyState.e1Source = {updates = 0, calls = 0}
+rainDynamicSceneCopyState.e1Multi = {single=rainDynamicSceneCopyState.e1Source,slots={},frame=0}
+rainDynamicSceneCopyState.e1SourceDispose = function(st)
+    if not st then
+        local multi=rainDynamicSceneCopyState.e1Multi
+        rainDynamicSceneCopyState.e1SourceDispose(multi.single)
+        for _,slot in ipairs(multi.slots) do rainDynamicSceneCopyState.e1SourceDispose(slot) end
+        multi.slots={};multi.anchor=nil
+        rainDynamicSceneCopyState.e1Source=multi.single
+        return
+    end
+    for _, key in ipairs({'shot', 'positionShot', 'lightFrame', 'preview'}) do
+        if st[key] then st[key]:dispose(); st[key] = nil end
+    end
+    st.ready = false
+end
+-- Geometry data pass: explicitly write metric view depth instead of
+-- interpreting an engine hardware depth texture. Each mesh keeps its own UV;
+-- this pass needs only position and is independent of glass texture layouts.
+-- Optional reflection-only meshes retain the shaders/textures authored in KN5.
+-- Missing meshes are expected while the new model is being prepared.
+rainDynamicSceneCopyState.e1ReflectionActors = function()
+    local st=rainDynamicSceneCopyState.nativeHousing
+    if not st then return {} end
+    if st.actorRoot~=visor then
+        st.actorRoot=visor;st.actors={}
+        if visor then
+            for _,name in ipairs({'DRIVER_FACE','DRIVER_BALAKLAVA'}) do
+                local ref=visor:findMeshes(name)
+                if ref and #ref>0 then
+                    st.actors[#st.actors+1]={mesh=name,mat='FACE',two=true,targetMesh=ref,visible=ref:isVisible(1)}
+                end
+            end
+        end
+        st.generation=(st.generation or 0)+1
+    end
+    return st.actors or {}
+end
+rainDynamicSceneCopyState.e1SourceEditor = function(name)
+    local ed=rainDynamicSceneCopyState.visorLayerEditor(name)
+    if ed then return ed end
+    for _,actor in ipairs(rainDynamicSceneCopyState.e1ReflectionActors()) do
+        if actor.mesh==name then return actor end
+    end
+end
+-- Registered capture roots participate in engine transform/render-list updates.
+-- Native mesh world transforms/render lists need participation in the engine
+-- frame update. Prepare the allowlist after the helmet pose is final, then hide
+-- it immediately after the offscreen capture, before main-camera rendering.
+rainDynamicSceneCopyState.nativeCaptureModel = {}
+rainDynamicSceneCopyState.nativeOccluderEnsure = function()
+    local models=rainDynamicSceneCopyState.nativeCaptureModel
+    models.occluder=models.occluder or {}
+    local st=models.occluder
+    local r=cfg.RUNTIME
+    if not (r.RAIN_VISOR_LAYER_NATIVE_HOUSING and r.RAIN_VISOR_LAYER_NATIVE_SHELL_SHADOW
+        and visor and axisRollNode) then
+        if st.root then st.root:setVisible(false,false) end
+        return
+    end
+    if st.owner~=visor then
+        if st.root then st.root:dispose() end
+        st.root=axisRollNode:loadKN5({filename=r.MODEL_PATH,forceRenderableOn=true})
+        if not st.root then error('Cannot load helmet shell shadow model') end
+        st.all=st.root:findMeshes('*')   -- PERF-1: cached (was a scene query per call, several per frame)
+        st.all:setVisible(false,false)
+        st.mesh=st.root:findMeshes('FRAME_MAIN')
+        st.owner=visor
+    end
+    st.count=st.mesh and #st.mesh or 0
+    if st.count==0 then st.root:setVisible(false,false);return end
+    st.root:getTransformationRaw():set(visor:getTransformationRaw())
+    local ed=rainDynamicSceneCopyState.e1SourceEditor('FRAME_MAIN')
+    st.mesh:setVisible(not ed or ed.visible~=false,false)
+    st.mesh:setShadows(not ed or ed.visible~=false)
+    st.mesh:setCullMode(render.CullMode.None)
+    st.root:setVisible(true,false)
+end
+rainDynamicSceneCopyState.nativeCapturePrepare = function()
+    local r=cfg.RUNTIME
+    for kind,st in pairs(rainDynamicSceneCopyState.nativeCaptureModel) do
+        if st.root then
+            local enabled=r.RAIN_VISOR_LAYER_NATIVE_HOUSING and st.owner==visor
+                and (kind=='source' and not r.RAIN_VISOR_OPTICS_ENABLED and r.RAIN_VISOR_LAYER_E1_SOURCE_MODE~=2
+                        and (r.RAIN_VISOR_LAYER_E1_SOURCE_PREVIEW or r.RAIN_VISOR_LAYER_E1_PRIMARY)
+                    or kind=='housing' and r.RAIN_VISOR_LAYER_NATIVE_SCENE_PASS
+                        and r.RAIN_VISOR_SCENE_STACK and r.RAIN_VISOR_LAYER
+                    or kind=='occluder' and r.RAIN_VISOR_LAYER_NATIVE_SHELL_SHADOW and (st.count or 0)>0
+                    or kind=='opticsProbe' and r.RAIN_VISOR_OPTICS_ENABLED)
+            st.root:setVisible(enabled or false,false)
+            if kind~='occluder' then (st.all or st.root:findMeshes('*')):setVisible(false,false) end
+            if enabled then
+                st.root:getTransformationRaw():set(visor:getTransformationRaw())
+                if st.captureRefs then st.captureRefs:setVisible(true,false) end
+            end
+            st.prepared=enabled or false
+        end
+    end
+end
+rainDynamicSceneCopyState.nativeCaptureHide = function()
+    -- GeometryShot with Main shaders can enter scene render callbacks too.
+    -- Those callbacks must not hide the geometry of the capture in progress.
+    if (rainDynamicSceneCopyState.nativeCaptureActive or 0)>0 then return end
+    for _,st in pairs(rainDynamicSceneCopyState.nativeCaptureModel) do
+        if st.root then
+            (st.all or st.root:findMeshes('*')):setVisible(false,false)   -- PERF-1: cached list
+            st.root:setVisible(false,false)
+        end
+    end
+end
+render.on('main.root.opaque',rainDynamicSceneCopyState.nativeCaptureHide)
+render.on('mirror.track.opaque',rainDynamicSceneCopyState.nativeCaptureHide)
+rainDynamicSceneCopyState.nativeCaptureRefs = function(includeActors,captureKind)
+    local kind=captureKind or (includeActors and 'source' or 'housing')
+    local models=rainDynamicSceneCopyState.nativeCaptureModel
+    models[kind]=models[kind] or {}
+    local st=models[kind]
+    if not visor or not axisRollNode then return nil end
+    if st.owner~=visor then
+        if st.root then st.root:dispose() end
+        st.root=axisRollNode:loadKN5({filename=cfg.RUNTIME.MODEL_PATH,forceRenderableOn=true})
+        if not st.root then error('Cannot load registered housing capture model') end
+        st.all=st.root:findMeshes('*')   -- PERF-1: cached
+        st.all:setVisible(false,false)
+        st.all:setShadows(false) -- copies must not affect scene shadows
+        st.owner=visor;st.refs={};st.prepared=false
+        rainDynamicSceneCopyState.nativeHousing.generation=
+            (rainDynamicSceneCopyState.nativeHousing.generation or 0)+1
+    end
+    local transform=st.root:getTransformationRaw()
+    local localPose=visor:getTransformationRaw()
+    if not transform or not localPose then error('Registered housing capture pose unavailable') end
+    transform:set(localPose)
+    st.root:setVisible(true,false)
+    local defs=rainDynamicSceneCopyState.visorLayerDefs().housing
+    for _,actor in ipairs(rainDynamicSceneCopyState.e1ReflectionActors()) do
+        defs[#defs+1]=actor
+    end
+    local union
+    local casterCount,meshCount=0,0
+    local members={}
+    for _,item in ipairs(defs) do
+        local ed=rainDynamicSceneCopyState.e1SourceEditor(item.mesh)
+        local copy=st.refs[item.mesh]
+        if not copy then
+            copy=st.root:findMeshes(item.mesh)
+            st.refs[item.mesh]=copy
+        end
+        local enabled=ed and ed.visible~=false and ed.targetMesh and #ed.targetMesh>0
+            and #copy>0 and (item.mat~='FACE' or includeActors)
+        -- Membership in the capture allowlist does not enable a scene draw.
+        copy:setVisible(false,false)
+        if enabled then
+            members[#members+1]=item.mesh
+            -- Preserve the KN5 shader, textures, blend/depth/cull states.
+            -- Share explicit material-editor changes without rebuilding a material.
+            copy:assignMaterialFrom(ed.targetMesh)
+            if item.mesh=='FRAME_MAIN' then copy:setCullMode(render.CullMode.None) end
+            for i=1,#copy do
+                meshCount=meshCount+1
+                if copy:isCastingShadows(i) then casterCount=casterCount+1 end
+            end
+            if item.mat~='FACE' or includeActors then
+                union=union and union:append(copy) or copy:clone()
+            end
+        end
+    end
+    st.captureKey=table.concat(members,"|")
+    st.casterCount,st.meshCount=casterCount,meshCount
+    st.captureRefs=union
+    -- Keep the root registered for transform updates, but capture ONLY the allowlist.
+    return union
+end
+-- Scope copy visibility to the capture, including failures. Original face and
+-- balaclava remain visible to the normal camera for material inspection.
+rainDynamicSceneCopyState.nativeCaptureUpdate = function(shot,refs,origin,look,up,fov)
+    local restore={}
+    for i=1,#refs do
+        local ref=refs:at(i)
+        restore[#restore+1]={ref=ref,visible=refs:isVisible(i)}
+    end
+    rainDynamicSceneCopyState.nativeCaptureActive=(rainDynamicSceneCopyState.nativeCaptureActive or 0)+1
+    local ok,res=pcall(function()
+        for kind,st in pairs(rainDynamicSceneCopyState.nativeCaptureModel) do
+            if kind~='occluder' and st.root and st.owner==visor then
+                st.root:setVisible(true,false)
+            end
+        end
+        for _,entry in ipairs(restore) do entry.ref:setVisible(true,false) end
+        return rainDynamicSceneCopyState.captureUpdate(shot,origin,look,up,fov)
+    end)
+    rainDynamicSceneCopyState.nativeCaptureActive=rainDynamicSceneCopyState.nativeCaptureActive-1
+    for _,entry in ipairs(restore) do entry.ref:setVisible(entry.visible,false) end
+    -- End capture visibility now, before any main-camera pass can see it.
+    -- Do this on pending/failed updates as well as successful captures.
+    rainDynamicSceneCopyState.nativeCaptureHide()
+    if not ok then error(res) end
+    return res
+end
+rainDynamicSceneCopyState.e1SourceDepthDraw = function(st)
+    st = st or rainDynamicSceneCopyState.e1Source
+    st.depthCalls = (st.depthCalls or 0) + 1
+    st.depthParams = st.depthParams or {}
+    local restore = {}
+    for _, item in ipairs(st.items) do
+        local e = rainDynamicSceneCopyState.e1SourceEditor(item.mesh)
+        if e and e.targetMesh then
+            for i = 1, #e.targetMesh do
+                restore[#restore+1] = {ref=e.targetMesh:at(i), visible=e.targetMesh:isVisible(i)}
+            end
+        end
+    end
+    local ok, err = pcall(function()
+        render.setCullMode(render.CullMode.None)
+        render.setDepthMode(render.DepthMode.Normal)
+        render.setBlendMode(render.BlendMode.Opaque)
+        for index, item in ipairs(st.items) do
+            local e = rainDynamicSceneCopyState.e1SourceEditor(item.mesh)
+            if item.mesh~='CAM_COVER' and e and e.visible ~= false and e.targetMesh and #e.targetMesh>0 then
+                local p = st.depthParams[index] or {transform='original', async=true, values={}, shader=[[
+                    float4 main(PS_IN pin) {
+                        float3 viewRelative = mul(float4(pin.PosC,0),gE1CaptureView).xyz;
+                        return float4(abs(viewRelative.z),gE1SurfaceId,0,1);
+                    }
+                ]]}
+                st.depthParams[index]=p
+                p.mesh=e.targetMesh
+                p.values.gE1CaptureView=st.view
+                p.values.gE1SurfaceId=item.mesh=='DRIVER_FACE' and 4
+                    or item.mesh=='DRIVER_BALAKLAVA' and 5
+                    or item.mesh=='CAM' and 6 or item.mesh=='CAM_COVER' and 7 or item.mesh=='CAM_FABRIC' and 8
+                    or item.mat=='FRAME' and 1 or item.mat=='RUBBER' and 2 or 3
+                e.targetMesh:setVisible(true,false)
+                if render.mesh(p)==false then return false end
+                e.targetMesh:setVisible(false,false)
+            end
+        end
+    end)
+    for _, entry in ipairs(restore) do entry.ref:setVisible(entry.visible,false) end
+    render.setCullMode(render.CullMode.None)
+    render.setDepthMode(render.DepthMode.ReadOnly)
+    render.setBlendMode(render.BlendMode.BlendPremultiplied)
+    if not ok then error(err) end
+    st.depthPending=err==false
+    return not st.depthPending
+end
+rainDynamicSceneCopyState.e1SourceUpdate = function(st, originOverride, qualityOverride, cameraOverride)
+    st = st or rainDynamicSceneCopyState.e1Source
+    local r = cfg.RUNTIME
+    if not r.RAIN_VISOR_LAYER_E1_SOURCE_PREVIEW and not r.RAIN_VISOR_LAYER_E1_PRIMARY then
+        if st.shot then rainDynamicSceneCopyState.e1SourceDispose(st) end
+        return
+    end
+    st.ready = false
+    local vl = rainDynamicSceneCopyState.visorLayer
+    local sim = ac.getSim()
+    if not vl.shader or not axisRollNode or not sim then
+        st.status = 'Waiting for housing shader / helmet pose'; return
+    end
+    local quality=math.min(3,math.max(0,math.floor((qualityOverride or r.RAIN_VISOR_LAYER_E1_SOURCE_QUALITY)+0.5)))
+    local sourceWidth=384*2^quality
+    local sourceHeight=256*2^quality
+    local sourceMips=9+quality
+    local nativeCapture=r.RAIN_VISOR_LAYER_NATIVE_HOUSING and r.RAIN_VISOR_LAYER_E1_SOURCE_MODE~=2
+    local nativeRef
+    if nativeCapture then
+        if not rainDynamicSceneCopyState.nativeHousingEnsure() then
+            st.status=rainDynamicSceneCopyState.nativeHousingStatus;return
+        end
+        nativeRef=rainDynamicSceneCopyState.nativeCaptureRefs(true)
+        if not nativeRef then st.status='Waiting for registered source geometry';return end
+        if not rainDynamicSceneCopyState.nativeCaptureModel.source.prepared then
+            st.status='Waiting for engine preparation of native source';return
+        end
+    end
+    if st.shot and (st.width~=sourceWidth or st.nativeCapture~=nativeCapture
+        or (nativeCapture and (st.captureKey~=rainDynamicSceneCopyState.nativeCaptureModel.source.captureKey
+            or st.nativeGeneration~=rainDynamicSceneCopyState.nativeHousing.generation
+            or st.dedicatedShadows~=r.RAIN_VISOR_LAYER_NATIVE_DEDICATED_SHADOWS))) then
+        rainDynamicSceneCopyState.e1SourceDispose(st)
+    end
+    if not st.shot then
+        st.width,st.height=sourceWidth,sourceHeight
+        st.nativeCapture=nativeCapture
+        st.nativeGeneration=rainDynamicSceneCopyState.nativeHousing.generation
+        st.captureKey=rainDynamicSceneCopyState.nativeCaptureModel.source.captureKey
+        st.dedicatedShadows=r.RAIN_VISOR_LAYER_NATIVE_DEDICATED_SHADOWS
+        -- Separate item instances: capture parameters never overwrite main draw.
+        st.items = rainDynamicSceneCopyState.visorLayerDefs().housing
+        for _,actor in ipairs(rainDynamicSceneCopyState.e1ReflectionActors()) do
+            st.items[#st.items+1]=actor
+        end
+        st.nativeRef=nativeRef
+        st.lightFrame = ui.ExtraCanvas(vec2(512, 256), 10,
+            render.AntialiasingMode.None, render.TextureFormat.R16G16B16A16.Float)
+        st.preview = ui.ExtraCanvas(vec2(384, 256), 1,
+            render.AntialiasingMode.None, render.TextureFormat.R16G16B16A16.Float)
+        st.ov = {src = st.lightFrame, hdr = true, internalSource = true, w = sourceWidth, h = sourceHeight}
+        st.shot = ac.GeometryShot(nativeCapture and nativeRef or {opaque = function()
+            st.calls = st.calls + 1
+            local restore = {}
+            for _, item in ipairs(st.items) do
+                local e = rainDynamicSceneCopyState.e1SourceEditor(item.mesh)
+                if e and e.targetMesh then
+                    for i = 1, #e.targetMesh do
+                        restore[#restore + 1] = {ref = e.targetMesh:at(i), visible = e.targetMesh:isVisible(i)}
+                    end
+                end
+            end
+            local ok, err = pcall(function()
+                render.setBlendMode(render.BlendMode.Opaque)
+                render.setDepthMode(render.DepthMode.Normal)
+                for _, item in ipairs(st.items) do
+                    rainDynamicSceneCopyState.visorLayerDrawItem(item, st.ov)
+                end
+            end)
+            for _, entry in ipairs(restore) do entry.ref:setVisible(entry.visible, false) end
+            render.setCullMode(render.CullMode.None)
+            render.setBlendMode(render.BlendMode.BlendPremultiplied)
+            render.setDepthMode(render.DepthMode.ReadOnly)
+            if not ok then error(err) end
+        end}, vec2(sourceWidth, sourceHeight), sourceMips, true, render.AntialiasingMode.None,
+            render.TextureFormat.R16G16B16A16.Float)
+        st.shot:setName('E1 stage 2: helmet internal source')
+        st.shot:setSky(false)
+        st.shot:setParticles(false)
+        st.shot:setClearColor(rgbm(0, 0, 0, 0))
+        st.shot:setClippingPlanes(0.001, 1.0)
+        if nativeCapture then
+            st.shot:setOriginalLighting(true)
+            st.shot:setShadersType(render.ShadersType.Main)
+            if st.dedicatedShadows then st.shot:setAlternativeShadowsSet('dedicated') end
+            st.shot:setOpaqueAlphaFix(true)
+            st.shot:setTransparentPass(true) -- preserve alpha materials on optional face/balaclava
+        end
+        st.positionShot = ac.GeometryShot({opaque=function() rainDynamicSceneCopyState.e1SourceDepthDraw(st) end},
+            vec2(sourceWidth,sourceHeight),1,true,render.AntialiasingMode.None,
+            render.TextureFormat.R16G16B16A16.Float)
+        st.positionShot:setName('E1 source metric depth and coverage')
+        st.positionShot:setSky(false)
+        st.positionShot:setParticles(false)
+        st.positionShot:setClearColor(rgbm(0,0,0,0))
+        st.positionShot:setClippingPlanes(0.001,1.0)
+    end
+    -- Main HDR is used ONLY by the shared housing ambient-light estimate;
+    -- no pixels from it are copied into the source image itself.
+    st.lightFrame:copyFrom('dynamic::hdr')
+    if st.lightFrame:mipsUpdate() == false then error('Source lighting MIPs pending') end
+    local pose = axisRollNode:getWorldTransformationRaw()
+    local forward = pose:transformVector(vec3(0, 0, 1)):normalize()
+    local up = pose:transformVector(vec3(0, 1, 0)):normalize()
+    local origin = originOverride or (sim.cameraPosition + forward * r.RAIN_VISOR_LAYER_E1_SOURCE_OFFSET
+        + up * r.RAIN_VISOR_LAYER_E1_SOURCE_HEIGHT)
+    -- Rotate both camera axes together; colour and metric depth must use
+    -- exactly the same pitched view. Positive pitch looks towards helmet -Y.
+    local pitch=math.rad(r.RAIN_VISOR_LAYER_E1_SOURCE_PITCH)
+    local look=-forward*math.cos(pitch)-up*math.sin(pitch)
+    up=up*math.cos(pitch)-forward*math.sin(pitch)
+    if cameraOverride then
+        origin=cameraOverride.origin;look=cameraOverride.look;up=cameraOverride.up
+    end
+    st.look, st.up = look, up
+    st.side = up:cross(st.look):normalize()
+    st.tanFov = math.tan(math.rad(r.RAIN_VISOR_LAYER_E1_SOURCE_FOV) * 0.5)
+    local callsBefore = st.calls
+    st.ov.pending=false
+    local updated
+    if nativeCapture then
+        updated=rainDynamicSceneCopyState.nativeCaptureUpdate(st.shot,st.nativeRef,
+            origin,look,up,r.RAIN_VISOR_LAYER_E1_SOURCE_FOV)
+    else
+        updated=rainDynamicSceneCopyState.captureUpdate(st.shot,origin,look,up,r.RAIN_VISOR_LAYER_E1_SOURCE_FOV)
+    end
+    if updated == false or st.ov.pending then
+        st.status='Source capture preparing';return false
+    end
+    if nativeCapture then st.calls=st.calls+1
+    elseif st.calls == callsBefore then error('Source housing callback did not run') end
+    st.view = st.shot:viewMatrix():clone()
+    st.projection = st.shot:projectionMatrix():clone()
+    st.origin = origin:clone()
+    local depthCallsBefore = st.depthCalls or 0
+    st.depthPending=false
+    local depthUpdated=rainDynamicSceneCopyState.captureUpdate(st.positionShot,origin,look,up,r.RAIN_VISOR_LAYER_E1_SOURCE_FOV)
+    if depthUpdated==false or st.depthPending then
+        st.status='Metric depth capture preparing';return false
+    end
+    if (st.depthCalls or 0)==depthCallsBefore then error('Metric depth callback did not run') end
+    if st.shot:mipsUpdate() == false then error('Source MIPs pending') end
+    local L = r.RAIN_VISOR_LAYER_LIGHT_FLIP and -sim.lightDirection or sim.lightDirection
+    local lo = r.RAIN_VISOR_LAYER_SHADOW_COS_LO
+    local hi = math.max(r.RAIN_VISOR_LAYER_SHADOW_COS_HI, lo + 0.001)
+    local t = math.max(0, math.min(1, (L:dot(sim.cameraLook) - lo) / (hi - lo)))
+    st.opening = r.RAIN_VISOR_LAYER_HELMET_SHADOW and t * t * (3 - 2 * t) or 1
+    if st.preview:updateSceneWithShader({async = true, textures = {txE1Source = st.shot,txE1MetricDepth = st.positionShot},
+        values = {gE1Opening = st.opening, gE1Mode = r.RAIN_VISOR_LAYER_E1_SOURCE_MODE},
+        shader = [[float4 main(PS_IN pin) {
+            float4 c = txE1Source.SampleLevel(samLinearClamp, pin.Tex, 0);
+            // A shared RGB divisor preserves hue in this preview. Per-channel
+            // compression made strong coloured highlights converge to white.
+            float3 rgb=max(c.rgb,0);
+            float3 mapped = rgb / (1 + max(max(rgb.r,rgb.g),rgb.b));
+            // Native lit coverage, not a global sun-direction aperture weight.
+            if (gE1Mode > 0.5 && gE1Mode < 1.5) {
+                float lum=dot(max(c.rgb,0)/max(c.a,0.01),float3(0.2126,0.7152,0.0722));
+                mapped=(lum/(1+lum)).xxx*saturate(c.a);
+            }
+            if (gE1Mode>2.5) {
+                float4 metric=txE1MetricDepth.SampleLevel(samLinearClamp,pin.Tex,0);
+                mapped=saturate(metric.r/0.5).xxx*metric.a;
+            }
+            return float4(mapped, 1);
+        }]]}) == false then error('Source preview shader pending') end
+    local lc = sim.lightColor
+    st.sunLum = 0.2126 * lc.r + 0.7152 * lc.g + 0.0722 * lc.b
+    st.updates = st.updates + 1
+    st.ready = true
+    st.status = 'Capture API succeeded; evaluate the preview in game'
+end
+-- Each slot owns its view/depth/colour. Publish only the selected completed
+-- slot to the existing primary and resolve paths, never mix different frames.
+-- Reflect the current eye and both camera axes about a representative visor
+-- plane. BVH intersection remains exact; only native colour capture changes.
+rainDynamicSceneCopyState.e1ReflectionCamera = function()
+    local pose=axisRollNode and axisRollNode:getWorldTransformationRaw()
+    if not pose then return nil end
+    local r=cfg.RUNTIME;local sim=ac.getSim()
+    local pitch=math.rad(r.RAIN_VISOR_LAYER_E1_REFLECTION_PLANE_PITCH)
+    local yaw=math.rad(r.RAIN_VISOR_LAYER_E1_REFLECTION_PLANE_YAW)
+    local normal=pose:transformVector(vec3(math.sin(yaw)*math.cos(pitch),
+        -math.sin(pitch),math.cos(yaw)*math.cos(pitch))):normalize()
+    local point=pose:transformPoint(vec3(0,0,r.RAIN_VISOR_LAYER_E1_REFLECTION_PLANE_Z))
+    local function reflect(v) return v-normal*(2*v:dot(normal)) end
+    return {origin=point+reflect(sim.cameraPosition-point),
+        look=reflect(sim.cameraLook):normalize(),up=reflect(sim.cameraUp):normalize()}
+end
+rainDynamicSceneCopyState.e1MultiUpdate = function()
+    local multi=rainDynamicSceneCopyState.e1Multi
+    local r=cfg.RUNTIME
+    if r.RAIN_VISOR_OPTICS_ENABLED then
+        if multi.single.shot or #multi.slots>0 then rainDynamicSceneCopyState.e1SourceDispose() end
+        rainDynamicSceneCopyState.e1Source.ready=false
+        return
+    end
+    if r.RAIN_VISOR_LAYER_E1_REFLECTION_CAMERA then
+        for _,slot in ipairs(multi.slots) do rainDynamicSceneCopyState.e1SourceDispose(slot) end
+        multi.slots={}
+        rainDynamicSceneCopyState.e1Source=multi.single
+        multi.single.ready=false
+        local camera=rainDynamicSceneCopyState.e1ReflectionCamera()
+        if not camera then multi.single.status='Reflection camera waiting for helmet pose';return end
+        rainDynamicSceneCopyState.e1SourceUpdate(multi.single,camera.origin,
+            r.RAIN_VISOR_LAYER_E1_SOURCE_QUALITY,camera)
+        return
+    end
+    if not r.RAIN_VISOR_LAYER_E1_MULTIVIEW
+        or not (r.RAIN_VISOR_LAYER_E1_SOURCE_PREVIEW or r.RAIN_VISOR_LAYER_E1_PRIMARY) then
+        for _,slot in ipairs(multi.slots) do rainDynamicSceneCopyState.e1SourceDispose(slot) end
+        multi.slots={};multi.anchor=nil
+        rainDynamicSceneCopyState.e1Source=multi.single
+        rainDynamicSceneCopyState.e1SourceUpdate(multi.single)
+        return
+    end
+    local pose=axisRollNode and axisRollNode:getWorldTransformationRaw()
+    if not pose then
+        rainDynamicSceneCopyState.e1Source.ready=false
+        rainDynamicSceneCopyState.e1Source.status='Multiview waiting for helmet pose';return
+    end
+    if multi.owner~=visor then multi.anchor=nil;multi.owner=visor end
+    if r.RAIN_VISOR_LAYER_NATIVE_HOUSING and r.RAIN_VISOR_LAYER_E1_SOURCE_MODE~=2 then
+        rainDynamicSceneCopyState.nativeHousingEnsure()
+        rainDynamicSceneCopyState.nativeCaptureRefs(true)
+        if not rainDynamicSceneCopyState.nativeCaptureModel.source.prepared then
+            rainDynamicSceneCopyState.e1Source.ready=false
+            rainDynamicSceneCopyState.e1Source.status='Waiting for engine preparation before source anchor';return
+        end
+    end
+    if not multi.anchor then
+        if r.RAIN_VISOR_LAYER_E1_ANCHOR_SAVED then
+            multi.anchor=vec3(r.RAIN_VISOR_LAYER_E1_ANCHOR_X,r.RAIN_VISOR_LAYER_E1_ANCHOR_Y,r.RAIN_VISOR_LAYER_E1_ANCHOR_Z)
+        else
+            multi.anchor=pose:inverse():transformPoint(ac.getSim().cameraPosition)
+            r.RAIN_VISOR_LAYER_E1_ANCHOR_X=multi.anchor.x
+            r.RAIN_VISOR_LAYER_E1_ANCHOR_Y=multi.anchor.y
+            r.RAIN_VISOR_LAYER_E1_ANCHOR_Z=multi.anchor.z
+            r.RAIN_VISOR_LAYER_E1_ANCHOR_SAVED=true
+            if rainDynamicSceneCopyState.materialSettings then rainDynamicSceneCopyState.materialSettings:markDirty() end
+        end
+    end
+    if multi.single.shot then rainDynamicSceneCopyState.e1SourceDispose(multi.single) end
+    multi.pending=multi.pending or {updates=0,calls=0,ready=false,status='Multiview capture in progress'}
+    rainDynamicSceneCopyState.e1Source=multi.pending
+    multi.frame=multi.frame+1
+    for i=1,3 do
+        local slot=multi.slots[i] or {updates=0,calls=0}
+        multi.slots[i]=slot;slot.ready=false
+        local lateral=(i==2 and -1 or i==3 and 1 or 0)*r.RAIN_VISOR_LAYER_E1_SOURCE_SPACING
+        local origin=pose:transformPoint(multi.anchor+vec3(lateral,r.RAIN_VISOR_LAYER_E1_SOURCE_HEIGHT,r.RAIN_VISOR_LAYER_E1_SOURCE_OFFSET))
+        local quality=i==1 and r.RAIN_VISOR_LAYER_E1_SOURCE_QUALITY or r.RAIN_VISOR_LAYER_E1_SIDE_QUALITY
+        local ok,err=pcall(rainDynamicSceneCopyState.e1SourceUpdate,slot,origin,quality)
+        if not ok then
+            rainDynamicSceneCopyState.e1SourceDispose(slot)
+            slot.status='Slot capture error: '..tostring(err)
+        end
+        slot.frame=multi.frame
+    end
+    local selected=math.max(0,math.min(2,math.floor(r.RAIN_VISOR_LAYER_E1_SOURCE_SLOT+0.5)))+1
+    rainDynamicSceneCopyState.e1Source=multi.slots[selected]
+end
+render.onSceneReady(function()
+    local ok, err = pcall(rainDynamicSceneCopyState.e1MultiUpdate)
+    rainDynamicSceneCopyState.nativeCaptureHide()
+    if not ok then
+        rainDynamicSceneCopyState.e1Source.ready = false
+        rainDynamicSceneCopyState.e1Source.status = 'Source error: ' .. tostring(err)
+        -- Dispose partial allocations; the next frame can retry cleanly.
+        rainDynamicSceneCopyState.e1SourceDispose()
+    end
+end)
+rainDynamicSceneCopyState.e1SourceUI = function()
+    local r = cfg.RUNTIME
+    local st = rainDynamicSceneCopyState.e1Source
+    ui.separator()
+    ui.text('E1 stage 2: internal source preview (no reflection)')
+    if ui.checkbox('BVH reflected camera colour experiment',r.RAIN_VISOR_LAYER_E1_REFLECTION_CAMERA) then
+        r.RAIN_VISOR_LAYER_E1_REFLECTION_CAMERA=not r.RAIN_VISOR_LAYER_E1_REFLECTION_CAMERA
+        rainDynamicSceneCopyState.e1SourceDispose()
+        if rainDynamicSceneCopyState.materialSettings then rainDynamicSceneCopyState.materialSettings:markDirty() end
+    end
+    if r.RAIN_VISOR_LAYER_E1_REFLECTION_CAMERA then
+        for _,setting in ipairs({
+            {'Reflection plane local Z','RAIN_VISOR_LAYER_E1_REFLECTION_PLANE_Z',-0.10,0.30,'%.3f m'},
+            {'Reflection plane pitch','RAIN_VISOR_LAYER_E1_REFLECTION_PLANE_PITCH',-45,45,'%.1f deg'},
+            {'Reflection plane yaw','RAIN_VISOR_LAYER_E1_REFLECTION_PLANE_YAW',-60,60,'%.1f deg'},
+        }) do
+            local v,changed=ui.slider(setting[1],r[setting[2]],setting[3],setting[4],setting[5])
+            if changed then
+                r[setting[2]]=v
+                if rainDynamicSceneCopyState.materialSettings then rainDynamicSceneCopyState.materialSettings:markDirty() end
+            end
+        end
+        ui.textWrapped('Single native capture from reflected current eye; BVH hits unchanged. Source FOV/quality apply; anchor, offset, height, pitch and multiview are bypassed. Tune the representative visor plane; curved edges remain approximate.')
+    end
+    if not r.RAIN_VISOR_LAYER_E1_REFLECTION_CAMERA and ui.checkbox('E1 multiview experiment (manual selection)',r.RAIN_VISOR_LAYER_E1_MULTIVIEW) then
+        r.RAIN_VISOR_LAYER_E1_MULTIVIEW=not r.RAIN_VISOR_LAYER_E1_MULTIVIEW
+        rainDynamicSceneCopyState.e1SourceDispose()
+    end
+    if r.RAIN_VISOR_LAYER_E1_MULTIVIEW and not r.RAIN_VISOR_LAYER_E1_REFLECTION_CAMERA then
+        for _,setting in ipairs({
+            {'Source slot: 0 centre / 1 left / 2 right','RAIN_VISOR_LAYER_E1_SOURCE_SLOT',0,2,'%.0f'},
+            {'Lateral source spacing','RAIN_VISOR_LAYER_E1_SOURCE_SPACING',0,0.100,'%.3f m'},
+            {'Side source quality','RAIN_VISOR_LAYER_E1_SIDE_QUALITY',0,3,'%.0f'},
+        }) do
+            local v,changed=ui.slider(setting[1],r[setting[2]],setting[3],setting[4],setting[5])
+            if changed then r[setting[2]]=setting[2]=='RAIN_VISOR_LAYER_E1_SOURCE_SPACING' and v or math.floor(v+0.5) end
+        end
+        if ui.button('Reset source anchor from current eye') then
+            rainDynamicSceneCopyState.e1Multi.anchor=nil;r.RAIN_VISOR_LAYER_E1_ANCHOR_SAVED=false
+        end
+        ui.textWrapped('Three current-frame sources; selected slot drives preview and reflection. Anchor follows helmet, not eye translation.')
+        for i,slot in ipairs(rainDynamicSceneCopyState.e1Multi.slots) do
+            ui.text(string.format('%s: frame %d / %s / %dx%d',
+                ({'Centre','Left','Right'})[i],slot.frame or 0,slot.ready and 'ready' or 'unavailable',slot.width or 0,slot.height or 0))
+            if not slot.ready then ui.textWrapped(slot.status or 'Waiting') end
+        end
+    end
+    if ui.checkbox('E1 internal source preview', r.RAIN_VISOR_LAYER_E1_SOURCE_PREVIEW) then
+        r.RAIN_VISOR_LAYER_E1_SOURCE_PREVIEW = not r.RAIN_VISOR_LAYER_E1_SOURCE_PREVIEW
+        if not r.RAIN_VISOR_LAYER_E1_SOURCE_PREVIEW and not r.RAIN_VISOR_LAYER_E1_PRIMARY then rainDynamicSceneCopyState.e1SourceDispose() end
+    end
+    if not r.RAIN_VISOR_LAYER_E1_SOURCE_PREVIEW then return end
+    for _, setting in ipairs({
+        {'Source mode: 0 lit / 1 lit luminance / 2 checker / 3 metric depth', 'RAIN_VISOR_LAYER_E1_SOURCE_MODE', 0, 3, '%.0f'},
+        {'Source origin offset toward opening', 'RAIN_VISOR_LAYER_E1_SOURCE_OFFSET', -0.05, 0.15, '%.3f m'},
+        {'Source height above eye', 'RAIN_VISOR_LAYER_E1_SOURCE_HEIGHT', -0.060, 0.060, '%.3f m'},
+        {'Source pitch (positive looks down)', 'RAIN_VISOR_LAYER_E1_SOURCE_PITCH', -30, 30, '%.1f deg'},
+        {'Source field of view', 'RAIN_VISOR_LAYER_E1_SOURCE_FOV', 60, 150, '%.0f deg'},
+        {'Source quality: 0=384 / 1=768 / 2=1536 / 3=3072', 'RAIN_VISOR_LAYER_E1_SOURCE_QUALITY', 0, 3, '%.0f'},
+        {'E1 source directional light weight', 'RAIN_VISOR_LAYER_E1_SOURCE_SUN_WEIGHT', 0, 1, '%.2f'},
+    }) do
+        local bypassed=r.RAIN_VISOR_LAYER_E1_REFLECTION_CAMERA and
+            (setting[2]=='RAIN_VISOR_LAYER_E1_SOURCE_OFFSET' or setting[2]=='RAIN_VISOR_LAYER_E1_SOURCE_HEIGHT'
+                or setting[2]=='RAIN_VISOR_LAYER_E1_SOURCE_PITCH')
+        if not bypassed then
+            local v, changed = ui.slider(setting[1], r[setting[2]], setting[3], setting[4], setting[5])
+            if changed then
+                r[setting[2]] = (setting[2] == 'RAIN_VISOR_LAYER_E1_SOURCE_MODE'
+                    or setting[2] == 'RAIN_VISOR_LAYER_E1_SOURCE_QUALITY') and math.floor(v + 0.5) or v
+                if rainDynamicSceneCopyState.materialSettings then rainDynamicSceneCopyState.materialSettings:markDirty() end
+            end
+        end
+    end
+    ui.text('Updates / housing callbacks: ' .. st.updates .. ' / ' .. st.calls)
+    if st.width then ui.text(string.format('Source capture: %d x %d',st.width,st.height)) end
+    ui.textWrapped(st.status or 'Waiting for capture')
+    if st.ready then
+        ui.text(string.format('Legacy opening weight %.3f (unused) / directional HDR luminance %.5f', st.opening or 0, st.sunLum or 0))
+        ui.image(st.preview, vec2(384, 256))
+    end
+    ui.text(string.format('Optional reflection actors: %d / 2 (DRIVER_FACE, DRIVER_BALAKLAVA)',
+        #rainDynamicSceneCopyState.e1ReflectionActors()))
+    ui.textWrapped('Housing/liner plus optional face/balaclava; no cockpit source. '
+        .. 'Mode 1 displays native lit luminance, including local lights; it is not geometric aperture visibility. '
+        .. 'Lit preview preserves RGB ratios; source retains HDR. Glass is unchanged.')
+    if r.RAIN_VISOR_LAYER_NATIVE_HOUSING then
+        ui.textWrapped('Lit source: native engine materials, original lighting, '
+            ..(r.RAIN_VISOR_LAYER_NATIVE_DEDICATED_SHADOWS and 'dedicated shadows' or 'shared scene shadows')
+            ..'. Legacy opening weight is diagnostic only; no legacy shadow probe.')
+    else
+        ui.textWrapped('Legacy custom source: main-camera shadow probe disabled for this capture view.')
+    end
+end
+-- Stage 3 directional internal-source prototype. Real mesh normal/view
+-- selects the source direction; no screen UV offset or camera-HDR image.
+-- Source-depth parallax intersects housing and optional face/balaclava within the finite capture.
+-- Missing/occluded source layers and the INT/EXT ghost remain future work.
+rainDynamicSceneCopyState.e1Primary = {attempts = 0}
+rainDynamicSceneCopyState.e1PrimaryDraw = function(capture)
+    local r = cfg.RUNTIME
+    if r.RAIN_VISOR_OPTICS_ENABLED then return end
+    local source = rainDynamicSceneCopyState.e1Source
+    local st = rainDynamicSceneCopyState.e1Primary
+    if st.resolving and not capture then return end
+    if not r.RAIN_VISOR_LAYER_E1_PRIMARY then return end
+    if r.RAIN_VISOR_LAYER_E1_GEOMETRY_TRACE then
+        rainDynamicSceneCopyState.e1GeometryDraw()
+        return
+    end
+    if not source.ready or not source.shot then return end
+    if not capture and r.RAIN_VISOR_LAYER_E1_PRIMARY_MODE==0
+        and r.RAIN_VISOR_LAYER_E1_SOURCE_MODE==0 and r.RAIN_VISOR_LAYER_E1_PRIMARY_RESOLVE_BLUR>0 then
+        rainDynamicSceneCopyState.e1PrimaryResolveDraw()
+        return
+    end
+    if r.RAIN_VISOR_LAYER_E1_SOURCE_MODE == 2 and r.RAIN_VISOR_LAYER_E1_PRIMARY_MODE == 0 then
+        st.status = 'Material checker source: final radiance output blocked; use mode 3'
+        return
+    end
+    local e = rainDynamicSceneCopyState.visorLayerEditor('GLASS_INT_FX')
+    if not e or not e.targetMesh or #e.targetMesh == 0 or e.visible == false then return end
+    st.params = st.params or {transform = 'original', async = true,
+        textures = {}, values = {}, shader = [[
+        float2 e1Project(float3 p, out float w) {
+            float4 h = mul(float4(p,1),gE1Projection);
+            w = h.w;
+            float2 xy = h.xy / max(h.w,1e-5);
+            return float2(xy.x*0.5+0.5,0.5-xy.y*0.5);
+        }
+        float e1Edge(float2 uv,float w) {
+            float e = min(min(uv.x,1-uv.x),min(uv.y,1-uv.y));
+            return smoothstep(0,0.025,e)*smoothstep(0,0.003,w);
+        }
+        bool e1ClipPlane(float a,float b,inout float lo,inout float hi) {
+            if (abs(b)<1e-7) return a>=0;
+            float t=-a/b;
+            if (b>0) lo=max(lo,t);else hi=min(hi,t);
+            return hi>=lo;
+        }
+        bool e1ClipRay(float3 p,float3 r,out float lo,out float hi) {
+            lo=0.001;hi=gE1TraceRange;
+            float4 a=mul(float4(p,1),gE1Projection);
+            float4 b=mul(float4(r,0),gE1Projection);
+            // Clip in homogeneous space before marching. Use a screen margin
+            // and positive w only; metric depth has no hardware Z convention.
+            bool valid=e1ClipPlane(a.w-0.003,b.w,lo,hi);
+            valid=valid && e1ClipPlane(0.98*a.w+a.x,0.98*b.w+b.x,lo,hi);
+            valid=valid && e1ClipPlane(0.98*a.w-a.x,0.98*b.w-b.x,lo,hi);
+            valid=valid && e1ClipPlane(0.98*a.w+a.y,0.98*b.w+b.y,lo,hi);
+            valid=valid && e1ClipPlane(0.98*a.w-a.y,0.98*b.w-b.y,lo,hi);
+            return valid && hi>lo;
+        }
+        float4 e1Metric(float2 uv) {
+            float4 nearestMetric=txE1Depth.SampleLevel(samPointClamp,saturate(uv),0);
+            float4 smoothMetric=txE1Depth.SampleLevel(samLinearClamp,saturate(uv),0);
+            // Interpolate continuous surfaces, but never fill empty coverage or
+            // blend across a large depth jump into a fictitious reflector.
+            float tolerance=max(0.002,nearestMetric.r*0.01);
+            return nearestMetric.a>=0.5 && smoothMetric.a>0.999
+                && abs(smoothMetric.g-nearestMetric.g)<0.001
+                && abs(smoothMetric.r-nearestMetric.r)<tolerance ? smoothMetric : nearestMetric;
+        }
+        float4 main(PS_IN pin) {
+            float3 V = normalize(-pin.PosC);
+            float3 N = normalize(pin.NormalW);
+            if (dot(N,V)<0) N=-N;
+            float3 R = reflect(-V,N);
+            float3 rv = mul(float4(R,0),gE1View).xyz;
+            float w;
+            float2 uv = e1Project(rv,w);
+            float hit = 1;
+            bool entered=false,sawGeometry=false;
+            if (gE1Parallax>0.5) {
+                // Translate between camera-relative origins first, then use
+                // only the capture view rotation. No assumption about the
+                // engine's absolute-world view translation or hardware Z.
+                float3 pv = mul(float4(pin.PosC+gE1EyeToSource,0),gE1View).xyz;
+                hit=0;
+                float rayLo,rayHi;
+                bool inFrustum=e1ClipRay(pv,rv,rayLo,rayHi);
+                uint depthWidth,depthHeight;
+                txE1Depth.GetDimensions(depthWidth,depthHeight);
+                float startW,endW;
+                float2 startUV=e1Project(pv+rv*rayLo,startW);
+                float2 endUV=e1Project(pv+rv*rayHi,endW);
+                float projectedPixels=length((endUV-startUV)*float2(depthWidth,depthHeight));
+                int steps=(int)clamp(ceil(projectedPixels/2)+1,2,clamp(gE1TraceSamples,32,512));
+                float invStartW=rcp(max(startW,1e-5)),invEndW=rcp(max(endW,1e-5));
+                float previousT=rayLo,previousGap=0;
+                float previousSurface=0;
+                bool previousValid=false;
+                [loop] for (int j=0;j<steps && inFrustum;j++) {
+                    // Uniform projected steps, with perspective-correct ray t.
+                    // Uniform metre steps undersample nearby stretched surfaces.
+                    float s=j/(float)(steps-1);
+                    float t=lerp(rayLo*invStartW,rayHi*invEndW,s)
+                        /lerp(invStartW,invEndW,s);
+                    float3 rayPoint=pv+rv*t;
+                    float2 candidate=e1Project(rayPoint,w);
+                    if (e1Edge(candidate,w)<=0) { previousValid=false;continue; }
+                    entered=true;
+                    float4 metric=e1Metric(candidate);
+                    if (metric.a<0.5) { previousValid=false;continue; }
+                    sawGeometry=true;
+                    float gap=metric.r-abs(rayPoint.z);
+                    // Direct near-surface samples need no invented bracket.
+                    if (abs(gap)<0.00025) {uv=candidate;hit=1;break;}
+                    if (previousValid && abs(metric.g-previousSurface)<0.001 && gap*previousGap<=0) {
+                        // Both front-to-back and back-to-front intersections
+                        // are legitimate for these two-sided source surfaces.
+                        float lo=previousT,hi=t,loGap=previousGap;
+                        bool validBracket=true;
+                        [unroll] for (int k=0;k<8;k++) {
+                            float mid=(lo+hi)*0.5;
+                            float3 mp=pv+rv*mid;
+                            float mw;
+                            float2 mu=e1Project(mp,mw);
+                            float4 md=e1Metric(mu);
+                            if (e1Edge(mu,mw)<=0 || md.a<0.5
+                                || abs(md.g-metric.g)>0.001) {validBracket=false;break;}
+                            float mg=md.r-abs(mp.z);
+                            if (mg*loGap>0) {lo=mid;loGap=mg;}else hi=mid;
+                        }
+                        float3 hp=pv+rv*((lo+hi)*0.5);
+                        candidate=e1Project(hp,w);
+                        float4 hd=e1Metric(candidate);
+                        float residual=abs(hd.r-abs(hp.z));
+                        if (validBracket && hd.a>=0.5 && abs(hd.g-metric.g)<0.001
+                            && residual<0.002 && e1Edge(candidate,w)>0) {
+                            uv=candidate;hit=1;break;
+                        }
+                    }
+                    previousT=t;previousGap=gap;previousValid=true;
+                    previousSurface=metric.g;
+                }
+            }
+            if (gE1Mode>5.5) {
+                float3 traceColor=gE1Parallax<0.5 ? float3(0,1,1)
+                    : hit>0.5 ? float3(0,1,0)
+                    : !entered ? float3(1,0,0)
+                    : !sawGeometry ? float3(0,0,1) : float3(1,0.5,0);
+                return float4(traceColor*0.7,0.7);
+            }
+            float fade=e1Edge(uv,w)*hit;
+            // Respect the projected pixel footprint when the reflected source
+            // is compressed or stretched; manual roughness MIP remains a floor.
+            uint sourceWidth,sourceHeight,sourceMips;
+            txE1Source.GetDimensions(0,sourceWidth,sourceHeight,sourceMips);
+            float2 dx=ddx(uv)*float2(sourceWidth,sourceHeight),dy=ddy(uv)*float2(sourceWidth,sourceHeight);
+            float footprintMip=max(0,0.5*log2(max(max(dot(dx,dx),dot(dy,dy)),1)));
+            float lod=gE1Checker>0.5 ? 0 : max(gE1Mip,min(footprintMip,5));
+            float4 sample=txE1Source.SampleLevel(samLinearClamp,saturate(uv),lod);
+            float coverage=fade*smoothstep(0.01,0.2,sample.a);
+            float3 image=max(sample.rgb,0)/max(sample.a,0.01);
+            float4 avg=txE1Source.SampleLevel(samLinearClamp,float2(0.5,0.5),sourceMips-1);
+            float3 meanColor=max(avg.rgb,0)/max(avg.a,0.001);
+            float meanLum=dot(meanColor,float3(0.2126,0.7152,0.0722));
+            float lum=dot(image,float3(0.2126,0.7152,0.0722));
+            float q=lum/max(meanLum,gE1MeanFloor);
+            float gateWidth=max(max(gE1Knee,0.001),fwidth(q));
+            float gate=smoothstep(gE1Threshold,gE1Threshold+gateWidth,q);
+            float c=1-saturate(dot(N,V));
+            float fresnel=0.05135+0.94865*c*c*c*c*c;
+            if (gE1Mode>0.5) {
+                // Diagnostics are drawn before exposure/tonemapping. Unit LDR
+                // values disappear in a bright HDR scene; use scene energy.
+                float3 sceneMean=max(txE1DebugLight.SampleLevel(samLinearClamp,float2(0.5,0.5),9).rgb,0);
+                float debugScale=max(1,dot(sceneMean,float3(0.2126,0.7152,0.0722)));
+                float3 debugColor=gE1Mode<1.5 ? float3(0,1,0)
+                    : gE1Mode<2.5 ? fresnel.xxx
+                    : gE1Mode<3.5 ? image/(1+image)
+                    : gE1Mode<4.5 ? gate.xxx : float3(saturate(uv),0);
+                debugColor*=debugScale;
+                if(gE1Mode>2.5 && gE1Mode<3.5 && gE1Checker<0.5) debugColor=image;
+                return float4(debugColor*coverage,coverage);
+            }
+            // Resolve alpha carries reflector distance, not source coverage.
+            return float4(image*coverage*gate*fresnel*max(gE1Gain,0),gE1Resolve>0.5 ? length(pin.PosC) : 0);
+        }]]}
+    local p = st.params
+    p.mesh = e.targetMesh
+    p.textures.txE1Source = source.shot
+    p.textures.txE1Depth = source.positionShot
+    p.textures.txE1DebugLight = source.lightFrame
+    local v = p.values
+    v.gE1View = source.view
+    v.gE1Projection = source.projection
+    v.gE1EyeToSource = ac.getSim().cameraPosition - source.origin
+    v.gE1Parallax = r.RAIN_VISOR_LAYER_E1_PRIMARY_PARALLAX and 1.0 or 0.0
+    v.gE1TraceRange = r.RAIN_VISOR_LAYER_E1_PRIMARY_TRACE_RANGE
+    v.gE1TraceSamples = r.RAIN_VISOR_LAYER_E1_PRIMARY_TRACE_SAMPLES
+    v.gE1Mode = r.RAIN_VISOR_LAYER_E1_PRIMARY_MODE
+    v.gE1Gain = r.RAIN_VISOR_LAYER_E1_PRIMARY_GAIN
+    v.gE1Mip = r.RAIN_VISOR_LAYER_E1_SOURCE_MODE == 2 and 0.0 or r.RAIN_VISOR_LAYER_E1_PRIMARY_MIP
+    v.gE1Checker = r.RAIN_VISOR_LAYER_E1_SOURCE_MODE == 2 and 1.0 or 0.0
+    v.gE1Threshold = r.RAIN_VISOR_LAYER_E1_PRIMARY_THRESHOLD
+    v.gE1Knee = r.RAIN_VISOR_LAYER_E1_PRIMARY_KNEE
+    v.gE1MeanFloor = r.RAIN_VISOR_LAYER_E1_PRIMARY_MEAN_FLOOR
+    v.gE1Resolve = capture and 1.0 or 0.0
+    local wasVisible = {}
+    for i = 1, #e.targetMesh do wasVisible[i] = e.targetMesh:isVisible(i) end
+    render.setCullMode(render.CullMode.None)
+    render.setDepthMode(capture and render.DepthMode.Normal or render.DepthMode.ReadOnly)
+    render.setBlendMode(capture and render.BlendMode.Opaque or render.BlendMode.BlendPremultiplied)
+    st.attempts = st.attempts + 1
+    local ok, result = pcall(function()
+        e.targetMesh:setVisible(true,false)
+        return render.mesh(p)
+    end)
+    for i = 1, #e.targetMesh do e.targetMesh:at(i):setVisible(wasVisible[i],false) end
+    render.setCullMode(render.CullMode.None)
+    render.setDepthMode(render.DepthMode.ReadOnly)
+    render.setBlendMode(render.BlendMode.BlendPremultiplied)
+    st.status = ok and ('Draw API: '..tostring(result)..'; verify visually') or ('Draw error: '..tostring(result))
+    if capture then
+        if not ok then error(st.status) end
+        st.capturePending=result==false
+        if st.capturePending then return false end
+    end
+end
+-- Trace once into an HDR reflection buffer; filter AFTER hit selection so small
+-- hit/miss gaps and fine colour aliasing are treated for every source material.
+-- No previous frame or material-specific image is accumulated here.
+rainDynamicSceneCopyState.e1PrimaryResolve = {ready=false}
+rainDynamicSceneCopyState.e1PrimaryResolveDispose = function()
+    local st=rainDynamicSceneCopyState.e1PrimaryResolve
+    if st.shot then st.shot:dispose();st.shot=nil end
+    st.ready=false
+end
+rainDynamicSceneCopyState.e1PrimaryResolveUpdate = function()
+    if cfg.RUNTIME.RAIN_VISOR_OPTICS_ENABLED then rainDynamicSceneCopyState.e1PrimaryResolveDispose();return end
+    local r=cfg.RUNTIME
+    local st=rainDynamicSceneCopyState.e1PrimaryResolve
+    st.ready=false
+    if not (r.RAIN_VISOR_LAYER_E1_PRIMARY and r.RAIN_VISOR_LAYER_E1_PRIMARY_MODE==0
+        and r.RAIN_VISOR_LAYER_E1_SOURCE_MODE==0 and r.RAIN_VISOR_LAYER_E1_PRIMARY_RESOLVE_BLUR>0
+        and not r.RAIN_VISOR_LAYER_E1_GEOMETRY_TRACE) then
+        rainDynamicSceneCopyState.e1PrimaryResolveDispose();return
+    end
+    if not rainDynamicSceneCopyState.e1Source.ready then return end
+    local sim=ac.getSim()
+    local scale=math.max(0.5,math.min(1,r.RAIN_VISOR_LAYER_E1_PRIMARY_RESOLVE_SCALE))
+    local w=math.max(64,math.floor((rainDynamicSceneCopyState.mainTargetWidth or sim.windowWidth or 1280)*scale))
+    local h=math.max(64,math.floor((rainDynamicSceneCopyState.mainTargetHeight or sim.windowHeight or 720)*scale))
+    if st.shot and (st.w~=w or st.h~=h) then rainDynamicSceneCopyState.e1PrimaryResolveDispose() end
+    if not st.shot then
+        st.w,st.h=w,h
+        st.shot=ac.GeometryShot({opaque=function() rainDynamicSceneCopyState.e1PrimaryDraw(true) end},
+            vec2(w,h),1,true,render.AntialiasingMode.None,render.TextureFormat.R16G16B16A16.Float)
+        st.shot:setName('E1 current-frame primary reflection resolve')
+        st.shot:setSky(false);st.shot:setParticles(false)
+        st.shot:setClearColor(rgbm(0,0,0,0))
+    end
+    st.shot:setClippingPlanes(math.max(sim.cameraClipNear or 0.001,0.001),sim.cameraClipFar or 1000)
+    rainDynamicSceneCopyState.e1Primary.resolving=true
+    rainDynamicSceneCopyState.e1Primary.capturePending=false
+    local ok,res=pcall(function()
+        return rainDynamicSceneCopyState.captureUpdate(st.shot,sim.cameraPosition,sim.cameraLook,sim.cameraUp,sim.cameraFOV)
+    end)
+    rainDynamicSceneCopyState.e1Primary.resolving=false
+    if not ok then error(res) end
+    if res==false or rainDynamicSceneCopyState.e1Primary.capturePending then return false end
+    st.view=st.shot:viewMatrix():clone();st.projection=st.shot:projectionMatrix():clone()
+    st.eye=sim.cameraPosition:clone()
+    st.ready=true
+end
+rainDynamicSceneCopyState.e1PrimaryResolveDraw = function()
+    local st=rainDynamicSceneCopyState.e1PrimaryResolve
+    if not st.ready then return end
+    local ed=rainDynamicSceneCopyState.visorLayerEditor('GLASS_INT_FX')
+    if not ed or ed.visible==false or not ed.targetMesh or #ed.targetMesh==0 then return end
+    st.params=st.params or {transform='original',async=true,textures={},values={},shader=[[
+        float4 main(PS_IN pin) {
+            float3 p=mul(float4(pin.PosC+gResolveEyeDelta,0),gResolveView).xyz;
+            float4 clipPos=mul(float4(p,1),gResolveProjection);
+            float2 uv=float2(clipPos.x/clipPos.w*0.5+0.5,0.5-clipPos.y/clipPos.w*0.5);
+            float reflectorDistance=length(pin.PosC+gResolveEyeDelta);
+            float capturedDistance=txResolve.SampleLevel(samPointClamp,uv,0).a;
+            // A read-only main draw must not add the nearest reflection again
+            // on an overlapping rear INT surface.
+            float distanceTolerance=max(0.002,2*fwidth(reflectorDistance)/gResolveScale);
+            if (capturedDistance<=0 || abs(capturedDistance-reflectorDistance)>distanceTolerance)
+                return float4(0,0,0,0);
+            float2 radius=gResolveRadius/gResolveSize;
+            float4 sum=txResolve.SampleLevel(samLinearClamp,uv,0)*4;
+            sum+=txResolve.SampleLevel(samLinearClamp,uv+float2(radius.x,0),0)*2;
+            sum+=txResolve.SampleLevel(samLinearClamp,uv-float2(radius.x,0),0)*2;
+            sum+=txResolve.SampleLevel(samLinearClamp,uv+float2(0,radius.y),0)*2;
+            sum+=txResolve.SampleLevel(samLinearClamp,uv-float2(0,radius.y),0)*2;
+            sum+=txResolve.SampleLevel(samLinearClamp,uv+radius,0);
+            sum+=txResolve.SampleLevel(samLinearClamp,uv-radius,0);
+            sum+=txResolve.SampleLevel(samLinearClamp,uv+float2(radius.x,-radius.y),0);
+            sum+=txResolve.SampleLevel(samLinearClamp,uv+float2(-radius.x,radius.y),0);
+            // Filter premultiplied radiance directly; do not divide by coverage
+            // and amplify bright values at empty hit boundaries.
+            return float4(max(sum.rgb/16,0),0);
+        }]]}
+    local p=st.params
+    p.mesh=ed.targetMesh;p.textures.txResolve=st.shot
+    p.values.gResolveView=st.view;p.values.gResolveProjection=st.projection
+    p.values.gResolveEyeDelta=ac.getSim().cameraPosition-st.eye
+    p.values.gResolveSize=vec2(st.w,st.h)
+    p.values.gResolveRadius=cfg.RUNTIME.RAIN_VISOR_LAYER_E1_PRIMARY_RESOLVE_BLUR
+    p.values.gResolveScale=cfg.RUNTIME.RAIN_VISOR_LAYER_E1_PRIMARY_RESOLVE_SCALE
+    local visible={}
+    for i=1,#ed.targetMesh do visible[i]=ed.targetMesh:isVisible(i) end
+    render.setCullMode(render.CullMode.None)
+    render.setDepthMode(render.DepthMode.ReadOnly)
+    render.setBlendMode(render.BlendMode.BlendPremultiplied)
+    local ok,res=pcall(function() ed.targetMesh:setVisible(true,false);return render.mesh(p) end)
+    for i=1,#ed.targetMesh do ed.targetMesh:at(i):setVisible(visible[i],false) end
+    if not ok or res==false then rainDynamicSceneCopyState.e1Primary.status='Resolve draw error: '..tostring(res) end
+end
+render.onSceneReady(function()
+    local ok,err=pcall(rainDynamicSceneCopyState.e1PrimaryResolveUpdate)
+    if not ok then
+        rainDynamicSceneCopyState.e1Primary.resolving=false
+        rainDynamicSceneCopyState.e1PrimaryResolveDispose()
+        rainDynamicSceneCopyState.e1Primary.status='Resolve error: '..tostring(err)
+    end
+end)
+-- Geometry verification path: trace actual housing triangles at reduced
+-- resolution, then composite on INT. Capture origin/FOV/depth is not input.
+rainDynamicSceneCopyState.e1Geometry = {}
+rainDynamicSceneCopyState.e1GeometryValidate = function()
+    local st=rainDynamicSceneCopyState.e1Geometry
+    local model=cfg.RUNTIME.MODEL_PATH
+    if st.dataModel~=model then
+        st.dataModel=model;st.dataValid=false;st.dataStatus='Checking BVH model hash'
+        local file=io.open(appFolder..'/texture/GLASS/E1_GEOMETRY/manifest.verify','rb')
+        if not file then st.dataStatus='Missing eight-mesh BVH manifest; run bake tool';return false end
+        local data=file:read('*a');file:close()
+        local path,hash=data:match('^([^\r\n]+)\r?\n([0-9a-f]+)')
+        st.expectedHash=hash
+        if path~=model:gsub('\\','/') or not hash or #hash~=64 then
+            st.dataStatus='BVH manifest/model mismatch';return false
+        end
+        for _,name in ipairs({'FRAME_MAIN','BAND_INNER','BODY_FABRIC_TRACE','DRIVER_FACE','DRIVER_BALAKLAVA','CAM','CAM_COVER','CAM_FABRIC'}) do
+            if not data:find('\n'..name..'\r?\n') then st.dataStatus='BVH manifest missing '..name;return false end
+        end
+        io.checksumSHA256(appFolder..'/'..model,function(err,actual)
+            if st.dataModel~=model then return end
+            st.dataValid=not err and actual==hash
+            st.dataStatus=st.dataValid and 'Eight-mesh BVH SHA256 verified' or ('BVH hash mismatch/error: '..tostring(err or actual))
+        end)
+    end
+    return st.dataValid
+end
+render.onSceneReady(function()
+    local st=rainDynamicSceneCopyState.e1Geometry
+    if st.shot and (cfg.RUNTIME.RAIN_VISOR_OPTICS_ENABLED or not cfg.RUNTIME.RAIN_VISOR_LAYER_E1_PRIMARY
+        or not cfg.RUNTIME.RAIN_VISOR_LAYER_E1_GEOMETRY_TRACE) then
+        st.shot:dispose();st.shot=nil;st.ready=false
+        if st.preview then st.preview:dispose();st.preview=nil end
+    end
+    if not cfg.RUNTIME.RAIN_VISOR_OPTICS_ENABLED and cfg.RUNTIME.RAIN_VISOR_LAYER_E1_PRIMARY and cfg.RUNTIME.RAIN_VISOR_LAYER_E1_GEOMETRY_TRACE then
+        st.ready=false
+        local ok,err=pcall(rainDynamicSceneCopyState.e1GeometryUpdate)
+        if not ok then
+            rainDynamicSceneCopyState.e1Primary.status='Geometry capture error: '..tostring(err)
+        end
+    end
+end)
+-- Render auxiliary shots before the main scene, never inside an INT mesh draw.
+rainDynamicSceneCopyState.e1GeometryUpdate = function()
+    local r=cfg.RUNTIME
+    local st=rainDynamicSceneCopyState.e1Geometry
+    local primary=rainDynamicSceneCopyState.e1Primary
+    st.ready=false
+    if (r.RAIN_VISOR_LAYER_E1_PRIMARY_MODE==0 or r.RAIN_VISOR_LAYER_E1_PRIMARY_MODE==4)
+        and r.RAIN_VISOR_LAYER_E1_SOURCE_MODE~=0 then
+        primary.status='Geometry final/gate requires source mode 0 lit'
+        return
+    end
+    if not rainDynamicSceneCopyState.e1GeometryValidate() then primary.status=st.dataStatus;return end
+    local e=rainDynamicSceneCopyState.visorLayerEditor('GLASS_INT_FX')
+    if not e or not e.targetMesh or #e.targetMesh~=1 or e.visible==false then return end
+    local sim=ac.getSim()
+    if not st.shader then
+        local file,err=io.open(appFolder..'/shaders/e1HousingGeometry.hlsl','rb')
+        if not file then primary.status='Geometry shader: '..tostring(err);return end
+        st.shader=file:read('*a');file:close()
+        if st.shader:sub(1,3)==string.char(239,187,191) then st.shader=st.shader:sub(4) end
+    end
+    local mode=r.RAIN_VISOR_LAYER_E1_PRIMARY_MODE
+    local colourMode=mode==0 or mode==4 or mode>=9 or (mode==3 and r.RAIN_VISOR_LAYER_E1_SOURCE_MODE~=2)
+    local w=colourMode and math.max(128,math.min(1024,math.floor(r.RAIN_VISOR_LAYER_E1_GEOMETRY_WIDTH+0.5))) or 256
+    local h=math.max(64,math.floor(w*(rainDynamicSceneCopyState.mainTargetHeight or 720)
+        /math.max(rainDynamicSceneCopyState.mainTargetWidth or 1280,1)+0.5))
+    if not st.shot or st.h~=h or st.w~=w then
+        if st.shot then st.shot:dispose() end
+        st.shot=ac.GeometryShot({opaque=function()
+            local mesh=st.params.mesh
+            local visible=mesh:isVisible(1)
+            render.setCullMode(render.CullMode.None)
+            render.setBlendMode(render.BlendMode.Opaque)
+            render.setDepthMode(render.DepthMode.Normal)
+            local ok,res=pcall(function()
+                mesh:setVisible(true,false)
+                return render.mesh(st.params)
+            end)
+            mesh:setVisible(visible,false)
+            render.setCullMode(render.CullMode.None)
+            render.setBlendMode(render.BlendMode.BlendPremultiplied)
+            render.setDepthMode(render.DepthMode.ReadOnly)
+            if not ok then error('Geometry trace: '..tostring(res)) end
+            st.capturePending=res==false
+        end},vec2(w,h),1,true,render.AntialiasingMode.None,render.TextureFormat.R16G16B16A16.Float)
+        st.shot:setSky(false);st.shot:setParticles(false)
+        st.shot:setClearColor(rgbm(0,0,0,0))
+        st.w,st.h=w,h
+    end
+    st.params=st.params or {transform='original',async=true,textures={},values={}}
+    local p=st.params
+    p.mesh=e.targetMesh;p.shader=st.shader
+    local v=p.values
+    v.gE1Eye=sim.cameraPosition
+    v.gE1LocalOrigin=axisRollNode:getWorldTransformationRaw():transformPoint(vec3(0,0,0))
+    v.gE1Range=r.RAIN_VISOR_LAYER_E1_PRIMARY_TRACE_RANGE
+    v.gE1Mode=r.RAIN_VISOR_LAYER_E1_PRIMARY_MODE
+    v.gE1Checker=r.RAIN_VISOR_LAYER_E1_SOURCE_MODE==2 and 1.0 or 0.0
+    v.gE1RubberGrey=r.RAIN_VISOR_LAYER_BORDER_GREY
+    v.gE1Gain=r.RAIN_VISOR_LAYER_E1_PRIMARY_GAIN
+    v.gE1Threshold=r.RAIN_VISOR_LAYER_E1_PRIMARY_THRESHOLD
+    v.gE1Knee=r.RAIN_VISOR_LAYER_E1_PRIMARY_KNEE
+    v.gE1MeanFloor=r.RAIN_VISOR_LAYER_E1_PRIMARY_MEAN_FLOOR
+    v.gE1FixedReference=r.RAIN_VISOR_LAYER_E1_HIGHLIGHT_FIXED_REFERENCE and 1 or 0
+    v.gE1Isolation=r.RAIN_VISOR_LAYER_E1_HIGHLIGHT_ISOLATION
+    v.gE1ColourTolerance=r.RAIN_VISOR_LAYER_E1_COLOUR_TOLERANCE
+    local multi=rainDynamicSceneCopyState.e1Multi
+    for i=0,2 do
+        local src
+        if r.RAIN_VISOR_LAYER_E1_MULTIVIEW and not r.RAIN_VISOR_LAYER_E1_REFLECTION_CAMERA then src=multi.slots[i+1]
+        elseif i==0 then src=rainDynamicSceneCopyState.e1Source end
+        local active=src and src.ready and src.nativeCapture and src.origin and src.view and src.projection
+            and (r.RAIN_VISOR_LAYER_E1_REFLECTION_CAMERA or not r.RAIN_VISOR_LAYER_E1_MULTIVIEW or src.frame==multi.frame)
+            and r.RAIN_VISOR_LAYER_E1_SOURCE_MODE==0
+        v['gE1SourceActive'..i]=active and 1 or 0
+        v['gE1View'..i]=active and src.view or axisRollNode:getWorldTransformationRaw()
+        v['gE1Projection'..i]=active and src.projection or axisRollNode:getWorldTransformationRaw()
+        v['gE1EyeToSource'..i]=active and (sim.cameraPosition-src.origin) or vec3(0,0,0)
+        p.textures['txE1Colour'..i]=active and src.shot or false
+        p.textures['txE1Depth'..i]=active and src.positionShot or false
+    end
+    local T=appFolder..'/texture/GLASS/E1_GEOMETRY/'
+    local records=dofile(T..'optics_materials.lua')
+    p.textures.txE1Geometry=T..'optics_geometry.dds'
+    for _,pair in ipairs({{'frame','Frame','FRAME_MAIN'},
+        {'rubber','Rubber','BAND_INNER'},{'fabric','Fabric','BODY_FABRIC_TRACE'},
+        {'face','Face','DRIVER_FACE'},{'balaklava','Balaklava','DRIVER_BALAKLAVA'},
+        {'cam','Cam','CAM'},{'camCover','CamCover','CAM_COVER'},{'camFabric','CamFabric','CAM_FABRIC'}}) do
+        local ed=rainDynamicSceneCopyState.e1SourceEditor(pair[3])
+        if not ed or not ed.targetMesh or #ed.targetMesh~=1 then
+            primary.status='Geometry requires one mesh: '..pair[3];return
+        end
+        local matrix=ed.targetMesh:getWorldTransformationRaw()
+        if not matrix then primary.status='Missing world transform: '..pair[3];return end
+        v['gE1'..pair[2]..'Inverse']=matrix:inverse()
+        v['gE1'..pair[2]..'Visible']=ed.visible~=false and 1.0 or 0.0
+        local rec=records[pair[1]].records
+        v['gE1'..pair[2]..'Records']=vec3(rec[1],rec[2],rec[3])
+    end
+    p.textures.txE1FrameDiffuse=appFolder..'/texture/GLASS/E1_GEOMETRY/frame_txDiffuse.dds'
+    p.textures.txE1FabricDiffuse=appFolder..'/texture/GLASS/E1_GEOMETRY/fabric_txDiffuse.dds'
+    st.capturePending=false
+    local ok,result=pcall(function()
+        st.shot:setClippingPlanes(math.max(sim.cameraClipNear or 0.008,0.001),sim.cameraClipFar or 1000)
+        return rainDynamicSceneCopyState.captureUpdate(st.shot,sim.cameraPosition,sim.cameraLook,sim.cameraUp,sim.cameraFOV)
+    end)
+    st.ready=ok and result~=false and not st.capturePending
+    primary.status=st.ready and 'Geometry capture ready; waiting for INT composite'
+        or (ok and 'Geometry capture preparing' or ('Geometry capture error: '..tostring(result)))
+end
+-- Preserve materials and render states authored in KN5. Only visibility and
+-- retired overlay shadow participation are managed here.
+rainDynamicSceneCopyState.nativeHousing = {}
+rainDynamicSceneCopyState.nativeHousingEnsure = function()
+    local st=rainDynamicSceneCopyState.nativeHousing
+    local r=cfg.RUNTIME
+    -- The archived experiments must never replace authored native materials.
+    r.RAIN_VISOR_LAYER_NATIVE_HOUSING=true
+    r.RAIN_VISOR_LAYER_NATIVE_SCENE_PASS=false
+    r.RAIN_VISOR_LAYER_NATIVE_SHELL_SHADOW=false
+    local union
+    local visibilityKey=''
+    local missing={}
+    for _,item in ipairs(rainDynamicSceneCopyState.visorLayerDefs().housing) do
+        local ed=rainDynamicSceneCopyState.visorLayerEditor(item.mesh)
+        local ref=ed and ed.targetMesh
+        if ref and #ref>0 then
+            if not st[item.mesh] or st[item.mesh].ref~=ref then
+                st[item.mesh]={ref=ref}
+                if item.mesh=='FRAME_MAIN' then ref:setCullMode(render.CullMode.None) end
+                st.generation=(st.generation or 0)+1
+            end
+            visibilityKey=visibilityKey..item.mesh..tostring(ed.visible~=false)
+            ref:setVisible(ed.visible~=false,false)
+            if ed.visible~=false then union=union and union:append(ref) or ref:clone() end
+        else
+            missing[#missing+1]=item.mesh
+        end
+    end
+    if st.visibilityKey~=visibilityKey then
+        st.visibilityKey=visibilityKey;st.generation=(st.generation or 0)+1
+    end
+    rainDynamicSceneCopyState.nativeHousingStatus=#missing>0
+        and ('Missing baked KN5 housing: '..table.concat(missing,', '))
+        or 'KN5-authored native housing: original shader, textures and render states'
+    return union
+end
+render.onSceneReady(function()
+    local ok,err=pcall(rainDynamicSceneCopyState.nativeHousingEnsure)
+    if not ok then rainDynamicSceneCopyState.nativeHousingStatus='Native housing error: '..tostring(err) end
+    for _,actor in ipairs(rainDynamicSceneCopyState.e1ReflectionActors()) do
+        actor.targetMesh:setVisible(actor.visible~=false,false)
+    end
+end)
+-- Native shading is evaluated offscreen, before any main scene draw. The main
+-- scene uses real housing geometry/depth with a colour-only custom shader,
+-- avoiding the KN5 colour pass and its per-node temporal history.
+rainDynamicSceneCopyState.nativeHousingScene = {}
+rainDynamicSceneCopyState.nativeHousingSceneUpdate = function()
+    local st=rainDynamicSceneCopyState.nativeHousingScene
+    local r=cfg.RUNTIME
+    st.ready=false
+    if not (r.RAIN_VISOR_LAYER_NATIVE_HOUSING and r.RAIN_VISOR_LAYER_NATIVE_SCENE_PASS
+        and r.RAIN_VISOR_SCENE_STACK and r.RAIN_VISOR_LAYER) then
+        if st.shot then st.shot:dispose();st.shot=nil end
+        return
+    end
+    if not rainDynamicSceneCopyState.nativeHousingEnsure() then return end
+    local refs=rainDynamicSceneCopyState.nativeCaptureRefs(false)
+    local sim=ac.getSim()
+    if not refs or not sim then return end
+    local w=math.max(64,rainDynamicSceneCopyState.mainTargetWidth or 1280)
+    local h=math.max(64,rainDynamicSceneCopyState.mainTargetHeight or 720)
+    local generation=rainDynamicSceneCopyState.nativeHousing.generation
+    if st.shot and (st.w~=w or st.h~=h or st.generation~=generation
+        or st.captureKey~=rainDynamicSceneCopyState.nativeCaptureModel.housing.captureKey
+        or st.dedicatedShadows~=r.RAIN_VISOR_LAYER_NATIVE_DEDICATED_SHADOWS) then
+        st.shot:dispose();st.shot=nil
+    end
+    if not st.shot then
+        st.shot=ac.GeometryShot(refs,vec2(w,h),5,true,render.AntialiasingMode.None,
+            render.TextureFormat.R16G16B16A16.Float)
+        st.shot:setName('Native housing lighting for custom scene pass')
+        st.shot:setSky(false);st.shot:setParticles(false)
+        st.shot:setClearColor(rgbm(0,0,0,0))
+        st.shot:setClippingPlanes(0.001,2.0)
+        st.shot:setOriginalLighting(true)
+        st.shot:setShadersType(render.ShadersType.Main)
+        st.dedicatedShadows=r.RAIN_VISOR_LAYER_NATIVE_DEDICATED_SHADOWS
+        if st.dedicatedShadows then st.shot:setAlternativeShadowsSet('dedicated') end
+        st.shot:setOpaqueAlphaFix(true)
+        st.refs=refs;st.w=w;st.h=h;st.generation=generation
+        st.captureKey=rainDynamicSceneCopyState.nativeCaptureModel.housing.captureKey
+    end
+    if rainDynamicSceneCopyState.nativeCaptureUpdate(st.shot,st.refs,
+        sim.cameraPosition,sim.cameraLook,sim.cameraUp,sim.cameraFOV)==false then
+        error('Native housing scene capture pending')
+    end
+    if st.shot:mipsUpdate()==false then error('Housing capture MIPs pending') end
+    st.view=st.shot:viewMatrix():clone()
+    st.projection=st.shot:projectionMatrix():clone()
+    st.origin=sim.cameraPosition:clone()
+    st.preview=st.preview or ui.ExtraCanvas(vec2(320,180),1,render.AntialiasingMode.None,
+        render.TextureFormat.R16G16B16A16.Float)
+    if st.preview:updateSceneWithShader({async=true,textures={txHousingPreview=st.shot},
+        shader=[[float4 main(PS_IN pin) {
+            float3 c=max(txHousingPreview.SampleLevel(samLinearClamp,pin.Tex,0).rgb,0);
+            return float4(c/(1+c),1);
+        }]]})==false then error('Housing preview update pending') end
+    st.ready=true
+    st.updates=(st.updates or 0)+1
+    st.status=string.format('Registered root HDR capture -> custom scene; updates %d (%dx%d)',
+        st.updates,w,h)
+    local model=rainDynamicSceneCopyState.nativeCaptureModel.housing
+    if model then
+        st.status=st.status..string.format('; shadow casters %d/%d',model.casterCount or 0,model.meshCount or 0)
+    end
+    local shell=rainDynamicSceneCopyState.nativeCaptureModel.occluder
+    st.status=st.status..(st.dedicatedShadows and '; dedicated shadows' or '; shared scene shadows')
+        ..'; shell '..(r.RAIN_VISOR_LAYER_NATIVE_SHELL_SHADOW
+            and ((shell and (shell.count or 0)>0) and 'FRAME_MAIN found' or 'FRAME_MAIN missing') or 'off')
+end
+render.onSceneReady(function()
+    local ok,err=pcall(rainDynamicSceneCopyState.nativeHousingSceneUpdate)
+    if not ok then
+        rainDynamicSceneCopyState.nativeHousingScene.ready=false
+        rainDynamicSceneCopyState.nativeHousingScene.status='Housing capture error: '..tostring(err)
+    end
+end)
+-- RainFX v2 H-mask (docs/RAINFX_V2_TRAIL_REVIEW3.md sections 41, 59): coverage of the helmet housing ALONE at the main camera
+-- view, for the RainFX2 refraction source (rainfx2/shaders/source.hlsl). Depth alone cannot tell the head-fixed housing from a
+-- car part touching the visor (both 5-15 cm away); the housing copy (nativeCaptureRefs 'housing', no face) is drawn into a
+-- half-resolution RGBA8 shot (alpha = covered). The housing moves with the head, so the shot is retaken only when the camera
+-- relative pose of the housing, the FOV or the target size changes (a few times per second at most while NeckFX moves).
+rainDynamicSceneCopyState.r2HousingMask = {}
+-- H-mask3 (section 59: the KN5 housing COPY drew nothing into the shot -- colour empty, depth all far): draw the LIVE housing
+-- meshes themselves in the shot's opaque callback with a flat shader (the proven E1 depth-capture path, e1SourceDepthDraw),
+-- alpha = 1 where covered. Their main-camera visibility is restored after the draw.
+rainDynamicSceneCopyState.r2HousingMaskDraw = function(st)
+    local restore={}
+    local defs=rainDynamicSceneCopyState.visorLayerDefs().housing
+    local ok,err=pcall(function()
+        render.setCullMode(render.CullMode.None)
+        render.setDepthMode(render.DepthMode.Normal)
+        render.setBlendMode(render.BlendMode.Opaque)
+        st.drawn=0
+        for i,item in ipairs(defs) do
+            local e=rainDynamicSceneCopyState.visorLayerEditor(item.mesh)
+            local m=e and e.visible~=false and e.targetMesh
+            if m and #m>0 then
+                for j=1,#m do restore[#restore+1]={ref=m:at(j),visible=m:isVisible(j)} end
+                st.params=st.params or {}
+                local q=st.params[i] or {transform='original',async=true,values={},textures={},
+                    shader='float4 main(PS_IN pin) { return float4(1, 1, 1, 1); }'}
+                st.params[i]=q
+                q.mesh=m
+                m:setVisible(true,false)
+                if render.mesh(q)~=false then st.drawn=st.drawn+1 end
+            end
+        end
+    end)
+    for _,entry in ipairs(restore) do entry.ref:setVisible(entry.visible,false) end
+    render.setCullMode(render.CullMode.None)
+    render.setDepthMode(render.DepthMode.ReadOnly)
+    render.setBlendMode(render.BlendMode.BlendPremultiplied)
+    if not ok then error(err) end
+end
+rainDynamicSceneCopyState.r2HousingMaskUpdate = function()
+    local st=rainDynamicSceneCopyState.r2HousingMask
+    local core=rainDynamicSceneCopyState.rainfx2Active and rainDynamicSceneCopyState.rainfx2Active()
+    if not core or (core.p and core.p.housingMask==false) then st.ready=false;return end
+    if core.drySkipDraw and core:drySkipDraw() then return end   -- D3 (section 205): asleep, no RainFX2 draw -> the shot waits (kept)
+    local sim=ac.getSim()
+    if not sim or not axisRollNode then st.ready=false;return end
+    local w=math.max(64,math.floor((rainDynamicSceneCopyState.mainTargetWidth or 1280)*0.5))
+    local h=math.max(64,math.floor((rainDynamicSceneCopyState.mainTargetHeight or 720)*0.5))
+    if st.shot and (st.w~=w or st.h~=h) then st.shot:dispose();st.shot=nil;st.key=nil end
+    if not st.shot then
+        st.shot=ac.GeometryShot({opaque=function() rainDynamicSceneCopyState.r2HousingMaskDraw(st) end},
+            vec2(w,h),1,true,render.AntialiasingMode.None,render.TextureFormat.R8G8B8A8.UNorm)
+        st.shot:setName('RainFX2 housing mask (H-mask)')
+        st.shot:setSky(false);st.shot:setParticles(false);st.shot:setGrass(false)
+        st.shot:setClearColor(rgbm(0,0,0,0))
+        st.shot:setClippingPlanes(0.001,2.0)
+        st.w=w;st.h=h
+    end
+    -- camera-relative pose of the housing (it hangs on axisRollNode) + FOV: unchanged -> keep the shot (cost 0)
+    local pose=axisRollNode:getWorldTransformationRaw()
+    local key
+    if pose then
+        local o=pose:transformPoint(vec3(0,0,0))-sim.cameraPosition
+        local f=pose:transformVector(vec3(0,0,1));local u=pose:transformVector(vec3(0,1,0))
+        local L,U=sim.cameraLook,sim.cameraUp
+        local S=U:cross(L,vec3())   -- cross() rewrites its own vector unless out is given (cameraUp is constant)
+        key=string.format('%.4f %.4f %.4f %.4f %.4f %.4f %.4f %.3f',o:dot(L),o:dot(U),o:dot(S),f:dot(L),f:dot(U),u:dot(L),u:dot(S),sim.cameraFOV)
+    end
+    if key and key==st.key and st.ready then return end
+    if rainDynamicSceneCopyState.captureUpdate(st.shot,sim.cameraPosition,sim.cameraLook,sim.cameraUp,sim.cameraFOV)==false then
+        st.ready=false;return
+    end
+    st.key=key;st.ready=true
+    st.updates=(st.updates or 0)+1
+    st.status=string.format('H-mask %dx%d, retakes %d%s',w,h,st.updates,(st.drawn or 0)==0 and ' (no housing mesh drawn!)' or '')
+end
+render.onSceneReady(function()
+    local ok,err=pcall(rainDynamicSceneCopyState.r2HousingMaskUpdate)
+    if not ok then
+        rainDynamicSceneCopyState.r2HousingMask.ready=false
+        rainDynamicSceneCopyState.r2HousingMask.status='H-mask error: '..tostring(err)
+    end
+end)
+-- D2 GLASS PROBE (docs/RAINFX_V2_TRAIL_REVIEW3.md section 88; road map 6, section 87): the car glass is drawn by CSP after
+-- every stage we can hook, so the visor optics (no depth) lie under the windscreen water. 'Reconstruct then reserve' (87a)
+-- needs the glass WITH CSP's water in a shot of our own. Diagnostic only: the focused car's transparent meshes (minus the
+-- visor KN5) at the main camera, transparent pass + main shaders, over a grey clear colour, shown in the RainFX2 UI. Runs
+-- only while the RainFX2 'D2 probe' box is on (half resolution, every frame).
+rainDynamicSceneCopyState.r2GlassProbe = {}
+rainDynamicSceneCopyState.r2GlassProbeUpdate = function()
+    local st=rainDynamicSceneCopyState.r2GlassProbe
+    local core=rainDynamicSceneCopyState.rainfx2Active and rainDynamicSceneCopyState.rainfx2Active()
+    if not core or not (core.p and core.p.glassProbe) then
+        if st.shot then st.shot:dispose();st.shot=nil end
+        st.ready=false;st.status='off';return
+    end
+    local sim=ac.getSim();if not sim then return end
+    local car=sim.focusedCar or 0
+    -- D2b (section 88): mode 0 = transparent car meshes only, 1 = the whole car (checks that the shot draws at all), 2 = the
+    -- transparent meshes over a WHITE clear colour (clean glass on grey can look grey; tint / water show against white)
+    local mode=math.floor((core.p.glassProbeMode or 0)+0.5)
+    if not st.glass or st.car~=car or (st.visorRef~=visor) or st.mode~=mode then
+        local root=ac.findNodes('carRoot:'..car)
+        local all=root:findMeshes('*')
+        local glass=ac.emptySceneReference()
+        local n=0
+        st.names={}
+        for i=1,#all do
+            if all:isTransparent(i) then
+                n=n+1
+                if #st.names<6 then st.names[#st.names+1]=all:name(i) end
+                if mode~=1 then glass:append(all:at(i)) end
+            end
+        end
+        if mode==1 then glass=all end
+        -- D2c (section 88: modes 0 / 1 drew nothing -- a mesh subset of the car is not drawn by a shot, cf. the H-mask KN5 copy,
+        -- section 59): node references like the v1 refraction shot (sceneRoot, transparent pass: it did show the car glass tint)
+        if mode==3 then glass=ac.findNodes('carsRoot:yes') end
+        if mode==4 then glass=ac.findNodes('sceneRoot:yes') end
+        if visor and mode<3 then glass:subtract(visor:findMeshes('*')) end   -- our own KN5 (it may hang under the car's driver)
+        st.glass=glass;st.car=car;st.visorRef=visor;st.nAll=#all;st.nGlass=n;st.nKept=#glass;st.mode=mode
+        st.nRoot=#root
+        if st.shot then st.shot:dispose();st.shot=nil end
+    end
+    local w=math.max(64,math.floor((rainDynamicSceneCopyState.mainTargetWidth or 1280)*0.5))
+    local h=math.max(64,math.floor((rainDynamicSceneCopyState.mainTargetHeight or 720)*0.5))
+    if st.shot and (st.w~=w or st.h~=h) then st.shot:dispose();st.shot=nil end
+    if not st.shot then
+        st.shot=ac.GeometryShot(st.glass,vec2(w,h),1,true,render.AntialiasingMode.None,render.TextureFormat.R8G8B8A8.UNorm)
+        st.shot:setName('RainFX2 D2 car glass probe')
+        st.shot:setShadersType(render.ShadersType.Main)
+        st.shot:setTransparentPass(true)
+        st.shot:setSky(false);st.shot:setParticles(false);st.shot:setGrass(false)
+        st.shot:setClearColor(mode==2 and rgbm(1,1,1,1) or rgbm(0.25,0.25,0.25,1))
+        st.shot:setClippingPlanes(mode>=3 and 0.05 or 0.02,mode==4 and 2000.0 or 20.0)   -- 0.05: past the visor KN5
+        st.w=w;st.h=h
+    end
+    if rainDynamicSceneCopyState.captureUpdate(st.shot,sim.cameraPosition,sim.cameraLook,sim.cameraUp,sim.cameraFOV)==false then
+        st.ready=false;st.status='shot pending';return
+    end
+    st.ready=true;st.frames=(st.frames or 0)+1
+    st.status=string.format('mode %d, car %d (root %d): meshes %d, transparent %d, drawn refs %d | %dx%d, frames %d | %s',mode,car,st.nRoot or 0,
+        st.nAll or 0,st.nGlass or 0,st.nKept or 0,w,h,st.frames,table.concat(st.names or {},', '))
+end
+render.onSceneReady(function()
+    local ok,err=pcall(rainDynamicSceneCopyState.r2GlassProbeUpdate)
+    if not ok then
+        rainDynamicSceneCopyState.r2GlassProbe.ready=false
+        rainDynamicSceneCopyState.r2GlassProbe.status='D2 probe error: '..tostring(err)
+    end
+end)
+rainDynamicSceneCopyState.nativeHousingSceneDraw = function(item)
+    local st=rainDynamicSceneCopyState.nativeHousingScene
+    local ed=rainDynamicSceneCopyState.visorLayerEditor(item.mesh)
+    if not st.ready or not ed or not ed.targetMesh or ed.visible==false then return end
+    st.params=st.params or {transform='original',async=true,textures={},values={},shader=[[
+        float4 main(PS_IN pin) {
+            float3 p=mul(float4(pin.PosC+gHousingEyeToCapture,0),gHousingView).xyz;
+            float4 h=mul(float4(p,1),gHousingProjection);
+            float2 xy=h.xy/max(h.w,1e-5);
+            float2 uv=float2(xy.x*0.5+0.5,0.5-xy.y*0.5);
+            clip(h.w-1e-5);
+            clip(min(min(uv.x,1-uv.x),min(uv.y,1-uv.y)));
+            return float4(txHousingLit.SampleGrad(samLinearClamp,uv,ddx(uv),ddy(uv)).rgb,1);
+        }
+    ]]}
+    local p=st.params
+    p.mesh=ed.targetMesh;p.textures.txHousingLit=st.shot
+    p.values.gHousingView=st.view;p.values.gHousingProjection=st.projection
+    p.values.gHousingEyeToCapture=ac.getSim().cameraPosition-st.origin
+    render.setCullMode(render.CullMode.None)
+    render.setBlendMode(render.BlendMode.Opaque)
+    render.setDepthMode(render.DepthMode.Normal)
+    ed.targetMesh:setVisible(true,false)
+    local ok,res=pcall(function() return render.mesh(p) end)
+    ed.targetMesh:setVisible(false,false)
+    if not ok or res==false then
+        st.status='Housing scene draw error: '..tostring(res)
+        if not ok then error(res) end
+    end
+end
+rainDynamicSceneCopyState.e1GeometryDraw = function()
+    local st=rainDynamicSceneCopyState.e1Geometry
+    local primary=rainDynamicSceneCopyState.e1Primary
+    if not st.ready or not st.shot then return end
+    local e=rainDynamicSceneCopyState.visorLayerEditor('GLASS_INT_FX')
+    if not e or not e.targetMesh or #e.targetMesh~=1 or e.visible==false then return end
+    local ok,err=pcall(function()
+        st.composite=st.composite or {transform='original',async=true,textures={},values={},shader=[[
+            float4 main(PS_IN pin) {
+                float2 uv=pin.PosH.xy*gE1InvTarget;
+                float4 c=txE1Geometry.SampleLevel(samLinearClamp,uv,0);
+                if(gE1Final<0.5) return c;
+                float distance=txE1Geometry.SampleLevel(samPointClamp,uv,0).a;
+                if(distance<=0 || abs(distance-length(pin.PosC))>max(0.002,2*fwidth(length(pin.PosC))*gE1Scale)) return 0;
+                float2 radius=gE1Blur*gE1InvBuffer;
+                float3 sum=c.rgb*4;
+                sum+=txE1Geometry.SampleLevel(samLinearClamp,uv+float2(radius.x,0),0).rgb*2;
+                sum+=txE1Geometry.SampleLevel(samLinearClamp,uv-float2(radius.x,0),0).rgb*2;
+                sum+=txE1Geometry.SampleLevel(samLinearClamp,uv+float2(0,radius.y),0).rgb*2;
+                sum+=txE1Geometry.SampleLevel(samLinearClamp,uv-float2(0,radius.y),0).rgb*2;
+                sum+=txE1Geometry.SampleLevel(samLinearClamp,uv+radius,0).rgb;
+                sum+=txE1Geometry.SampleLevel(samLinearClamp,uv-radius,0).rgb;
+                sum+=txE1Geometry.SampleLevel(samLinearClamp,uv+float2(radius.x,-radius.y),0).rgb;
+                sum+=txE1Geometry.SampleLevel(samLinearClamp,uv+float2(-radius.x,radius.y),0).rgb;
+                return float4(max(sum/16,0),0);
+            }
+        ]]}
+        local c=st.composite
+        c.mesh=e.targetMesh;c.textures.txE1Geometry=st.shot
+        local targetSize=render.getRenderTargetSize()
+        c.values.gE1InvTarget=vec2(1/math.max(targetSize.x,1),1/math.max(targetSize.y,1))
+        c.values.gE1InvBuffer=vec2(1/st.w,1/st.h)
+        c.values.gE1Scale=math.max(targetSize.x/st.w,targetSize.y/st.h)
+        c.values.gE1Blur=cfg.RUNTIME.RAIN_VISOR_LAYER_E1_PRIMARY_RESOLVE_BLUR
+        c.values.gE1Final=cfg.RUNTIME.RAIN_VISOR_LAYER_E1_PRIMARY_MODE==0 and 1 or 0
+        local visible=e.targetMesh:isVisible(1)
+        render.setCullMode(render.CullMode.None)
+        render.setDepthMode(render.DepthMode.ReadOnly)
+        render.setBlendMode(render.BlendMode.BlendPremultiplied)
+        local drawn,result=pcall(function()
+            e.targetMesh:setVisible(true,false)
+            return render.mesh(c)
+        end)
+        e.targetMesh:setVisible(visible,false)
+        if not drawn or result==false then error(tostring(result)) end
+    end)
+    render.setCullMode(render.CullMode.None)
+    render.setDepthMode(render.DepthMode.ReadOnly)
+    render.setBlendMode(render.BlendMode.BlendPremultiplied)
+    primary.attempts=primary.attempts+1
+    primary.status=ok and 'Actual housing geometry: API success; verify shape' or ('Geometry error: '..tostring(err))
+end
+rainDynamicSceneCopyState.e1PrimaryUI = function()
+    local r = cfg.RUNTIME
+    local st = rainDynamicSceneCopyState.e1Primary
+    ui.separator()
+    ui.text('E1 stage 3: INT internal primary reflection')
+    if ui.checkbox('E1 internal primary reflection',r.RAIN_VISOR_LAYER_E1_PRIMARY) then
+        r.RAIN_VISOR_LAYER_E1_PRIMARY = not r.RAIN_VISOR_LAYER_E1_PRIMARY
+    end
+    if not r.RAIN_VISOR_LAYER_E1_PRIMARY then return end
+    if ui.checkbox('Primary actual geometry (five-mesh validation)',r.RAIN_VISOR_LAYER_E1_GEOMETRY_TRACE) then
+        r.RAIN_VISOR_LAYER_E1_GEOMETRY_TRACE=not r.RAIN_VISOR_LAYER_E1_GEOMETRY_TRACE
+        rainDynamicSceneCopyState.e1Geometry.ready=false
+        if r.RAIN_VISOR_LAYER_E1_GEOMETRY_TRACE then r.RAIN_VISOR_LAYER_E1_PRIMARY_MODE=6 end
+        if not r.RAIN_VISOR_LAYER_E1_GEOMETRY_TRACE and r.RAIN_VISOR_LAYER_E1_PRIMARY_MODE>6 then
+            r.RAIN_VISOR_LAYER_E1_PRIMARY_MODE=6
+        end
+    end
+    ui.text(r.RAIN_VISOR_LAYER_E1_GEOMETRY_TRACE and 'Active path: eight-mesh BVH geometry diagnostics'
+        or 'Active path: captured native housing depth / lit source')
+    for _, setting in ipairs({
+        {'Primary mode: 0 final / 1 coverage / 2 Fresnel / 3 image / 4 gate / 5 UV / 6 trace / 7 distance / 8 position / 9 colour coverage / 10 source', 'RAIN_VISOR_LAYER_E1_PRIMARY_MODE',0,r.RAIN_VISOR_LAYER_E1_GEOMETRY_TRACE and 10 or 6,'%.0f'},
+        {'Primary HDR gain','RAIN_VISOR_LAYER_E1_PRIMARY_GAIN',0,r.RAIN_VISOR_LAYER_E1_GEOMETRY_TRACE and 100 or 10,'%.2f'},
+        {'Primary source blur MIP','RAIN_VISOR_LAYER_E1_PRIMARY_MIP',0,5,'%.2f'},
+        {'Primary relative luminance threshold','RAIN_VISOR_LAYER_E1_PRIMARY_THRESHOLD',0,5,'%.2f'},
+        {'Primary threshold soft knee','RAIN_VISOR_LAYER_E1_PRIMARY_KNEE',0.01,2,'%.2f'},
+        {r.RAIN_VISOR_LAYER_E1_GEOMETRY_TRACE and (r.RAIN_VISOR_LAYER_E1_HIGHLIGHT_FIXED_REFERENCE
+            and 'Highlight fixed reference (HDR luminance)' or 'Highlight reference minimum (HDR luminance)')
+            or 'Primary mean luminance floor','RAIN_VISOR_LAYER_E1_PRIMARY_MEAN_FLOOR',0.001,
+            r.RAIN_VISOR_LAYER_E1_GEOMETRY_TRACE and 200 or 0.2,'%.3f'},
+        {'Primary trace range','RAIN_VISOR_LAYER_E1_PRIMARY_TRACE_RANGE',0.1,3.0,'%.2f m'},
+        {'Primary trace sample budget','RAIN_VISOR_LAYER_E1_PRIMARY_TRACE_SAMPLES',32,512,'%.0f'},
+        {'Primary reflection-space blur (0 bypass)','RAIN_VISOR_LAYER_E1_PRIMARY_RESOLVE_BLUR',0,4,'%.2f px'},
+        {'Primary reflection trace scale','RAIN_VISOR_LAYER_E1_PRIMARY_RESOLVE_SCALE',0.5,1,'%.2f'},
+    }) do
+        local unused=r.RAIN_VISOR_LAYER_E1_GEOMETRY_TRACE and (setting[2]=='RAIN_VISOR_LAYER_E1_PRIMARY_MIP'
+            or setting[2]=='RAIN_VISOR_LAYER_E1_PRIMARY_TRACE_SAMPLES' or setting[2]=='RAIN_VISOR_LAYER_E1_PRIMARY_RESOLVE_SCALE')
+        if not unused then
+            local v,changed = ui.slider(setting[1],r[setting[2]],setting[3],setting[4],setting[5])
+            if changed then
+                r[setting[2]] = setting[2] == 'RAIN_VISOR_LAYER_E1_PRIMARY_MODE' and math.floor(v+0.5) or v
+                rainDynamicSceneCopyState.materialSettings:markDirty()
+            end
+        end
+    end
+    if not r.RAIN_VISOR_LAYER_E1_GEOMETRY_TRACE and ui.checkbox('Primary near-field depth parallax',r.RAIN_VISOR_LAYER_E1_PRIMARY_PARALLAX) then
+        r.RAIN_VISOR_LAYER_E1_PRIMARY_PARALLAX = not r.RAIN_VISOR_LAYER_E1_PRIMARY_PARALLAX
+    end
+    ui.text('Primary draw attempts: '..st.attempts)
+    ui.textWrapped(st.status or 'Waiting for INT draw and a ready source')
+    if r.RAIN_VISOR_LAYER_E1_GEOMETRY_TRACE then
+        if ui.checkbox('Highlight fixed HDR reference',r.RAIN_VISOR_LAYER_E1_HIGHLIGHT_FIXED_REFERENCE) then
+            r.RAIN_VISOR_LAYER_E1_HIGHLIGHT_FIXED_REFERENCE=not r.RAIN_VISOR_LAYER_E1_HIGHLIGHT_FIXED_REFERENCE
+            rainDynamicSceneCopyState.materialSettings:markDirty()
+        end
+        local isolation,changed=ui.slider('Highlight baseline removal',r.RAIN_VISOR_LAYER_E1_HIGHLIGHT_ISOLATION,0,1,'%.2f')
+        if changed then r.RAIN_VISOR_LAYER_E1_HIGHLIGHT_ISOLATION=isolation;rainDynamicSceneCopyState.materialSettings:markDirty() end
+        ui.textWrapped('Automatic reference uses source mean, clamped by the minimum; the minimum has no effect below that mean. '
+            .. 'Fixed reference makes the HDR value the active highlight baseline. Mode 4 shows gate; mode 0 applies baseline removal and gain. '
+            .. 'BVH uses validated MIP 0 taps: use reflection-space blur for sharpness and geometry output width for resolution.')
+        for _,setting in ipairs({
+            {'Geometry colour output width','RAIN_VISOR_LAYER_E1_GEOMETRY_WIDTH',128,1024,'%.0f px'},
+            {'Geometry colour depth tolerance','RAIN_VISOR_LAYER_E1_COLOUR_TOLERANCE',0.001,0.010,'%.4f m'},
+        }) do
+            local v,changed=ui.slider(setting[1],r[setting[2]],setting[3],setting[4],setting[5])
+            if changed then r[setting[2]]=v;rainDynamicSceneCopyState.materialSettings:markDirty() end
+        end
+        if ui.button('Recheck geometry model hash') then rainDynamicSceneCopyState.e1Geometry.dataModel=nil end
+        ui.textWrapped('Geometry validation: source offset/FOV and depth-parallax toggle do not affect intersections. '
+            .. '6: green=hit, red=miss, blue=traversal budget. 3 + source checker: frame red / rubber green / fabric blue / face yellow / balaclava magenta. '
+            .. '7: distance/range. 8: hit position relative to helmet origin, in world axes. '
+            .. 'Source lit + 9: red geometry miss / orange colour unseen / green validated colour / blue traversal limit. '
+            .. '10: dominant centre red / left green / right blue. 3 lit: raw HDR. 0: final. '
+            .. 'Colour taps use MIP 0 with depth/ID validation; final blur is applied after reprojection.')
+        local geometry=rainDynamicSceneCopyState.e1Geometry
+        if geometry.ready and geometry.shot then
+            ui.text('Geometry output preview (opaque; HDR compressed)')
+            geometry.preview=geometry.preview or ui.ExtraCanvas(vec2(384,216),1,
+                render.AntialiasingMode.None,render.TextureFormat.R16G16B16A16.Float)
+            local shown=geometry.preview:updateSceneWithShader({async=true,textures={txGeometryPreview=geometry.shot},
+                values={gPreviewHDR=(r.RAIN_VISOR_LAYER_E1_PRIMARY_MODE==0
+                    or (r.RAIN_VISOR_LAYER_E1_PRIMARY_MODE==3 and r.RAIN_VISOR_LAYER_E1_SOURCE_MODE==0)) and 1 or 0},
+                shader=[[
+                    float4 main(PS_IN pin) {
+                        float3 c=max(txGeometryPreview.SampleLevel(samLinearClamp,pin.Tex,0).rgb,0);
+                        if(gPreviewHDR>0.5) c/=1+max(max(c.r,c.g),c.b);
+                        return float4(c,1);
+                    }
+                ]]})
+            if shown~=false then ui.image(geometry.preview,vec2(384,216)) end
+        end
+    else
+        ui.textWrapped('Checker diagnostic samples MIP 0. Trace 6: green=hit, red=outside source, blue=no geometry, orange=no crossing, cyan=parallax off. '
+        .. 'Engine capture matrices; metric depth; finite source view. Depth parallax traces captured housing/actors; no ghost. '
+        .. 'EXT band remains above INT. Debug modes replace only covered INT pixels; '
+        .. 'final mode adds HDR without hiding existing overlays.')
+    end
 end
 -- s49 scene-shadow probe instance.
+-- Registered white probe copy: captured separately, never drawn in the main
+-- image. Its native shaders consume engine shadow maps without touching KN5.
+rainDynamicSceneCopyState.opticsProbeEnsure = function()
+    local models=rainDynamicSceneCopyState.nativeCaptureModel
+    local st=models.opticsProbe or {};models.opticsProbe=st
+    local names={'FRAME_MAIN','BAND_INNER','BODY_FABRIC_TRACE','DRIVER_FACE','DRIVER_BALAKLAVA','CAM','CAM_FABRIC'}
+    local flags={}
+    for _,name in ipairs(names) do
+        local ed=rainDynamicSceneCopyState.e1SourceEditor(name)
+        flags[#flags+1]=ed and ed.visible==false and '0' or '1'
+    end
+    local key=table.concat(flags)
+    if st.owner==visor and st.captureKey==key then return st.captureRefs and st or nil end
+    if not axisRollNode or not visor then return nil end
+    if st.owner~=visor or not st.root then
+        if st.root then st.root:dispose() end
+        st.root=axisRollNode:loadKN5({filename=cfg.RUNTIME.MODEL_PATH,forceRenderableOn=true})
+        st.owner=visor;st.prepared=false;st.root:ensureUniqueMaterials()
+        st.all=st.root:findMeshes('*')   -- PERF-1: cached
+    end
+    st.captureKey=key
+    st.root:findMeshes('*'):setVisible(false,false);st.root:findMeshes('*'):setShadows(false)
+    local union
+    for index,name in ipairs(names) do
+        local ref=st.root:findMeshes(name)
+        if flags[index]=='1' and ref and #ref>0 then
+            ref:setMaterialTexture('txDiffuse',rgbm(1,1,1,1))
+            ref:setMaterialTexture('txNormal',rgbm(.5,.5,1,1))
+            ref:setMaterialTexture('txMaps',rgbm(1,1,1,1))
+            for property,value in pairs({ksDiffuse=.05,ksAmbient=0,ksSpecular=0,fresnelC=0,fresnelMaxLevel=0,useDetail=0}) do
+                pcall(function() ref:setMaterialProperty(property,value) end)
+            end
+            ref:setMaterialProperty('ksEmissive',rgb(0,0,0))
+            if name=='FRAME_MAIN' then ref:setCullMode(render.CullMode.None) end
+            union=union and union:append(ref) or ref:clone()
+        end
+    end
+    st.captureRefs=union;st.root:setVisible(false,false)
+    return union and st or nil
+end
+-- Camera-attached neutral frame: compute using small local coordinates only.
+-- Exclude the transient motion node, so G-force never restarts the bake.
+rainDynamicSceneCopyState.opticsLocalFrame = function()
+    if not offsetNode or not scaleNode or not axisPitchNode or not axisYawNode or not axisRollNode then return nil end
+    local eye=offsetNode:getTransformationRaw():inverse():transformPoint(vec3())
+    local look,up=vec3(0,0,1),vec3(0,1,0)
+    for _,node in ipairs({scaleNode,axisPitchNode,axisYawNode,axisRollNode}) do
+        local inverse=node:getTransformationRaw():inverse()
+        eye=inverse:transformPoint(eye)
+        look=inverse:transformVector(look);up=inverse:transformVector(up)
+    end
+    return eye,look:normalize(),up:normalize()
+end
+rainDynamicSceneCopyState.nativeGlassLocalFrame = function()
+    if not visor or not offsetNode or not motionNode or not scaleNode or not axisRollNode then return nil end
+    local eye,look,up=vec3(),vec3(0,0,1),vec3(0,1,0)
+    -- Camera-attached hierarchy: include real G-force motion and the model
+    -- root, without subtracting large noisy world-space translations.
+    for _,node in ipairs({offsetNode,motionNode,scaleNode,axisPitchNode,axisYawNode,axisRollNode,visor}) do
+        local inverse=node:getTransformationRaw():inverse()
+        eye=inverse:transformPoint(eye);look=inverse:transformVector(look);up=inverse:transformVector(up)
+    end
+    return eye,look:normalize(),up:normalize()
+end
+rainDynamicSceneCopyState.cachedOptics = dofile(appFolder..'/visor_optics.lua')({
+    folder=appFolder,runtime=cfg.RUNTIME,captureUpdate=rainDynamicSceneCopyState.captureUpdate,
+    editor=function(name) return rainDynamicSceneCopyState.e1SourceEditor(name) end,
+    nativeOcclusion=function(p) rainDynamicSceneCopyState.nativeGlass:bind(p,'Opt',true) end,
+    measure=function(...) return rainDynamicSceneCopyState.measure(...) end,   -- section 210: E7 split (profiling only)
+    pose=function() return axisRollNode and axisRollNode:getWorldTransformationRaw() end,
+    localFrame=function() return rainDynamicSceneCopyState.opticsLocalFrame() end,
+    localTransform=function(ref) return ref:getTransformationRaw() end,
+    rootTransform=function() return visor:getTransformationRaw() end,
+    motionWorld=function()
+        return motionNode and offsetNode and offsetNode:getWorldTransformationRaw():transformVector(motionNode:getPosition()) or vec3()
+    end,
+    profileKey=function() return table.concat({tostring(activeProfile),activeScale,activePitch,activeYaw,activeRoll,
+        activeOffset.x,activeOffset.y,activeOffset.z},',') end,
+    width=function() return math.max(1,rainDynamicSceneCopyState.mainTargetWidth or 1280) end,
+    height=function() return math.max(1,rainDynamicSceneCopyState.mainTargetHeight or 720) end,
+    validate=function() return rainDynamicSceneCopyState.e1GeometryValidate() end,
+    validationStatus=function() return rainDynamicSceneCopyState.e1Geometry.dataStatus end,
+    modelHash=function() return rainDynamicSceneCopyState.e1Geometry.expectedHash end,
+    recheck=function() rainDynamicSceneCopyState.e1Geometry.dataModel=nil end,
+    probeEnsure=function() return rainDynamicSceneCopyState.opticsProbeEnsure() end,
+    probeUpdate=function(shot,refs,origin,look,up,fov)
+        return rainDynamicSceneCopyState.nativeCaptureUpdate(shot,refs,origin,look,up,fov)
+    end,
+    dirty=function() rainDynamicSceneCopyState.materialSettings:markDirty() end,
+})
+-- A GeometryShot changes capture camera/viewport state. Refresh the moving
+-- native mask before main rendering, never between main glass submissions.
+rainDynamicSceneCopyState.nativeGlassPrepare=function()
+    local st=rainDynamicSceneCopyState;local r=cfg.RUNTIME;local sim=ac.getSim()
+    if (st.offscreenCaptureActive or 0)>0 then return false end
+    st.nativeGlassPreparedFrame=nil
+    if not initialized or not visor or activeEnableMode~=1 or not sim
+        or not r.RAIN_VISOR_LAYER or not r.RAIN_VISOR_SCENE_STACK or r.RAIN_VISOR_OVERLAY then return false end
+    if not st.nativeGlass then
+        local factory,err=st.loadRuntimeModule('native_glass_occlusion.lua')
+        if not factory then st.visorLayer.err=err;return false end
+        st.nativeGlass=factory({owner=function() return visor end,
+            localFrame=function() return st.nativeGlassLocalFrame() end,
+            editor=function(name) return st.visorLayerEditor(name) end,captureUpdate=st.captureUpdate})
+    end
+    local w=math.max(1,st.mainTargetWidth or sim.windowWidth or 1280)
+    local h=math.max(1,st.mainTargetHeight or sim.windowHeight or 720)
+    local ok,result=pcall(st.measure,'Native glass mask',st.nativeGlass.update,st.nativeGlass,w,h)
+    if not ok or result==false then
+        st.visorLayer.err=not ok and tostring(result) or st.nativeGlass.error;return false
+    end
+    st.nativeGlassPreparedFrame=sim.frame;return true
+end
+render.onSceneReady(rainDynamicSceneCopyState.nativeGlassPrepare)
+render.onSceneReady(function()
+    local optics=rainDynamicSceneCopyState.cachedOptics
+    if not cfg.RUNTIME.RAIN_VISOR_OPTICS_ENABLED then
+        if optics.mask or optics.hit then optics:dispose() end
+        return
+    end
+    optics.pending=false
+    -- E-1 (TRAIL_REVIEW3 section 131): CSP cloth shader on the fabric / balaclava -- material only, so it runs before the
+    -- idle return below (the A/B toggle must also restore while the INT glass is hidden)
+    local okC,errC=pcall(optics.updateCspCloth,optics)
+    if not okC then optics.cspError=tostring(errC) end
+    -- PERF-8: bake / probe / native source feed only optics:draw, which returns before drawing for exactly this
+    -- condition (visor_optics.lua st:draw) -> no updates (nothing disposed: showing the mesh resumes from the cache).
+    local ed=rainDynamicSceneCopyState.e1SourceEditor('GLASS_INT_FX')
+    if not ed or not ed.targetMesh or #ed.targetMesh~=1 or ed.visible==false then optics.idle=true;return end
+    optics.idle=false
+    local m=rainDynamicSceneCopyState.measure   -- PERF-6 probe (same helper as 'Native glass mask')
+    local ok,err=pcall(function() m('E7/bake',optics.updateBake,optics);m('E7/probe',optics.updateExternalProbe,optics) end)   -- PERF-13: measure adds CPU to the profile table
+    -- H2a (TRAIL_REVIEW3 section 122): housing sun visibility; its own pcall so a failure leaves the engine sun restored
+    local okS,errS=pcall(m,'E7/H2 sun visibility',optics.updateSunVis,optics)
+    if not okS then pcall(optics.restoreNativeSun,optics);optics.sunVisStatus='H2 sun error: '..tostring(errS) end
+    optics.error=not ok and ('Optics update: '..tostring(err)) or nil
+end)
 rainDynamicSceneCopyState.visorProbeEnsure = function()
     local vl = rainDynamicSceneCopyState.visorLayer
     if vl.probe ~= nil or vl.probeFailed then return vl.probe end
@@ -12008,7 +15135,8 @@ end
 rainDynamicSceneCopyState.visorProbeCopy = function(sim)
     local r = cfg.RUNTIME
     local vl = rainDynamicSceneCopyState.visorLayer
-    if not (r.RAIN_VISOR_OVERLAY and r.RAIN_VISOR_LAYER and r.RAIN_VISOR_LAYER_SHADOW_PROBE)
+    if r.RAIN_VISOR_LAYER_NATIVE_HOUSING
+        or not (r.RAIN_VISOR_OVERLAY and r.RAIN_VISOR_LAYER and r.RAIN_VISOR_LAYER_SHADOW_PROBE)
         or not vl.probe then
         vl.probeReady = false
         return
@@ -12050,83 +15178,186 @@ end
 -- s53 scene stack: called from the in-scene drop callback.
 -- All inner optics use a stable copy AFTER rain colour, before lens draws.
 -- Never sample the live render target or the pre-rain tone snapshot here.
-rainDynamicSceneCopyState.visorOpticsCapture = function(w, h)
+rainDynamicSceneCopyState.visorOpticsCapture = function(w, h, cached)
     local vl = rainDynamicSceneCopyState.visorLayer
     local r = cfg.RUNTIME
-    local soft = r.RAIN_VISOR_LAYER_OPTICS and r.RAIN_VISOR_LAYER_OPTICS_INTERIOR
-        and (r.RAIN_VISOR_LAYER_OPTICS_INTERIOR_SOFT_PX or 4.0) > 0
-        and (r.RAIN_VISOR_LAYER_OPTICS_INTERIOR_SOFT_AMOUNT or 1.0) > 0
-    local mips = soft and 6 or 1
-    if not vl.opticsSource or vl.opticsW ~= w or vl.opticsH ~= h or vl.opticsMips ~= mips then
-        if vl.opticsSource then vl.opticsSource:dispose() end
-        vl.opticsSource = ui.ExtraCanvas(vec2(w, h), mips, render.AntialiasingMode.None,
+    -- R2h rim blur samples SampleLevel(lod <= ~2): 6 mips while the rim optics blur (section 101; was the legacy interior soft).
+    local soft = r.RAIN_VISOR_LAYER_OPTICS
+        and ((r.RAIN_VISOR_LAYER_RIM_CLIFF_BLUR or 1.93) > 0.05 or (r.RAIN_VISOR_LAYER_RIM_BLUR or 1.27) > 0.05)
+    -- The rim optics own a fixed source and LOD policy, independent of cached E1.
+    local slot = cached and 'cachedScene' or 'optics'
+    local mips = cached and (math.floor(math.log(math.max(w,h))/math.log(2))+1) or soft and 6 or 1
+    if not vl[slot..'Source'] or vl[slot..'W'] ~= w or vl[slot..'H'] ~= h or vl[slot..'Mips'] ~= mips then
+        if vl[slot..'Source'] then vl[slot..'Source']:dispose() end
+        vl[slot..'Source'] = ui.ExtraCanvas(vec2(w, h), mips, render.AntialiasingMode.None,
             render.TextureFormat.R16G16B16A16.Float)
-        vl.opticsSource:setName('Visor inner optics source (scene + rain)')
-        vl.opticsW, vl.opticsH = w, h
-        vl.opticsMips = mips
+        vl[slot..'Source']:setName(cached and 'Cached optics HDR source' or 'E2/E3 source (scene + rain)')
+        vl[slot..'W'], vl[slot..'H'] = w, h
+        vl[slot..'Mips'] = mips
     end
-    local ok, err = pcall(function()
-        vl.opticsSource:copyFrom('dynamic::hdr')
-        if mips > 1 and vl.opticsSource:mipsUpdate() == false then error('Optics MIP generation pending') end
+    local ok, err = pcall(rainDynamicSceneCopyState.measure, 'Glass/capture '..slot, function()   -- PERF-6 probe
+        vl[slot..'Source']:copyFrom('dynamic::hdr')
+        if mips > 1 and vl[slot..'Source']:mipsUpdate() == false then error('Optics MIP generation pending') end
     end)
-    vl.opticsReady = ok
+    vl[slot..'Ready'] = ok
     if not ok then vl.err = 'post-rain optics capture: ' .. tostring(err); return nil end
-    return vl.opticsSource
+    return vl[slot..'Source']
+end
+-- Combine already available frame depth with native glass distance in
+-- one binding. Never sample a DSV which the rain pass is currently writing.
+rainDynamicSceneCopyState.rainOcclusionUpdate = function()
+    local st=rainDynamicSceneCopyState;local sim=ac.getSim()
+    local size=render.getRenderTargetSize();local w,h=math.floor(size.x),math.floor(size.y)
+    if not st.rainOcclusion or st.rainOcclusionW~=w or st.rainOcclusionH~=h then
+        if st.rainOcclusion then st.rainOcclusion:dispose() end
+        st.rainOcclusion=ui.ExtraCanvas(vec2(w,h),1,render.AntialiasingMode.None,render.TextureFormat.R32G32.Float)
+        st.rainOcclusion:setName('RainFX stable scene/native occlusion');st.rainOcclusionW,st.rainOcclusionH=w,h
+    end
+    local native=st.nativeGlass
+    local near=math.max(sim.cameraClipNear or .05,.001)
+    local ready=st.rainOcclusion:updateSceneWithShader({async=true,blendMode=render.BlendMode.Opaque,
+        textures={txSceneDepth='dynamic::depth',txNativeDepth=native and native.ready and native.shot or false},
+        values={gNear=near,gFar=math.max(sim.cameraClipFar or 5000,near+1),
+            gReversed=cfg.RUNTIME.RAIN_DYNAMIC_SHOT_TONE_FRAME_DEPTH_REVERSED and 1 or 0,
+            gNative=native and native.ready and 1 or 0},shader=[[
+        float4 main(PS_IN pin) {
+            uint w=1u,h=1u;txSceneDepth.GetDimensions(w,h);
+            float d=txSceneDepth.Load(int3(clamp(int2(pin.Tex*float2(w,h)),int2(0,0),int2(w-1,h-1)),0)).r;
+            if(gReversed>.5)d=1-d;
+            float z=d>.99999 ? 10000 : gNear*gFar/max(gFar-d*(gFar-gNear),1e-7);
+            float native=gNative>.5 ? txNativeDepth.SampleLevel(samPointClamp,pin.Tex,0).r : 0;
+            return float4(z,native,0,1);
+        }]]})
+    st.rainOcclusionReady=ready~=false
 end
 -- phase 'pre'  : housing (opaque, depth write) + glass items before rain
-rainDynamicSceneCopyState.visorE1Prefilter = function(source, w, h)
-    local vl = rainDynamicSceneCopyState.visorLayer
-    if not vl.e1Source or vl.e1W ~= w or vl.e1H ~= h then
-        if vl.e1Source then vl.e1Source:dispose() end
-        vl.e1Source = ui.ExtraCanvas(vec2(w, h), 5, render.AntialiasingMode.None,
-            render.TextureFormat.R16G16B16A16.Float)
-        vl.e1Source:setName('E1 bright HDR source with MIPs')
-        vl.e1W, vl.e1H = w, h
-    end
-    local ok, ready = pcall(function()
-        local drawn = vl.e1Source:updateSceneWithShader({
-            async = true, textures = { txInput = source },
-            values = { gMin = cfg.RUNTIME.RAIN_VISOR_LAYER_E1_SOURCE_MIN },
-            shader = [[float4 main(PS_IN pin) {
-                float3 c = max(txInput.SampleLevel(samLinearClamp, pin.Tex, 0).rgb, 0.0);
-                float l = dot(c, float3(0.2126, 0.7152, 0.0722));
-                float gate = smoothstep(gMin, gMin + max(gMin * 0.25, 0.05), l);
-                return float4(c * gate, 1.0);
-            }]]
-        })
-        if drawn == false then return false end
-        vl.e1Source:mipsUpdate()
-        return true
-    end)
-    vl.e1SourceReady = ok and ready
-    if not ok then vl.err = 'E1 prefilter: ' .. tostring(ready) end
-end
 -- phase 'post' : glass items after rain (before the drop depth pass)
+-- O1 (section 89): depth-only re-draw of the glass items that own their pixel, after the colour 'post' (same params, the
+-- shader compiled with LAYER_DEPTH_CLAIM). The colour state is untouched (premultiplied 0 output).
+rainDynamicSceneCopyState.visorLayerDepthClaim = function()
+    local r=cfg.RUNTIME
+    local vl=rainDynamicSceneCopyState.visorLayer
+    if r.RAIN_VISOR_LAYER_DEPTH_CLAIM==false or not vl.defs or not vl.shader then return end
+    local n=0
+    render.setBlendMode(render.BlendMode.BlendPremultiplied)
+    render.setDepthMode(render.DepthMode.Normal)
+    for _,item in ipairs(vl.defs.glass) do
+        local p=item.params
+        if not item.rain and p and item.mesh and r['RAIN_VISOR_LAYER_DEPTH_CLAIM_'..item.mesh]==true then
+            local e=rainDynamicSceneCopyState.visorLayerEditor(item.mesh)
+            if e and e.targetMesh and #e.targetMesh>0 and e.visible~=false then
+                local d=item.claimParams
+                if not d or d.srcShader~=vl.shader then
+                    d={srcShader=vl.shader,shader='#define LAYER_DEPTH_CLAIM 1\n'..vl.shader,transform='original',async=true}
+                    item.claimParams=d
+                end
+                d.mesh=p.mesh;d.textures=p.textures;d.values=p.values
+                p.values.gLayerDepthClaimA=r.RAIN_VISOR_LAYER_DEPTH_CLAIM_A or 0.1
+                render.setCullMode(item.two and render.CullMode.None or render.CullMode.Back)
+                e.targetMesh:setVisible(true,false)
+                local ok,res=pcall(render.mesh,d)
+                e.targetMesh:setVisible(false,false)
+                if ok and res~=false then n=n+1 end
+                if not ok then vl.claimErr=item.mesh..': '..tostring(res) end
+            end
+        end
+    end
+    vl.claimDrawn=n
+    render.setDepthMode(render.DepthMode.ReadOnly)
+end
+-- V-D1b (docs/RAINFX_V2_TRAIL_REVIEW3.md section 148): the glass items of the 'post' stack (after the rain marker: drawn after
+-- the defocus background B) once more with LAYER_VD_COVER -> their own alpha added into B of the visor-defocus G-buffer.
+-- Same params as this frame's colour draw (like the O1 claim); no depth (housing in front is rejected by the defocus pass).
+rainDynamicSceneCopyState.visorLayerCoverDraw = function()
+    local vl=rainDynamicSceneCopyState.visorLayer
+    if not vl.defs or not vl.shader then return 0 end
+    local n,afterRain=0,false
+    render.setBlendMode(render.BlendMode.BlendAdd)
+    render.setDepthMode(render.DepthMode.Off)
+    for _,item in ipairs(vl.defs.glass) do
+        if item.rain then afterRain=true
+        elseif afterRain and item.params and item.mesh then
+            local p=item.params
+            local e=rainDynamicSceneCopyState.visorLayerEditor(item.mesh)
+            if e and e.targetMesh and #e.targetMesh>0 and e.visible~=false then
+                local d=item.coverParams
+                if not d or d.srcShader~=vl.shader then
+                    d={srcShader=vl.shader,shader='#define LAYER_VD_COVER 1\n'..vl.shader,transform='original',async=true}
+                    item.coverParams=d
+                end
+                d.mesh=p.mesh;d.textures=p.textures;d.values=p.values
+                render.setCullMode(item.two and render.CullMode.None or render.CullMode.Back)
+                e.targetMesh:setVisible(true,false)
+                local ok,res=pcall(render.mesh,d)
+                e.targetMesh:setVisible(false,false)
+                if ok and res~=false then n=n+1 end
+                if not ok then vl.coverErr=item.mesh..': '..tostring(res) end
+            end
+        end
+    end
+    render.setCullMode(render.CullMode.None)
+    return n
+end
 rainDynamicSceneCopyState.visorSceneStack = function(phase)
     local r = cfg.RUNTIME
     if not r.RAIN_VISOR_SCENE_STACK or r.RAIN_VISOR_OVERLAY then return end
     local vl = rainDynamicSceneCopyState.visorLayer
+    local viewKey=rainDynamicSceneCopyState.renderViewKey();if not viewKey then return false end
     if not vl.shader then
         for _, sh in ipairs(shaders) do
             if sh.ID == 'RAINFXVISORLAYER' and sh.LOADED then vl.shader = sh.HLSL end
         end
-        if not vl.shader then vl.status = 'shader not loaded'; return end
+        if not vl.shader then vl.status = 'shader not loaded'; return false end
     end
     vl.defs = vl.defs or rainDynamicSceneCopyState.visorLayerDefs()
     local st = rainDynamicSceneCopyState
-    local src = (st.toneReady and st.toneCanvas) or st.geometryShot or 'dynamic::hdr'
+    local src = vl.fallbackSourceViewKey==viewKey and vl.fallbackSource
+        or (st.toneReady and st.toneCanvas) or st.geometryShot or 'dynamic::hdr'
     local sov = vl.sceneOv or {}
     vl.sceneOv = sov
     sov.src, sov.hdr = src, true
+    sov.viewKey=viewKey
+    local drawReady=true
     sov.w = math.max(1, st.mainTargetWidth or 1280)
     sov.h = math.max(1, st.mainTargetHeight or 720)
-    if phase == 'post' and (r.RAIN_VISOR_LAYER_OPTICS or r.RAIN_VISOR_LAYER_E1) then
-        local opticsSource = rainDynamicSceneCopyState.visorOpticsCapture(sov.w, sov.h)
-        if opticsSource then
-            sov.src = opticsSource
-            if r.RAIN_VISOR_LAYER_E1 then
-                vl.e1SourceReady = true -- foundation uses the unfiltered post-rain HDR
+    if (phase=='pre' or phase=='post') and (not st.nativeGlass
+        or st.nativeGlassPreparedFrame~=ac.getSim().frame) then
+        vl.status='Waiting for scene-ready native mask';return false
+    end
+    -- GLASS-ORDER-1 (2026-11-06): the INT optics / E2/E3 captures are taken right before the first INT (kind 3) item,
+    -- i.e. after everything drawn before it in 'post' -- with the EXT band now drawn first, the band is IN the capture
+    -- and E2/E3 refract it like the rest of the scene (rev s55-s57 drew EXT last because the band was not in the
+    -- capture). Same sources / formats as before; only the moment moves.
+    local cachedSource
+    local captured = false
+    local function opticsCaptures(intVisible)
+        captured = true
+        if r.RAIN_VISOR_LAYER_OPTICS then
+            vl.opticsReady=false
+            local opticsSource = rainDynamicSceneCopyState.visorOpticsCapture(sov.w, sov.h)
+            vl.opticsReady=opticsSource~=nil
+            if opticsSource then
+                sov.src = opticsSource
             end
+        end
+        -- PERF-8: the cached snapshot feeds only the E7 composite, which draws nothing while GLASS_INT_FX is hidden
+        if intVisible and rainDynamicSceneCopyState.cachedOptics:needsComposite() then
+            -- section 247e: the E7 scene input = the V-D background (copied right after 'pre', the frame's first HDR copy).
+            -- Read here in 'post', dynamic::hdr comes back black whatever the method (copyFrom or a shader pass, section
+            -- 247d): diagnostics showed scene mean 0 and centre px 0 day and night -> ghost 0, auto pupil fed 0.
+            local vd = rainDynamicSceneCopyState.visorDefocus
+            if vd.bgReady and vd.bg then
+                cachedSource = vd.bg; vl.cachedSourceMips = vd.mips or 1
+                if vl.cachedSceneSource then
+                    vl.cachedSceneSource:dispose(); vl.cachedSceneSource = nil; vl.cachedSceneReady = false
+                end
+            else
+                -- Snapshot before E2/E3; cached blur never feeds transmitted colour. (V-D off: black in 'post', see above)
+                cachedSource = rainDynamicSceneCopyState.visorOpticsCapture(sov.w, sov.h, true)
+                vl.cachedSourceMips = vl.cachedSceneMips or 1
+            end
+        elseif vl.cachedSceneSource then
+            vl.cachedSceneSource:dispose(); vl.cachedSceneSource = nil; vl.cachedSceneReady = false
         end
     end
     if phase == 'pre' then
@@ -12134,30 +15365,556 @@ rainDynamicSceneCopyState.visorSceneStack = function(phase)
         render.setBlendMode(render.BlendMode.Opaque)
         render.setDepthMode(render.DepthMode.Normal)
         for _, item in ipairs(vl.defs.housing) do
-            rainDynamicSceneCopyState.visorLayerDrawItem(item, sov)
+            if rainDynamicSceneCopyState.visorLayerDrawItem(item, sov)==false then drawReady=false end
+        end
+        -- H1 opening fill (section 114): additive light through the opening on the native housing
+        if r.RAIN_VISOR_LAYER_H1_FILL ~= false and r.RAIN_VISOR_OPTICS_ENABLED then
+            local co = rainDynamicSceneCopyState.cachedOptics
+            local okF, errF = pcall(rainDynamicSceneCopyState.measure, 'Glass/H1 opening fill', co.drawFill, co)
+            co.fillError = not okF and tostring(errF) or nil
+            render.setBlendMode(render.BlendMode.Opaque)
+            render.setDepthMode(render.DepthMode.Normal)
+        end
+        -- E-A1 (section 169): additive sun on the E-1 housing where the engine shadow map is wrong
+        if r.RAIN_VISOR_LAYER_EA1 == true and r.RAIN_VISOR_OPTICS_ENABLED then
+            local co = rainDynamicSceneCopyState.cachedOptics
+            local okA, errA = pcall(rainDynamicSceneCopyState.measure, 'Glass/E-A1 sun fill', co.drawSunFillEA1, co)
+            if not okA then co.ea1Status = 'E-A1 error: ' .. tostring(errA) end
+            render.setBlendMode(render.BlendMode.Opaque)
+            render.setDepthMode(render.DepthMode.Normal)
+        end
+        -- E-A0 (section 165): engine shadow visibility debug, independent of H1
+        if (r.RAIN_VISOR_LAYER_EA_DEBUG or 0) > 0 and r.RAIN_VISOR_OPTICS_ENABLED then
+            local co = rainDynamicSceneCopyState.cachedOptics
+            local okE, errE = pcall(co.drawEngineShadowDebug, co)
+            co.eaStatus = not okE and ('E-A0 error: ' .. tostring(errE)) or co.eaStatus
+            render.setBlendMode(render.BlendMode.Opaque)
+            render.setDepthMode(render.DepthMode.Normal)
         end
     end
     local afterRain = false
-    for _, item in ipairs(vl.defs.glass) do
+    -- PERF-8 (2026-11-06; FX-off measurement: both captures still ran, ~0.06 ms GPU): visible = the same test
+    -- visorLayerDrawItem uses before drawing anything (editor, target mesh, Visible).
+    local function itemVisible(it)
+        local e = it.mesh and rainDynamicSceneCopyState.visorLayerEditor(it.mesh)
+        return (e and e.targetMesh and #e.targetMesh > 0 and e.visible ~= false) and true or false
+    end
+    for gi, item in ipairs(vl.defs.glass) do
         if item.rain then
             afterRain = true
         elseif (phase == 'pre' and not afterRain) or (phase == 'post' and afterRain) then
+            if phase == 'post' and item.kind == 3 and not captured then   -- GLASS-ORDER-1
+                -- PERF-8: the optics capture is sov.src for this item and every item after it in 'post' (EXT under
+                -- RAIN_VISOR_LAYER_EXT_LAST); with none of them visible nothing reads it -> no capture.
+                local intVisible = itemVisible(item)
+                local consumer = intVisible
+                for gj = gi + 1, #vl.defs.glass do
+                    local it = vl.defs.glass[gj]
+                    if not consumer and not it.rain and itemVisible(it) then consumer = true end
+                end
+                if consumer then
+                    opticsCaptures(intVisible)
+                else
+                    captured = true
+                    vl.opticsReady = true   -- not needed: keeps the stack 'drawn' (postViewKey) exactly as when captured
+                    if vl.cachedSceneSource then
+                        vl.cachedSceneSource:dispose(); vl.cachedSceneSource = nil; vl.cachedSceneReady = false
+                    end
+                end
+            end
             render.setBlendMode(render.BlendMode.BlendPremultiplied)
             render.setDepthMode(render.DepthMode.ReadOnly)
-            if not ((item.kind == 4 and (not r.RAIN_VISOR_LAYER_E1 or not vl.e1SourceReady))
-                    or (phase == 'post' and not vl.opticsReady
-                        and ((item.kind == 3 and r.RAIN_VISOR_LAYER_OPTICS)
-                            or item.kind == 4))) then
-                rainDynamicSceneCopyState.visorLayerDrawItem(item, sov)
+            if not (phase == 'post' and not vl.opticsReady and item.kind == 3 and r.RAIN_VISOR_LAYER_OPTICS) then
+                -- section 210: per-item time of the 'post' layers (profiling only)
+                if (phase == 'post' and st.measure('Glass/post item '..tostring(item.mesh),rainDynamicSceneCopyState.visorLayerDrawItem,item,sov)
+                    or phase ~= 'post' and rainDynamicSceneCopyState.visorLayerDrawItem(item, sov))==false then drawReady=false end
+                if phase == 'post' and itemVisible(item) then   -- section 179: something drawn after the V-D background
+                    local vd = rainDynamicSceneCopyState.visorDefocus
+                    vd.afterBg = (vd.afterBg or 0) + 1
+                end
+            else drawReady=false
+            end
+            if phase=='post' and item.kind==3 and cachedSource and vl.cachedCompositeViewKey~=viewKey then
+                local before=rainDynamicSceneCopyState.cachedOptics.draws
+                local ok,err=pcall(function() return rainDynamicSceneCopyState.measure('Glass/E7 composite',rainDynamicSceneCopyState.cachedOptics.draw,rainDynamicSceneCopyState.cachedOptics,cachedSource,(vl.cachedSourceMips or 1)-1) end)
+                if not ok then rainDynamicSceneCopyState.cachedOptics.error='Optics composite: '..tostring(err) end
+                if ok and rainDynamicSceneCopyState.cachedOptics.draws>before then vl.cachedCompositeViewKey=viewKey end
             end
         end
     end
+    if phase == 'post' then rainDynamicSceneCopyState.e1SurfaceDraw('final') end
+    if phase == 'post' then st.measure('Glass/depth claim (O1)',rainDynamicSceneCopyState.visorLayerDepthClaim) end
     -- state the rain draw / depth pass expect
     render.setBlendMode(render.BlendMode.BlendAccurate)
     render.setDepthMode(render.DepthMode.ReadOnly)
     render.setCullMode(render.CullMode.None)
-    vl.status = 'scene stack drawn'
+    vl.status = drawReady and 'scene stack drawn' or 'Glass shader/source preparing'
+    if not drawReady then return false end
+    vl.err=nil
+    vl[phase=='pre' and 'preFrame' or 'postFrame']=ac.getSim().frame
+    vl[phase=='pre' and 'preViewKey' or 'postViewKey']=viewKey
+    if phase=='post' and vl.fallbackSource and vl.fallbackSourceFrame~=ac.getSim().frame
+        and st.preparedFrame==ac.getSim().frame then
+        vl.fallbackSource:dispose();vl.fallbackSource=nil;vl.fallbackSourceFrame=nil
+    end
+    return true
 end
+
+-- Glass and the routing test also draw while rain initialization/compilation
+-- is pending or rain is off. Their geometry does not depend on rain atlases.
+-- V-D0 WHOLE-VISOR DEFOCUS (docs/RAINFX_V2_TRAIL_REVIEW3.md sections 139-142, roadmap 8): after every visor layer and the
+-- depth writes (RainFX2 water depth, O1 claim), copy the composed HDR frame and redraw the GLASS_INT_FX pixels with an
+-- image-space gather (shaders/visorDefocus.hlsl): engine-DOF-like result, our thin-lens CoC (A, zf, gain), the INT rim lens
+-- body excluded. Called at the end of both visor paths (glassFallback / RainFX2 and the legacy dynamic-drop path).
+rainDynamicSceneCopyState.visorDefocus = {}
+-- V-D0b (section 143): 'dynamic::depth' read from a Lua shader is the depth BEFORE the transparent stage -- the water
+-- depth pass / O1 claim (written in it) were invisible to V-D0 (game: only the opaque rubber band classified near). The visor
+-- content is therefore the DIFFERENCE between the composed frame and this copy taken right after the 'pre' stack.
+rainDynamicSceneCopyState.vdCanvas = function(st,key,w,h)   -- field, not a local: the main chunk is at the 200-local limit
+    if st[key] and (st[key..'W']~=w or st[key..'H']~=h) then st[key]:dispose();st[key]=nil end
+    if not st[key] then
+        st.mips=math.floor(math.log(math.max(w,h))/math.log(2))+1
+        st[key]=ui.ExtraCanvas(vec2(w,h),st.mips,render.AntialiasingMode.None,render.TextureFormat.R16G16B16A16.Float)
+        st[key]:setName('V-D0 '..key);st[key..'W']=w;st[key..'H']=h
+    end
+    return st[key]
+end
+-- section 177-178: V-D is the helmet camera's lens. The visor rig stays attached to the camera in other camera modes, where
+-- the pass treated the view as seen from inside the helmet (blurred visor surroundings). Each camera CSP distinguishes
+-- (ac.CameraMode, and ac.DrivableCamera inside Drivable) has its own switch RAIN_VISOR_LAYER_VD_CAM_<KEY>; cockpit only by default.
+rainDynamicSceneCopyState.vdCameras = {
+    {'COCKPIT', 'Cockpit (first person)', 0}, {'CAR', 'Car (F6)', 1},
+    {'CHASE', 'Drivable: chase', 2, 0}, {'CHASE2', 'Drivable: chase 2', 2, 1}, {'BONNET', 'Drivable: bonnet', 2, 2},
+    {'BUMPER', 'Drivable: bumper', 2, 3}, {'DASH', 'Drivable: dash', 2, 4},
+    {'TRACK', 'Track (replay)', 3}, {'HELICOPTER', 'Helicopter (moving replay)', 4},
+    {'ONBOARD_FREE', 'On-board free (F5)', 5}, {'FREE', 'Free (F7)', 6},
+    {'IMAGE_GENERATOR', 'Image generator', 8}, {'START', 'Start', 9}, {'OTHER', 'Other / unknown', -1},
+}
+rainDynamicSceneCopyState.vdCameraEntry = function()
+    local sim = ac.getSim()
+    if not sim then return nil end
+    local mode = tonumber(sim.cameraMode)
+    local drivable = tonumber(sim.driveableCameraMode)
+    for _, c in ipairs(rainDynamicSceneCopyState.vdCameras) do
+        if c[3] == mode and (c[4] == nil or c[4] == drivable) then return c end
+    end
+    return rainDynamicSceneCopyState.vdCameras[#rainDynamicSceneCopyState.vdCameras]
+end
+rainDynamicSceneCopyState.vdCameraOk = function()
+    local c = rainDynamicSceneCopyState.vdCameraEntry()
+    if not c then return true end
+    return cfg.RUNTIME['RAIN_VISOR_LAYER_VD_CAM_' .. c[1]] == true
+end
+rainDynamicSceneCopyState.visorDefocusCaptureBg = function(viewKey)
+    local st=rainDynamicSceneCopyState.visorDefocus
+    if cfg.RUNTIME.RAIN_VISOR_LAYER_VD~=true then
+        if st.bg then st.bg:dispose();st.bg=nil end
+        return
+    end
+    if not rainDynamicSceneCopyState.vdCameraOk() then st.bgReady=false;return end
+    if viewKey and st.bgViewKey==viewKey then return end
+    local size=render.getRenderTargetSize()
+    local bg=rainDynamicSceneCopyState.vdCanvas(st,'bg',math.floor(size.x),math.floor(size.y))
+    if bg:copyFrom('dynamic::hdr')==false or bg:mipsUpdate()==false then st.bgReady=false;return end
+    st.bgReady=true;st.bgViewKey=viewKey
+    st.afterBg=0   -- section 179: draws after B (post glass, water, E1 test); 0 at the defocus -> S = B, no second copy
+end
+-- V-D1a (section 146): SCREEN-SPACE pass. INT_FX is one glass region; drawing the defocus on it cut the lower fabric
+-- housing at the INT footprint (section 145). After the composed copy (S) the HDR target is borrowed as a visor G-buffer
+-- (cleared, GLASS_RAINFX then GLASS_INT_FX write R = visor distance, G = rim lens body), copied, and the fullscreen pass
+-- rewrites the whole frame from S. If the pass cannot draw (async compile) the frame is restored from S.
+rainDynamicSceneCopyState.visorDefocus.clearShader='float4 main(PS_IN pin) { return float4(0.0, 0.0, 0.0, gVDInvSize.x * 0.0); }'
+rainDynamicSceneCopyState.visorDefocus.restoreShader='float4 main(PS_IN pin) { return float4(txVDSource.SampleLevel(samPointClamp, pin.PosH.xy * gVDInvSize, 0).rgb, 1.0); }'
+-- V-D EVAL (docs/RAINFX_V2_TRAIL_REVIEW3.md section 207): tools to judge V-D savings before building them.
+-- (1) stage timings: 'RealVisor/V-D/...' Render Stats entries (performance profiling on)
+-- (2) hybrid class shares: VD_CLASS_STATS on a 48 x 27 grid (4 x 4 samples per block), read back at 2 Hz; debug 7 = the map
+-- (3) A/B: the frame's V-D result copied (reference), the same gather with candidate settings into a canvas (candidate),
+--     relative difference per region (housing / scene vs visor) at 2 Hz; debug 8 = difference, debug 9 = candidate
+rainDynamicSceneCopyState.vdEvalCanvas = function(st,key,w,h,fmt,name)
+    if st[key] and (st[key..'W']~=w or st[key..'H']~=h) then st[key]:dispose();st[key]=nil end
+    if not st[key] then
+        st[key]=ui.ExtraCanvas(vec2(w,h),1,render.AntialiasingMode.None,fmt)
+        st[key]:setName(name);st[key..'W']=w;st[key..'H']=h
+    end
+    return st[key]
+end
+rainDynamicSceneCopyState.vdEval = function(st,p,w,h)
+    local r=cfg.RUNTIME
+    local M=rainDynamicSceneCopyState.measure
+    local mk=rainDynamicSceneCopyState.vdEvalCanvas
+    local f32=render.TextureFormat.R32G32B32A32.Float
+    local v=p.values
+    local now=os.clock()
+    if r.RAIN_VISOR_LAYER_VD_EVAL_CLASS==true and not st.clsBusy and (not st.clsT or now-st.clsT>=.5) then
+        st.clsT=now
+        local c=mk(st,'clsC',48,27,f32,'V-D eval class stats')
+        local cp=st.clsParams
+        if not cp then cp={async=true,blendMode=render.BlendMode.Opaque,shader='#define VD_CLASS_STATS 1\n'..st.shader,textures={}};st.clsParams=cp end
+        cp.values=v;cp.textures.txVDGeom=st.gb;cp.textures.txVDDepth='dynamic::depth'
+        if M('V-D/eval class stats',function() return c:updateWithShader(cp) end)~=false then
+            st.clsBusy=true
+            c:accessData(function(err,data)
+                st.clsBusy=false
+                if err or not data then st.clsErr=tostring(err or 'no data');return end
+                local t,s=rgbm(),{0,0,0,0}
+                for y=0,26 do for x=0,47 do
+                    data:colorTo(t,x,y);s[1]=s[1]+t.rgb.r;s[2]=s[2]+t.rgb.g;s[3]=s[3]+t.rgb.b;s[4]=s[4]+t.mult
+                end end
+                data:dispose()
+                local n=48*27
+                st.cls={half=s[1]/n,full=s[2]/n,cheap=s[3]/n,edge=s[4]/n,t=os.clock()};st.clsErr=nil
+            end)
+        else st.clsErr='class pass pending' end
+    end
+    if r.RAIN_VISOR_LAYER_VD_AB~=true then
+        for _,k in ipairs({'abRef','abCand'}) do if st[k] then st[k]:dispose();st[k]=nil end end
+        return
+    end
+    local hdr=render.TextureFormat.R16G16B16A16.Float
+    local ref,cand=mk(st,'abRef',w,h,hdr,'V-D eval A/B reference'),mk(st,'abCand',w,h,hdr,'V-D eval A/B candidate')
+    if M('V-D/eval A/B reference copy',function() return ref:copyFrom('dynamic::hdr') end)==false then st.abErr='reference copy failed';return end
+    local ap=st.abParams
+    if not ap then ap={async=true,blendMode=render.BlendMode.Opaque,shader=st.shader,textures={},values={}};st.abParams=ap end
+    for k,x in pairs(v) do ap.values[k]=x end
+    for k,x in pairs(p.textures) do ap.textures[k]=x end
+    ap.values.gVDDebug=0
+    ap.values.gVDTaps=math.floor((r.RAIN_VISOR_LAYER_VD_AB_TAPS or 12)+.5)
+    ap.values.gVDLodBias=r.RAIN_VISOR_LAYER_VD_AB_LOD_BIAS or 0
+    if M('V-D/eval A/B candidate gather',function() return cand:updateWithShader(ap) end)==false then st.abErr='candidate pass pending';return end
+    st.abErr=nil
+    if not st.abBusy and (not st.abT or now-st.abT>=.5) then
+        st.abT=now
+        local sc=mk(st,'abS',64,18,f32,'V-D eval A/B difference')
+        local dp=st.abDiffParams
+        if not dp then dp={async=true,blendMode=render.BlendMode.Opaque,shader='#define VD_DIFF_STATS 1\n'..st.shader,textures={}};st.abDiffParams=dp end
+        dp.values=v
+        dp.textures.txVDRef=ref;dp.textures.txVDCand=cand;dp.textures.txVDGeom=st.gb;dp.textures.txVDDepth='dynamic::depth'
+        if M('V-D/eval A/B difference stats',function() return sc:updateWithShader(dp) end)~=false then
+            st.abBusy=true
+            local cTaps,cBias=ap.values.gVDTaps,ap.values.gVDLodBias
+            sc:accessData(function(err,data)
+                st.abBusy=false
+                if err or not data then st.abErr=tostring(err or 'no data');return end
+                local t=rgbm()
+                local sH,nH,sV,nV,oH,oV,mH,mV=0,0,0,0,0,0,0,0
+                for y=0,17 do
+                    for x=0,31 do data:colorTo(t,x,y);sH,nH,sV,nV=sH+t.rgb.r,nH+t.rgb.g,sV+t.rgb.b,nV+t.mult end
+                    for x=32,63 do data:colorTo(t,x,y);oH,oV=oH+t.rgb.r,oV+t.rgb.g;mH,mV=math.max(mH,t.rgb.b),math.max(mV,t.mult) end
+                end
+                data:dispose()
+                st.ab={meanH=nH>0 and sH/nH or 0,meanV=nV>0 and sV/nV or 0,overH=nH>0 and oH/nH or 0,overV=nV>0 and oV/nV or 0,
+                    maxH=mH,maxV=mV,shareV=(nH+nV)>0 and nV/(nH+nV) or 0,taps=cTaps,bias=cBias,t=os.clock()}
+            end)
+        end
+    end
+    if v.gVDDebug==8 or v.gVDDebug==9 then   -- the frame shows the difference / the candidate (reference already copied)
+        local vp=st.abViewParams
+        if not vp then vp={async=true,blendMode=render.BlendMode.Opaque,depthMode=render.DepthMode.Off,shader='#define VD_DIFF_VIEW 1\n'..st.shader,textures={}};st.abViewParams=vp end
+        -- the shared helpers above main (vdLinearDepth / vdPixel) name txVDDepth and txVDGeom: every variant needs them bound
+        vp.values=v;vp.textures.txVDRef=ref;vp.textures.txVDCand=cand;vp.textures.txVDGeom=st.gb;vp.textures.txVDDepth='dynamic::depth'
+        render.fullscreenPass(vp)
+    end
+end
+rainDynamicSceneCopyState.vdEvalUI = function(ck,sl)
+    local r=cfg.RUNTIME;local st=rainDynamicSceneCopyState.visorDefocus
+    ui.text('  V-D evaluation (section 207; stage timings: RealVisor/V-D/* in Render Stats with performance profiling on)')
+    ck('    hybrid class shares (half-res candidates; debug 7 = class map)', 'RAIN_VISOR_LAYER_VD_EVAL_CLASS')
+    if r.RAIN_VISOR_LAYER_VD_EVAL_CLASS==true or (r.RAIN_VISOR_LAYER_VD_DEBUG or 0)>=6.5 then
+        sl('    half-res candidate: own CoC at least (px)', 'RAIN_VISOR_LAYER_VD_HALF_MIN_PX', 1.0, 5.0, '%.1f')
+        sl('    class boundary reach (px)', 'RAIN_VISOR_LAYER_VD_HALF_EDGE_PX', 1.0, 4.0, '%.1f')
+    end
+    local c=st.cls
+    if r.RAIN_VISOR_LAYER_VD_EVAL_CLASS==true and c then
+        local now=1-c.cheap
+        local hyb=c.full+c.edge+c.half/4
+        ui.textWrapped(string.format('    pixels: half candidates %.1f %% | full %.1f %% | boundary (full) %.1f %% | cheap %.1f %%  -> gather work hybrid / now = %.0f %% (upsample / composite not counted)%s',
+            c.half*100,c.full*100,c.edge*100,c.cheap*100,now>0 and 100*hyb/now or 0,st.clsErr and (' | '..st.clsErr) or ''))
+    elseif r.RAIN_VISOR_LAYER_VD_EVAL_CLASS==true then ui.text('    '..(st.clsErr or 'waiting for the first read')) end
+    ck('    A/B candidate (a second gather into a canvas: extra cost while on; debug 8 = difference, 9 = candidate)', 'RAIN_VISOR_LAYER_VD_AB')
+    if r.RAIN_VISOR_LAYER_VD_AB==true then
+        sl('    candidate taps', 'RAIN_VISOR_LAYER_VD_AB_TAPS', 4.0, 48.0, '%.0f')
+        sl('    candidate mip bias', 'RAIN_VISOR_LAYER_VD_AB_LOD_BIAS', -1.0, 2.0, '%.2f')
+        sl('    visible difference threshold (relative)', 'RAIN_VISOR_LAYER_VD_AB_THR', 0.005, 0.1, '%.3f')
+        sl('    debug 8 gain', 'RAIN_VISOR_LAYER_VD_AB_GAIN', 1.0, 100.0, '%.0f')
+        local a=st.ab
+        if a then
+            ui.textWrapped(string.format('    candidate %d taps, mip bias %.2f | housing / scene: mean %.2f %%, over threshold %.2f %%, max %.1f %% | visor (%.0f %% of samples): mean %.2f %%, over %.2f %%, max %.1f %%%s',
+                a.taps,a.bias,a.meanH*100,a.overH*100,a.maxH*100,a.shareV*100,a.meanV*100,a.overV*100,a.maxV*100,st.abErr and (' | '..st.abErr) or ''))
+        else ui.text('    '..(st.abErr or 'waiting for the first read')) end
+    end
+    if st.evalErr then ui.textColored('    eval error: '..st.evalErr,rgbm(1,.4,.3,1)) end
+end
+rainDynamicSceneCopyState.visorDefocusDraw = function(viewKey)
+    local st=rainDynamicSceneCopyState.visorDefocus
+    local r=cfg.RUNTIME
+    if r.RAIN_VISOR_LAYER_VD~=true then
+        for _,k in ipairs({'src','bg','gb'}) do if st[k] then st[k]:dispose();st[k]=nil end end
+        st.status='V-D off';return
+    end
+    if not rainDynamicSceneCopyState.vdCameraOk() then
+        local c=rainDynamicSceneCopyState.vdCameraEntry()
+        st.status='V-D paused: off for this camera ('..(c and c[2] or '?')..')';st.bgReady=false;return
+    end
+    if viewKey and st.viewKey==viewKey then return end
+    local eR=rainDynamicSceneCopyState.e1SourceEditor('GLASS_RAINFX')
+    local eI=rainDynamicSceneCopyState.e1SourceEditor('GLASS_INT_FX')
+    -- section 162: the defocus is the camera lens, not a glass layer -- the overlay "Visible" checkboxes (debug hiding of
+    -- RAINFX / INT) must not switch it off, so only a loaded mesh is required here
+    local function usable(e) return e and e.targetMesh and #e.targetMesh>0 end
+    if not usable(eR) and not usable(eI) then st.status='V-D1a: no visor mesh (GLASS_RAINFX / GLASS_INT_FX)';return end
+    local size=render.getRenderTargetSize();local w,h=math.floor(size.x),math.floor(size.y)
+    local mk=rainDynamicSceneCopyState.vdCanvas
+    mk(st,'gb',w,h)
+    if not st.bgReady or not st.bg or st.bgW~=w then st.status='V-D1a: background copy pending';return end
+    -- section 179: with every 'post' layer hidden (EXT / INT / RAINFX) nothing is drawn after B, yet the second
+    -- copyFrom('dynamic::hdr') came back black (debug 4 = |S - B| x 4 showed the whole scene, debug 0 black). S is B then.
+    local srcTex,srcNote
+    if (st.afterBg or 0)==0 then
+        srcTex=st.bg;srcNote='S = B'
+        if st.src then st.src:dispose();st.src=nil end
+    else
+        mk(st,'src',w,h)
+        if rainDynamicSceneCopyState.measure('V-D/source copy+mips',function()   -- section 207: stage timings (profiling on)
+            return st.src:copyFrom('dynamic::hdr')~=false and st.src:mipsUpdate()~=false end)==false then st.status='V-D1a: copy pending';return end
+        srcTex=st.src;srcNote='S copied'
+    end
+    if not st.shader then
+        local f=assert(io.open(appFolder..'/shaders/visorDefocus.hlsl','rb'));st.shader=f:read('*a');f:close()
+    end
+    local sim=ac.getSim()
+    local p=st.params
+    if not p then
+        p={async=true,blendMode=render.BlendMode.Opaque,depthMode=render.DepthMode.Off,shader=st.shader,textures={},values={}}
+        st.params=p
+        st.gParams={transform='original',async=true,shader='#define VD_GBUFFER 1\n'..st.shader,textures={},values={}}
+        st.clearParams={async=false,blendMode=render.BlendMode.Opaque,depthMode=render.DepthMode.Off,shader=st.clearShader,textures={},values={gVDInvSize=vec2(1,1)}}
+        st.restoreParams={async=false,blendMode=render.BlendMode.Opaque,depthMode=render.DepthMode.Off,shader=st.restoreShader,
+            textures={txVDSource=false},values={gVDInvSize=vec2(1,1)}}
+    end
+    local v=p.values
+    v.gVDInvSize=vec2(1/w,1/h)
+    v.gVDNear=sim.cameraClipNear or .0035;v.gVDFar=sim.cameraClipFar or 30000
+    v.gVDReversed=r.RAIN_DYNAMIC_SHOT_TONE_FRAME_DEPTH_REVERSED and 1 or 0
+    v.gVDApertureMM=r.RAIN_VISOR_LAYER_VD_APERTURE_MM or 1.2
+    v.gVDFocusM=r.RAIN_VISOR_LAYER_VD_FOCUS_M or .12
+    v.gVDFocalPx=.5*h/math.tan(math.rad(sim.cameraFOV)*.5)
+    v.gVDGain=r.RAIN_VISOR_LAYER_VD_GAIN or 1
+    v.gVDMaxPx=r.RAIN_VISOR_LAYER_VD_MAX_PX or 48
+    v.gVDTaps=math.floor((r.RAIN_VISOR_LAYER_VD_TAPS or 12)+.5)
+    v.gVDNearSlack=r.RAIN_VISOR_LAYER_VD_NEAR_SLACK or 1.5
+    v.gVDOpenNearM=r.RAIN_VISOR_LAYER_VD_OPEN_NEAR_M or 0.45   -- section 176
+    v.gVDMaxLod=st.mips-1
+    -- section 141: exclusion only exists while the INT rim optics are drawn (same step width as the rim shader)
+    v.gVDRimOn=(r.RAIN_VISOR_LAYER_OPTICS~=false and r.RAIN_VISOR_LAYER_VD_EXCLUDE_RIM~=false) and 1 or 0
+    v.gVDCover=r.RAIN_VISOR_LAYER_VD_COVER or 0.25
+    v.gVDDebug=math.floor((r.RAIN_VISOR_LAYER_VD_DEBUG or 0)+.5)
+    v.gVDLodBias=0   -- section 207: the A/B candidate's mip bias; the frame's own pass keeps 0
+    v.gVDHalfMinPx=r.RAIN_VISOR_LAYER_VD_HALF_MIN_PX or 3
+    v.gVDHalfEdgePx=r.RAIN_VISOR_LAYER_VD_HALF_EDGE_PX or 2
+    v.gVDStatsSize=vec2(48,27)
+    v.gVDDiffThr=r.RAIN_VISOR_LAYER_VD_AB_THR or .02
+    v.gVDDiffGain=r.RAIN_VISOR_LAYER_VD_AB_GAIN or 20
+    local rp=st.restoreParams
+    rp.textures.txVDSource=srcTex;rp.values.gVDInvSize=v.gVDInvSize
+    local function finish(status)
+        render.setBlendMode(render.BlendMode.BlendAccurate)
+        render.setDepthMode(render.DepthMode.ReadOnly)
+        st.status=status
+    end
+    -- 1. borrow the HDR target: clear, visor G-buffer (RAINFX = outer surface with the drops; INT over it: rim lens body)
+    local gDrawn,gErr=0,nil
+    rainDynamicSceneCopyState.measure('V-D/G-buffer meshes',function()   -- section 207: stage timings
+        render.fullscreenPass(st.clearParams)
+        render.setBlendMode(render.BlendMode.Opaque)
+        render.setDepthMode(render.DepthMode.Off)
+        render.setCullMode(render.CullMode.None)
+        local g=st.gParams
+        g.textures.txVDRim=appFolder..'/texture/GLASS/FX/int_rim.dds'
+        g.values.gVDRimStepTex=r.RAIN_VISOR_LAYER_RIM_STEP_TEX or .86
+        for _,item in ipairs({{eR,0},{eI,1}}) do
+            local e=item[1]
+            if usable(e) then
+                g.mesh=e.targetMesh;g.values.gVDGRim=item[2]*v.gVDRimOn
+                e.targetMesh:setVisible(true,false)
+                local ok,res=pcall(render.mesh,g)
+                e.targetMesh:setVisible(false,false)
+                if ok and res~=false then gDrawn=gDrawn+1 elseif not ok then gErr=tostring(res) end
+            end
+        end
+    end)
+    -- V-D1b (section 148): real coverage (B) / surface scatter kept sharp (G) from the layers drawn after B, added
+    local nCover=rainDynamicSceneCopyState.measure('V-D/cover layers',rainDynamicSceneCopyState.visorLayerCoverDraw)
+    local rfx2=rainDynamicSceneCopyState.rainfx2Active()
+    local water='off'
+    if rfx2 then
+        local okW,resW=pcall(rainDynamicSceneCopyState.measure,'Glass/V-D cover RainFX2',rfx2.draw,rfx2,st.src,viewKey,'cover')
+        water=okW and (resW==true and 'drawn' or 'pending') or ('error '..tostring(resW))
+    end
+    -- the water coverage decides the mode: without it (legacy drops, RainFX2 off / compiling) the V-D0c estimate stays
+    v.gVDCoverMode=water=='drawn' and 1 or 0
+    render.setBlendMode(render.BlendMode.Opaque)
+    render.setDepthMode(render.DepthMode.Off)
+    -- V-D1f (section 157): coverage mips -- the layer is gathered from mip-prefiltered S / B, its coverage must be averaged alike
+    local gOk=gDrawn>0 and rainDynamicSceneCopyState.measure('V-D/G-buffer copy+mips',function()
+        return st.gb:copyFrom('dynamic::hdr')~=false and st.gb:mipsUpdate()~=false end)
+    -- 2. the defocus pass rewrites the whole frame; otherwise put S back
+    local ok,res=false,false
+    if gOk then
+        p.textures.txVDSource=srcTex;p.textures.txVDBack=st.bg;p.textures.txVDGeom=st.gb
+        p.textures.txVDDepth='dynamic::depth'
+        ok,res=pcall(rainDynamicSceneCopyState.measure,'V-D/gather',render.fullscreenPass,p)
+    end
+    if not ok or res==false then
+        render.fullscreenPass(rp)
+        st.bgReady=false
+        finish(not ok and gOk and ('V-D1b error: '..tostring(res)) or gErr and ('V-D1b G-buffer error: '..gErr)
+            or 'V-D1f: shader compiling (frame restored)')
+        return
+    end
+    st.viewKey=viewKey
+    st.bgReady=false   -- the next view captures its own background
+    do   -- section 207: evaluation tools (off by default); never let them break the frame
+        local okE,errE=pcall(rainDynamicSceneCopyState.vdEval,st,p,w,h)
+        st.evalErr=not okE and tostring(errE) or nil
+    end
+    finish(string.format('V-D1f: drawn (%s) | G-buffer %d mesh(es), cover %d layer(s), water %s (%s) | A %.2f mm, focus %.3f m, gain %.2f, max %.0f px, %d taps, f %.0f px',
+        srcNote,gDrawn,nCover,water,v.gVDCoverMode>0 and 'real coverage' or 'estimated coverage',
+        v.gVDApertureMM,v.gVDFocusM,v.gVDGain,v.gVDMaxPx,v.gVDTaps,v.gVDFocalPx))
+end
+rainDynamicSceneCopyState.glassFallback = function()
+    local st=rainDynamicSceneCopyState;local r=cfg.RUNTIME;local sim=ac.getSim()
+    if (st.offscreenCaptureActive or 0)>0 then return end
+    if not initialized or not visor or activeEnableMode~=1 or not sim
+        or not r.RAIN_VISOR_LAYER or not r.RAIN_VISOR_SCENE_STACK or r.RAIN_VISOR_OVERLAY then return end
+    local size=render.getRenderTargetSize()
+    st.mainTargetWidth,st.mainTargetHeight=math.floor(size.x),math.floor(size.y)
+    local viewKey=st.renderViewKey();if not viewKey then return end
+    if st.visorLayer.postViewKey~=viewKey then
+        local ok,err=pcall(function()
+            -- Rain-off/pending glass gets a stable current frame, rather than
+            -- an old world capture or a read from its own live colour target.
+            local vl=st.visorLayer
+            if vl.fallbackSourceViewKey~=viewKey then
+                local w,h=st.mainTargetWidth,st.mainTargetHeight
+                if not vl.fallbackSource or vl.fallbackW~=w or vl.fallbackH~=h then
+                    if vl.fallbackSource then vl.fallbackSource:dispose() end
+                    vl.fallbackSource=ui.ExtraCanvas(vec2(w,h),math.floor(math.log(math.max(w,h))/math.log(2))+1,
+                        render.AntialiasingMode.None,render.TextureFormat.R16G16B16A16.Float)
+                    vl.fallbackSource:setName('Glass rain-off/pending source')
+                    vl.fallbackW,vl.fallbackH=w,h
+                end
+                -- PERF-6 probe: profiling-only Render Stats entries (st.measure is a plain call when profiling is off)
+                if st.measure('Glass/fallback copy+mips',function()
+                    return vl.fallbackSource:copyFrom('dynamic::hdr')~=false and vl.fallbackSource:mipsUpdate()~=false
+                end)==false then error('Glass source pending') end
+                vl.fallbackSourceFrame=sim.frame;vl.fallbackSourceViewKey=viewKey
+            end
+            if st.visorLayer.preViewKey~=viewKey then st.measure('Glass/stack pre',st.visorSceneStack,'pre') end
+            -- V-D0b (section 143): background for the difference layer = the frame after 'pre' (housing, COAT tint), before
+            -- the water and the 'post' layers
+            local okB,errB=pcall(st.measure,'Glass/V-D background',st.visorDefocusCaptureBg,viewKey)
+            if not okB then st.visorDefocus.status='V-D0 background error: '..tostring(errB) end
+            -- RainFX v2: water between glass 'pre' (housing, COAT) and 'post' (EXT band, INT).
+            local rfx2=st.rainfx2Active()   -- PERF-1: off with the GLASS_RAINFX mesh (KN5 Visible)
+            if rfx2 then   -- LIFE-1: a RainFX failure must never skip the glass 'post' stack (E2/E3, INT, EXT)
+                local okR,errR=pcall(render.measure,'RainFX2 draw',rfx2.draw,rfx2,vl.fallbackSource,viewKey,false)
+                if not okR then rfx2.err='Draw: '..tostring(errR) end
+                st.visorDefocus.afterBg=(st.visorDefocus.afterBg or 0)+1   -- section 179: the water may be in S
+            end
+            st.measure('Glass/stack post',st.visorSceneStack,'post')
+            -- Depth after 'post' so the same-surface EXT is not rejected; later car glass cannot blend over water.
+            if rfx2 then local okD,errD=pcall(st.measure,'RainFX2 draw/depth',rfx2.draw,rfx2,vl.fallbackSource,viewKey,true);if not okD then rfx2.err='Depth: '..tostring(errD) end end
+            -- V-D0 (section 142): last, after every visor layer and both depth writes
+            local okV,errV=pcall(st.measure,'Glass/V-D defocus',st.visorDefocusDraw,viewKey)
+            if not okV then st.visorDefocus.status='V-D0 error: '..tostring(errV) end
+            -- R-1' (TRAIL_REVIEW3 section 215): E7 reflection composite after V-D (additive, the eye lens of its own)
+            local okE,errE=pcall(st.cachedOptics.drawDeferred,st.cachedOptics)
+            if not okE then st.cachedOptics.error='Optics composite (after V-D): '..tostring(errE) end
+        end)
+        if not ok then st.visorLayer.err='Glass fallback: '..tostring(err) end
+    end
+    if r.RAIN_VISOR_LAYER_E1_SURFACE_TEST and st.e1SurfaceTest.viewKey~=viewKey then
+        st.e1SurfaceDraw('slot');st.e1SurfaceDraw('final')
+    end
+end
+
+-- RainFX v2 core (docs/RAINFX_V2_CORE.md). GPU cell-gather visor rain; replaces the
+-- legacy RainFX path while enabled (legacy RAIN_ENABLED is held off and restored).
+rainDynamicSceneCopyState.rainfx2Get=function()
+    local st=rainDynamicSceneCopyState
+    if st.rainfx2==nil then
+        local ok,core=pcall(dofile,appFolder..'/rainfx2/init.lua')
+        if ok and type(core)=='function' then
+            ok,core=pcall(core,{folder=appFolder,targetMesh=function() return rainTargetMesh end,
+                surface=st.surface,maskPath=textureRainBoundaryMask,
+                housingMask=function()   -- H-mask (section 59): housing-only coverage shot at the main view, or nil
+                    local hm=rainDynamicSceneCopyState.r2HousingMask
+                    if not (hm and hm.ready and hm.shot) then return nil,hm and hm.status end
+                    return hm.shot,hm.status,vec2(hm.w,hm.h)   -- H-mask3: colour alpha = covered
+                end,
+                glassProbe=function()   -- D2 (section 88): car glass shot of our own (diagnostic preview), or nil + status
+                    local gp=rainDynamicSceneCopyState.r2GlassProbe
+                    return gp and gp.ready and gp.shot or nil,gp and gp.status
+                end,
+                surfaceOffset=cfg.RUNTIME.RAIN_DYNAMIC_SURFACE_TEST_OFFSET_M or 0})
+        end
+        if ok and type(core)=='table' then st.rainfx2=core
+        else
+            st.rainfx2=false;st.rainfx2Error=tostring(core)
+            ac.warn(appNameDebug..' RainFX v2 load failed: '..tostring(core))
+        end
+    end
+    return st.rainfx2 or nil
+end
+-- PERF-1 / LIFE-1: RainFX v2 runs only while its mesh GLASS_RAINFX is Visible (KN5 tab). The on/off TRANSITION is done
+-- in script.update (outside every render callback): hidden -> core:suspend() releases all its GPU resources; shown ->
+-- core:resume() clears the error / cached draw state and the next simulate rebuilds everything (the visor starts dry).
+-- Render callbacks only ask rainfx2Active(); nothing there can dispose / throw into the glass stack.
+rainDynamicSceneCopyState.rainfx2Lifecycle=function()
+    local st=rainDynamicSceneCopyState
+    local core=st.rainfx2Get();if not core then return end
+    local ed=st.visorLayerEditor and st.visorLayerEditor('GLASS_RAINFX')
+    local want=(core.store and core.store.enabled) and ed~=nil and ed.visible~=false and true or false
+    if want==st.rainfx2On then return end
+    st.rainfx2On=want
+    local ok,err=pcall(want and core.resume or core.suspend,core)
+    if not ok then st.rainfx2LifeErr=tostring(err);ac.warn(appNameDebug..' RainFX v2 '..(want and 'resume' or 'suspend')..': '..tostring(err)) end
+end
+rainDynamicSceneCopyState.rainfx2Active=function()
+    local st=rainDynamicSceneCopyState
+    if not st.rainfx2On then return nil end
+    local core=st.rainfx2
+    if not core or not core:enabled() then return nil end
+    return core
+end
+rainDynamicSceneCopyState.rainfx2Arbitrate=function()
+    local st=rainDynamicSceneCopyState;local r=cfg.RUNTIME
+    local core=st.rainfx2Get()
+    if core and core:enabled() then
+        if r.RAIN_ENABLED then st.rainfx2LegacyWasOn=true;r.RAIN_ENABLED=false end
+    elseif st.rainfx2LegacyWasOn then
+        st.rainfx2LegacyWasOn=nil;r.RAIN_ENABLED=true
+    end
+end
+render.onSceneReady(function()
+    local st=rainDynamicSceneCopyState
+    if (st.offscreenCaptureActive or 0)>0 or (st.nativeCaptureActive or 0)>0 then return end
+    if not initialized or not visor or activeEnableMode~=1 then return end
+    local core=st.rainfx2Active();local sim=ac.getSim()
+    if not core or not sim then return end
+    local ok,err=pcall(render.measure,'RainFX2 sim',core.simulate,core,sim)
+    if not ok then core.err='Simulate: '..tostring(err) end
+end)
+ac.onRelease(function()
+    if rainDynamicSceneCopyState.rainfx2 then rainDynamicSceneCopyState.rainfx2:dispose() end
+end)
+render.on(cfg.RUNTIME.RAIN_DYNAMIC_DROP_DRAW_AT_SMOKE_DEBUG and 'main.smoke'
+    or (cfg.RUNTIME.RAIN_DYNAMIC_DROP_DRAW_AT_TRACK and 'main.track.transparent' or 'main.root.transparent'),
+    function() -- registered before rain; on a prepared rain frame the normal stack owns ordering
+        if rainDynamicSceneCopyState.preparedFrame~=ac.getSim().frame then
+            rainDynamicSceneCopyState.glassFallback()
+        end
+    end)
 
 -- Called inside the overlay GeometryShot transparent callback.
 rainDynamicSceneCopyState.visorLayerDraw = function(ov)
@@ -12192,6 +15949,7 @@ rainDynamicSceneCopyState.visorLayerDraw = function(ov)
             rainDynamicSceneCopyState.visorLayerDrawItem(item, ov)
         end
     end
+    rainDynamicSceneCopyState.e1SurfaceDraw('final')
     vl.status = vl.shader and 'drawn' or 'shader not loaded'
 end
 
@@ -12210,6 +15968,16 @@ rainDynamicSceneCopyState.hudLiftRelease = function()
     hl.lifted = {}
 end
 ac.onRelease(function()
+    pcall(function() rainDynamicSceneCopyState.cachedOptics:dispose() end)
+    for _,key in ipairs({'rainOcclusion','gpuBounds','smearBakeCanvas'}) do
+        local canvas=rainDynamicSceneCopyState[key]
+        if canvas then canvas:dispose();rainDynamicSceneCopyState[key]=nil end
+    end
+    if rainDynamicSceneCopyState.nativeGlass then rainDynamicSceneCopyState.nativeGlass:dispose() end
+    if rainDynamicSceneCopyState.nativeGlassState then rainDynamicSceneCopyState.nativeGlassState:restore() end
+    if rainDynamicSceneCopyState.materialSettings.dirty then
+        rainDynamicSceneCopyState.materialSettings:save(false)
+    end
     rainDynamicSceneCopyState.hudLiftRelease()
     if rainDynamicSceneCopyState.visorLayer.hidden then
         pcall(rainDynamicSceneCopyState.visorLayerSceneHide, false)
@@ -12294,10 +16062,10 @@ rainDynamicSceneCopyState.rainOverlayHud = function(mode)
     local overlayLayer = r.RAIN_VISOR_OVERLAY and r.RAIN_VISOR_LAYER
     -- the scene stack is drawn from the drop callback, which needs the rain
     -- pipeline; without it the KN5 meshes fall back to their Visible boxes.
-    local wantHide = overlayLayer or (r.RAIN_VISOR_SCENE_STACK
-        and r.RAIN_ENABLED and r.RAIN_DYNAMIC_SURFACE_STATE_ENABLED)
+    local wantHide = overlayLayer or (r.RAIN_VISOR_LAYER and r.RAIN_VISOR_SCENE_STACK)
     pcall(rainDynamicSceneCopyState.visorProbeSet,
-        overlayLayer and r.RAIN_VISOR_LAYER_SHADOW_PROBE and true or false)
+        overlayLayer and not r.RAIN_VISOR_LAYER_NATIVE_HOUSING
+            and r.RAIN_VISOR_LAYER_SHADOW_PROBE and true or false)
     if wantHide then
         -- every frame: other code (editors, profiles) may set visibility
         rainDynamicSceneCopyState.visorLayerSceneHide(true)
@@ -12421,7 +16189,7 @@ render.onSceneReady(function()
     pcall(function() op.shot:setClippingPlanes(
         math.max(sim.cameraClipNear or 0.05, 0.001), sim.cameraClipFar) end)
     local ok, res = pcall(function()
-        return op.shot:update(sim.cameraPosition, sim.cameraLook,
+        return rainDynamicSceneCopyState.captureUpdate(op.shot,sim.cameraPosition, sim.cameraLook,
             sim.cameraUp, sim.cameraFOV)
     end)
     op.status = ok and string.format('ok  callback calls %d  mesh drawn %d',
@@ -12540,6 +16308,7 @@ render.on(cfg.RUNTIME.RAIN_DYNAMIC_DROP_DRAW_AT_SMOKE_DEBUG
     or (cfg.RUNTIME.RAIN_DYNAMIC_DROP_DRAW_AT_TRACK
         and 'main.track.transparent'
         or 'main.root.transparent'), function()
+    if (rainDynamicSceneCopyState.offscreenCaptureActive or 0)>0 then return end
     if not cfg.RUNTIME.RAIN_ENABLED
         or not cfg.RUNTIME.RAIN_DYNAMIC_SURFACE_STATE_ENABLED
     then
@@ -12551,7 +16320,7 @@ render.on(cfg.RUNTIME.RAIN_DYNAMIC_DROP_DRAW_AT_SMOKE_DEBUG
         return
     end
     if cfg.RUNTIME.RAIN_DYNAMIC_DROP_DRAW_AT_SMOKE_DEBUG
-        and rainDynamicSceneCopyState.lastSmokeDrawFrame == sim.frame
+        and rainDynamicSceneCopyState.lastSmokeDrawViewKey == rainDynamicSceneCopyState.renderViewKey()
     then
         return
     end
@@ -12574,6 +16343,7 @@ render.on(cfg.RUNTIME.RAIN_DYNAMIC_DROP_DRAW_AT_SMOKE_DEBUG
         return
     end
     rainDynamicSceneCopyState.prepareWaitLogged = false
+    local drawViewKey=rainDynamicSceneCopyState.renderViewKey();if not drawViewKey then return end
 
     local rainDynamicDropShader = nil
     for _, shader in ipairs(shaders) do
@@ -12761,9 +16531,11 @@ float4 main(PS_IN pin)
         rainDynamicSceneCopyState.fogTone = rgb(l + (f.r - l) * k,
             l + (f.g - l) * k, l + (f.b - l) * k)
     end
-    rainDynamicSceneCopyState.shotToneUpdate(sim)
+    rainDynamicSceneCopyState.measure('Refraction tone + copies',rainDynamicSceneCopyState.shotToneUpdate,sim)
     pcall(rainDynamicSceneCopyState.visorProbeCopy, sim)
+    rainDynamicSceneCopyState.smearUpdate(rainDynamicSceneCopyState,sim)
     local dropMeshParams = {
+        async = true,
         mesh = rainDynamicSurfaceMesh,
         transform = 'original',
         textures = {
@@ -12772,6 +16544,7 @@ float4 main(PS_IN pin)
                 or rainDynamicSceneCopyState.geometryShot
                 or rainDynamicSceneCopyState.canvas
                 or 'dynamic::hdr',
+            txDynamicOcclusion = false,
             txDynamicShotDepth =
                 rainDynamicSceneCopyState.shotWithDepth
                 and rainDynamicSceneCopyState.geometryShot
@@ -12783,7 +16556,8 @@ float4 main(PS_IN pin)
             txDynamicWeatherScreen =
                 (cfg.RUNTIME.RAIN_DYNAMIC_SMEAR_ENABLED
                     and cfg.RUNTIME.RAIN_DYNAMIC_SMEAR_USE_TEXTURE
-                    and rainDynamicSceneCopyState.smearTexturePath)
+                    and (rainDynamicSceneCopyState.smearBakeReady and rainDynamicSceneCopyState.smearBakeCanvas
+                        or rainDynamicSceneCopyState.smearTexturePath))
                 or rainDynamicSceneCopyState.weatherScreenCanvas
                 or 'dynamic::screen',
             txDynamicMicroPattern =
@@ -12793,7 +16567,9 @@ float4 main(PS_IN pin)
             txDynamicBirthMask =
                 rainDynamicSceneCopyState.birthMaskRead or false,
             txDynamicWaterTrail =
-                rainDynamicSceneCopyState.waterTrailComposite
+                rainDynamicSceneCopyState.productOptics or (cfg.RUNTIME.RAIN_PHYSICS_P3_FILM_PREVIEW and rainDynamicSceneCopyState.physicalFilmGPU
+                    and rainDynamicSceneCopyState.physicalFilmGPU.ready and rainDynamicSceneCopyState.physicalFilmGPU.optics)
+                or rainDynamicSceneCopyState.waterTrailComposite
                 or rainDynamicSceneCopyState.waterTrailRead or false,
         },
         values = {
@@ -12817,12 +16593,12 @@ float4 main(PS_IN pin)
             ),
 
             gDynamicDropMicroPatternEnabled =
-                cfg.RUNTIME.RAIN_DYNAMIC_MICRO_PATTERN_ENABLED
+                not rainDynamicSceneCopyState.productOptics and not cfg.RUNTIME.RAIN_PHYSICS_SI_PREVIEW and cfg.RUNTIME.RAIN_DYNAMIC_MICRO_PATTERN_ENABLED
                 and rainDynamicSceneCopyState.microPatternReady
                 and 1.0 or 0.0,
             gDynamicDropMicroDebug =
                 cfg.RUNTIME.RAIN_DYNAMIC_MICRO_LAYER_DEBUG and 1.0 or 0.0,
-            gDynamicDropMicroRain = math.max(0.0, math.min(1.0,
+            gDynamicDropMicroRain = (not rainDynamicSceneCopyState.productOptics and not cfg.RUNTIME.RAIN_PHYSICS_SI_PREVIEW and cfg.RUNTIME.RAIN_DYNAMIC_MICRO_LAYER_ENABLED and cfg.RUNTIME.RAIN_DYNAMIC_MICRO_PATTERN_ENABLED and 1 or 0)*math.max(0.0, math.min(1.0,
                 cfg.RUNTIME.RAIN_GPU_STATE_RAIN_OVERRIDE >= 0.0
                     and cfg.RUNTIME.RAIN_GPU_STATE_RAIN_OVERRIDE
                     or sim.rainIntensity or 0.0))
@@ -12862,7 +16638,7 @@ float4 main(PS_IN pin)
                 cfg.RUNTIME.RAIN_DYNAMIC_TRAIL_MASK_WIPE_STRENGTH,
             gDynamicDropTrailFilmEnabled =
                 cfg.RUNTIME.RAIN_DYNAMIC_TRAIL_MASK_ENABLED
-                and cfg.RUNTIME.RAIN_DYNAMIC_TRAIL_MASK_FILM_ENABLED
+                and not rainDynamicSceneCopyState.newTrailActive and cfg.RUNTIME.RAIN_DYNAMIC_TRAIL_MASK_FILM_ENABLED
                 and rainDynamicSceneCopyState.trailMaskRead
                 and 1.0 or 0.0,
             gDynamicDropTrailSkyCorrection =
@@ -12879,7 +16655,7 @@ float4 main(PS_IN pin)
                 / math.max(cfg.RUNTIME.RAIN_DYNAMIC_TRAIL_MASK_FILM_SECONDS or 1.0, 0.05),
             gDynamicDropTrailRidgeEnabled =
                 cfg.RUNTIME.RAIN_DYNAMIC_TRAIL_MASK_ENABLED
-                and cfg.RUNTIME.RAIN_DYNAMIC_TRAIL_MASK_RIDGE_ENABLED
+                and not rainDynamicSceneCopyState.newTrailActive and cfg.RUNTIME.RAIN_DYNAMIC_TRAIL_MASK_RIDGE_ENABLED
                 and rainDynamicSceneCopyState.trailMaskRead
                 and 1.0 or 0.0,
             gDynamicDropTrailRidgeOpacity =
@@ -12889,7 +16665,7 @@ float4 main(PS_IN pin)
             gDynamicDropMicroOpacity =
                 cfg.RUNTIME.RAIN_DYNAMIC_MICRO_LAYER_OPACITY,
             gDynamicDropWaterField =
-                cfg.RUNTIME.RAIN_DYNAMIC_BIRTH_MASK_ENABLED
+                rainDynamicSceneCopyState.productOptics and 1 or cfg.RUNTIME.RAIN_DYNAMIC_BIRTH_MASK_ENABLED
                 and cfg.RUNTIME.RAIN_DYNAMIC_WATER_FIELD_ENABLED
                 and rainDynamicSceneCopyState.birthMaskRead
                 and 1.0 or 0.0,
@@ -12955,9 +16731,9 @@ float4 main(PS_IN pin)
             gDynamicDropLargeWarpPx = cfg.RUNTIME.RAIN_DYNAMIC_WATER_LARGE_WARP_PIXELS,
             gDynamicDropLargeWarpCells = cfg.RUNTIME.RAIN_DYNAMIC_WATER_LARGE_WARP_CELLS,
             gDynamicDropLargeEdgeSoft = cfg.RUNTIME.RAIN_DYNAMIC_WATER_LARGE_EDGE_SOFT,
-            gDynamicDropSmearIntensity = rainDynamicSceneCopyState.smearUpdate(
+            gDynamicDropSmearIntensity = rainDynamicSceneCopyState.productOptics and 0 or rainDynamicSceneCopyState.smearUpdate(
                 rainDynamicSceneCopyState, sim),
-            gDynamicDropSmear = (cfg.RUNTIME.RAIN_DYNAMIC_SMEAR_ENABLED
+            gDynamicDropSmear = (not rainDynamicSceneCopyState.productOptics and not cfg.RUNTIME.RAIN_PHYSICS_SI_PREVIEW and cfg.RUNTIME.RAIN_DYNAMIC_SMEAR_ENABLED
                 and ((rainDynamicSceneCopyState.smearLevel or 0.0) > 0.001
                     or cfg.RUNTIME.RAIN_DYNAMIC_SMEAR_DEBUG > 0))
                 and 1.0 or 0.0,
@@ -12965,7 +16741,8 @@ float4 main(PS_IN pin)
             gDynamicDropSmearTexture = (cfg.RUNTIME.RAIN_DYNAMIC_SMEAR_USE_TEXTURE
                 and rainDynamicSceneCopyState.smearTexturePath)
                 and 1.0 or 0.0,
-            gDynamicDropSmearDebug = cfg.RUNTIME.RAIN_DYNAMIC_SMEAR_DEBUG,
+            gDynamicDropSmearBaked = rainDynamicSceneCopyState.smearBakeReady and 1.0 or 0.0,
+            gDynamicDropSmearDebug = rainDynamicSceneCopyState.productOptics and 0 or cfg.RUNTIME.RAIN_DYNAMIC_SMEAR_DEBUG,
             gDynamicDropSmearNoseEnabled = cfg.RUNTIME.RAIN_DYNAMIC_SMEAR_NOSE_EXCLUDE
                 and 1.0 or 0.0,
             gDynamicDropSmearNose = vec4(cfg.RUNTIME.RAIN_DYNAMIC_SMEAR_NOSE_U,
@@ -12978,7 +16755,7 @@ float4 main(PS_IN pin)
             gDynamicDropSmearMicroTurbid = cfg.RUNTIME.RAIN_DYNAMIC_SMEAR_MICRO_TURBID,
             gDynamicDropSmearDropTurbid = cfg.RUNTIME.RAIN_DYNAMIC_SMEAR_DROP_TURBID,
             gDynamicDropSmearTrailMix = cfg.RUNTIME.RAIN_DYNAMIC_SMEAR_TRAIL_MIX,
-            gDynamicDropImpactFilm = rainDynamicSceneCopyState.waterTrailComposite
+            gDynamicDropImpactFilm = not rainDynamicSceneCopyState.newTrailActive and rainDynamicSceneCopyState.waterTrailComposite
                 and 1.0 or 0.0,
             gDynamicDropSmearFilmMix = cfg.RUNTIME.RAIN_DYNAMIC_IMPACT_SHEET_SMEAR_MIX,
             gDynamicDropImpactWavePx = cfg.RUNTIME.RAIN_DYNAMIC_IMPACT_SHEET_WAVE_PX,
@@ -13032,7 +16809,7 @@ float4 main(PS_IN pin)
             gDynamicDropWaterToneRatioMax = cfg.RUNTIME.RAIN_DYNAMIC_WATER_TONE_RATIO_MAX,
             gDynamicDropWaterToneBgMip = cfg.RUNTIME.RAIN_DYNAMIC_WATER_TONE_BG_MIP,
             gDynamicDropHazeEnabled =
-                cfg.RUNTIME.RAIN_DYNAMIC_HAZE_ENABLED and 1.0 or 0.0,
+                not rainDynamicSceneCopyState.productOptics and not cfg.RUNTIME.RAIN_PHYSICS_SI_PREVIEW and cfg.RUNTIME.RAIN_DYNAMIC_HAZE_ENABLED and 1.0 or 0.0,
             gDynamicDropHazeMistCells = cfg.RUNTIME.RAIN_DYNAMIC_HAZE_MIST_CELLS,
             gDynamicDropHazeOrderCells =
                 cfg.RUNTIME.RAIN_DYNAMIC_HAZE_ORDER_CELLS,
@@ -13070,7 +16847,22 @@ float4 main(PS_IN pin)
                 cfg.RUNTIME.RAIN_DYNAMIC_WATER_FIELD_SHEET_EDGE_SOFT,
             gDynamicDropWFInvMaskSize = 1.0
                 / math.max(rainDynamicSceneCopyState.birthMaskSize or 2048, 1),
+            gDynamicDropOcclusionOn = 0.0,
+            gDynamicDropCameraForward = sim.cameraLook,
             gDynamicDropDepthOnly = 0.0,
+            gDynamicDropNewTrail=rainDynamicSceneCopyState.newTrailActive and 1 or 0,
+            gDynamicDropP3On=rainDynamicSceneCopyState.productOptics and 1 or cfg.RUNTIME.RAIN_PHYSICS_SI_PREVIEW and cfg.RUNTIME.RAIN_PHYSICS_P2_BIRTH_PREVIEW
+                and cfg.RUNTIME.RAIN_PHYSICS_P3_FILM_PREVIEW and rainDynamicSceneCopyState.physicalFilmGPU
+                and rainDynamicSceneCopyState.physicalFilmGPU.ready and 1 or 0,
+            gDynamicDropP3Grid=vec2(1024,256),
+            gDynamicDropP3OpticalGain=cfg.RUNTIME.RAIN_FILM_OPTICAL_GAIN,
+            gDynamicDropP3MaxPx=cfg.RUNTIME.RAIN_FILM_OPTICAL_MAX_PX,
+            gDynamicDropP3MicroMip=cfg.RUNTIME.RAIN_FILM_MICRO_MIP,
+            gDynamicDropP3Debug=cfg.RUNTIME.RAIN_FILM_DEBUG,
+            gDynamicDropNewTrailGradientD=cfg.RUNTIME.RAIN_NEW_TRAIL_GRADIENT_D,
+            gDynamicDropNewHeadGradientD=cfg.RUNTIME.RAIN_NEW_TRAIL_HEAD_GRADIENT_D,
+            gDynamicDropNewTrailRefractD=cfg.RUNTIME.RAIN_NEW_TRAIL_REFRACT_D,
+            gDynamicDropSurfaceDebug=cfg.RUNTIME.RAIN_DEBUG,
             gDynamicDropDepthExact =
                 cfg.RUNTIME.RAIN_DYNAMIC_DROP_DEPTH_OCCLUDE_MODE >= 2
                 and 1.0 or 0.0,
@@ -13079,18 +16871,44 @@ float4 main(PS_IN pin)
         },
         shader = rainDynamicDropShader.HLSL
     }
+    rainDynamicSceneCopyState.surface:bind(dropMeshParams)
+    dropMeshParams.shader=(cfg.RUNTIME.RAIN_DEBUG>6.5 and '#define RAIN_SURFACE_DEBUG 1\n' or '')
+        ..rainDynamicSceneCopyState.surface.shader..dropMeshParams.shader
     rainDynamicSceneCopyState.lastDropMeshParams = dropMeshParams
     local dynamicDrawn = false
-    local sceneStackOk = pcall(rainDynamicSceneCopyState.visorSceneStack, 'pre')
-    if not ((cfg.RUNTIME.RAIN_VISOR_OVERLAY_PROBE
+    local sceneStackOk,sceneStackResult = pcall(rainDynamicSceneCopyState.measure,'Glass pre',rainDynamicSceneCopyState.visorSceneStack,'pre')
+    if not sceneStackOk then rainDynamicSceneCopyState.visorLayer.err='Glass pre: '..tostring(sceneStackResult) end
+    sceneStackOk=sceneStackOk and sceneStackResult~=false
+    if sceneStackOk then   -- V-D0b (section 143): difference-layer background, after 'pre'
+        local okB,errB=pcall(rainDynamicSceneCopyState.measure,'Glass/V-D background',rainDynamicSceneCopyState.visorDefocusCaptureBg,drawViewKey)
+        if not okB then rainDynamicSceneCopyState.visorDefocus.status='V-D0 background error: '..tostring(errB) end
+    end
+    if not cfg.RUNTIME.RAIN_DYNAMIC_DROP_DEPTH_OFF and not cfg.RUNTIME.RAIN_DYNAMIC_DROP_UV_DEBUG then
+        rainDynamicSceneCopyState.measure('Rain occlusion',rainDynamicSceneCopyState.rainOcclusionUpdate)
+        dropMeshParams.textures.txDynamicOcclusion=rainDynamicSceneCopyState.rainOcclusion
+        dropMeshParams.values.gDynamicDropOcclusionOn=rainDynamicSceneCopyState.rainOcclusionReady and 1 or 0
+    end
+    -- Captures/stack draws change state; set it at the actual rain submission.
+    render.setCullMode(render.CullMode.None)
+    render.setDepthMode((cfg.RUNTIME.RAIN_DYNAMIC_DROP_DEPTH_OFF or cfg.RUNTIME.RAIN_DYNAMIC_DROP_UV_DEBUG)
+        and render.DepthMode.Off or render.DepthMode.ReadOnly)
+    render.setBlendMode(render.BlendMode.BlendAccurate)
+    local rainEditor=rainDynamicSceneCopyState.e1SourceEditor('GLASS_RAINFX')
+    if (not rainEditor or rainEditor.visible~=false)
+        and (cfg.RUNTIME.RAIN_DYNAMIC_DROP_DEPTH_OFF or cfg.RUNTIME.RAIN_DYNAMIC_DROP_UV_DEBUG
+            or rainDynamicSceneCopyState.rainOcclusionReady)
+        and not ((cfg.RUNTIME.RAIN_VISOR_OVERLAY_PROBE
             and cfg.RUNTIME.RAIN_VISOR_OVERLAY_PROBE_HIDE_SCENE)
             or cfg.RUNTIME.RAIN_VISOR_OVERLAY) then
-        dynamicDrawn = render.mesh(dropMeshParams)
+        local okColour,colourResult=pcall(rainDynamicSceneCopyState.measure,'Rain colour',render.mesh,dropMeshParams)
+        dynamicDrawn=okColour and colourResult or false
+        local vd=rainDynamicSceneCopyState.visorDefocus;vd.afterBg=(vd.afterBg or 0)+1   -- section 179
+        if not okColour then rainDynamicSceneCopyState.rainDrawError='Rain colour: '..tostring(colourResult) end
     end
     -- s53: glass in front of the rain (GLASS_EXT band, GLASS_INT), before
     -- the drop depth pass so the same-surface GLASS_EXT is not rejected.
     if sceneStackOk then
-        local okPost, errPost = pcall(rainDynamicSceneCopyState.visorSceneStack, 'post')
+        local okPost, errPost = pcall(rainDynamicSceneCopyState.measure,'Glass post',rainDynamicSceneCopyState.visorSceneStack,'post')
         if not okPost then rainDynamicSceneCopyState.visorLayer.err = tostring(errPost) end
     end
     -- Depth occlusion pass (docs/RAINFX_IMPACT_SPLASH.md §7): same mesh and
@@ -13102,15 +16920,31 @@ float4 main(PS_IN pin)
         dropMeshParams.values.gDynamicDropDepthOnly = 1.0
         render.setBlendMode(render.BlendMode.AlphaBlend)
         render.setDepthMode(render.DepthMode.Normal)
-        render.mesh(dropMeshParams)
+        local colourShader=dropMeshParams.shader
+        if cfg.RUNTIME.RAIN_DYNAMIC_DROP_DEPTH_OCCLUDE_MODE>=2 then
+            dropMeshParams.shader='#define RAIN_DEPTH_ONLY 1\n'..colourShader
+        end
+        local okDepth,depthResult=pcall(rainDynamicSceneCopyState.measure,'Rain depth',render.mesh,dropMeshParams)
+        if not okDepth then rainDynamicSceneCopyState.rainDrawError='Rain depth: '..tostring(depthResult) end
+        dropMeshParams.shader=colourShader
         dropMeshParams.values.gDynamicDropDepthOnly = 0.0
         render.setDepthMode(render.DepthMode.ReadOnly)
         render.setBlendMode(render.BlendMode.BlendAccurate)
+    end
+    -- V-D0 (section 142): whole-visor defocus, last on this path too
+    if sceneStackOk then
+        local okV,errV=pcall(rainDynamicSceneCopyState.measure,'Glass/V-D defocus',rainDynamicSceneCopyState.visorDefocusDraw,drawViewKey)
+        if not okV then rainDynamicSceneCopyState.visorDefocus.status='V-D0 error: '..tostring(errV) end
+        -- R-1' (TRAIL_REVIEW3 section 215): E7 reflection composite after V-D
+        local co=rainDynamicSceneCopyState.cachedOptics
+        local okE,errE=pcall(co.drawDeferred,co)
+        if not okE then co.error='Optics composite (after V-D): '..tostring(errE) end
     end
     if cfg.RUNTIME.RAIN_DYNAMIC_DROP_DRAW_AT_SMOKE_DEBUG
         and dynamicDrawn
     then
         rainDynamicSceneCopyState.lastSmokeDrawFrame = sim.frame
+        rainDynamicSceneCopyState.lastSmokeDrawViewKey = drawViewKey
     end
 
     rainDynamicSurfaceMesh:setVisible(false, false)
@@ -13134,6 +16968,9 @@ float4 main(PS_IN pin)
         rainDynamicManualDrawLogged = true
     end
 end)
+render.on(cfg.RUNTIME.RAIN_DYNAMIC_DROP_DRAW_AT_SMOKE_DEBUG and 'main.smoke'
+    or (cfg.RUNTIME.RAIN_DYNAMIC_DROP_DRAW_AT_TRACK and 'main.track.transparent' or 'main.root.transparent'),
+    rainDynamicSceneCopyState.glassFallback)
 
 
 render.on('main.track.transparent', function()
@@ -13200,6 +17037,8 @@ render.on('main.track.transparent', function()
     end
 
 
+    local rainEditor=rainDynamicSceneCopyState.e1SourceEditor('GLASS_RAINFX')
+    if (rainEditor and rainEditor.visible==false) or not rainDynamicSceneCopyState.surface:validate() then return end
     if not rainTargetMesh
         or #rainTargetMesh == 0 then
         return
@@ -13353,11 +17192,15 @@ render.on('main.track.transparent', function()
 
             txRainSurfaceNormal =
                 textureRainSurfaceNormal,
+            txRainDu=appFolder..'/texture/RAIN_GEOMETRY/du.dds',
+            txRainDv=appFolder..'/texture/RAIN_GEOMETRY/dv.dds',
 
         },
 
         values = {
             gRainDebug = cfg.RUNTIME.RAIN_DEBUG,
+            gRainMetersPerUnit=rainDynamicSceneCopyState.surface:unit(),
+            gRainReferencePerMM=cfg.RUNTIME.RAIN_GPU_STATE_PHYSICAL_DIAMETER_UV_PER_MM,
 
             gRainStateCount =
                 cfg.RUNTIME.RAIN_GPU_STATE_MODE == 4
@@ -13400,6 +17243,9 @@ render.on('main.track.transparent', function()
             gRainStatePhysicalDiameterUVPerMM =
                 cfg.RUNTIME.RAIN_GPU_STATE_PHYSICAL_DIAMETER_UV_PER_MM,
 
+            gRainStatePhysicalRadiusUVPerMM = 
+                cfg.RUNTIME.RAIN_GPU_STATE_PHYSICAL_DIAMETER_UV_PER_MM / 2,
+
             gRainObjectToWorld =
                 startingTransform,
 
@@ -13409,7 +17255,7 @@ render.on('main.track.transparent', function()
         },
 
         shader = 
-            rainShader.HLSL
+            rainDynamicSceneCopyState.surface.shader..rainShader.HLSL
 
             -- shader = [[
             --     float4 main(PS_IN pin) {
@@ -13431,7 +17277,10 @@ end)
 ------------------------------------------------------------
 
 local function initializeScene()
-
+    local startup=rainDynamicSceneCopyState
+    if startup.sceneLoadPending then return false end
+    if startup.sceneLoadError then return false end
+    if not startup.sceneTreeReady then
 
     --------------------------------------------------------
     -- carsRoot
@@ -13573,13 +17422,27 @@ local function initializeScene()
     -- Load KN5
     --------------------------------------------------------
 
-    visor =
-        axisRollNode:loadKN5({
-
-            filename = cfg.RUNTIME.MODEL_PATH,
-
-            forceRenderableOn = true
-        })
+    startup.sceneTreeReady=true
+    end
+    if not visor then
+        startup.sceneLoadPending=true;startup.sceneLoadStarted=os.preciseClock()
+        startup.sceneLoadStatus='Loading visor KN5 asynchronously'
+        local owner=axisRollNode
+        owner:loadKN5Async({filename=cfg.RUNTIME.MODEL_PATH,forceRenderableOn=true},function(err,loaded)
+            if axisRollNode~=owner then if loaded then loaded:dispose() end;return end
+            startup.sceneLoadPending=false
+            startup.sceneLoadMS=(os.preciseClock()-startup.sceneLoadStarted)*1000
+            if err or not loaded then
+                startup.sceneLoadError=tostring(err or 'No model returned')
+                startup.sceneLoadStatus='KN5 load failed: '..startup.sceneLoadError
+                ac.warn(appNameDebug..' '..startup.sceneLoadStatus);return
+            end
+            visor=loaded;visor:setVisible(false,false)
+            startup.sceneLoadStatus='KN5 ready; applying saved profile/materials'
+            ac.log(appNameDebug..' Async KN5 ready in '..string.format('%.1f ms',startup.sceneLoadMS))
+        end)
+        return false
+    end
 
 
     if visor and cfg.RUNTIME.RAIN_VISOR_MOTION_STENCIL >= 0.0 then
@@ -13630,7 +17493,7 @@ local function initializeScene()
             -- binding target mesh for RainFX
             --------------------------------------------------------
 
-            if editor.id == 'OVRGLASSRAINFX' then
+            if editor.meshName == 'GLASS_RAINFX' then
                 rainTargetMesh = editor.targetMesh 
             end
 
@@ -13683,6 +17546,7 @@ local function initializeScene()
 
     applyActiveProfileToRuntime()
 
+    rainDynamicSceneCopyState.materialSettings:load()
 
     --------------------------------------------------------
     -- Apply initial transforms
@@ -13694,6 +17558,7 @@ local function initializeScene()
 
 
     initialized = true
+    startup.sceneLoadStatus='Visor ready'
 
 
     ac.log(
@@ -14208,7 +18073,7 @@ local function initShaders()
                 end
             end
             if source and #source > 0 then
-                shader.HLSL = source
+                shader.HLSL = '#line 1 "RealVisor/'..shader.ID..'.hlsl"\n'..source
                 shader.LOADED = true
                 shader.RETRY_LOGGED = false
                 ac.log(appNameDebug .. ' SHADER LOADED: ' .. shader.ID
@@ -14303,6 +18168,7 @@ rainDynamicSceneCopyState.visorClearMotion = function()
 end
 
 render.on('main.track.opaque', function()
+    if (rainDynamicSceneCopyState.offscreenCaptureActive or 0)>0 then return end
     if not visor or activeEnableMode ~= 1 or not cameraAnchor then
         return
     end
@@ -14363,6 +18229,13 @@ end)
 ------------------------------------------------------------
 
 function script.update(dt)
+    -- Close any previous/aborted frame before early returns or model reloads.
+    rainDynamicSceneCopyState.nativeCaptureHide()
+    if rainDynamicSurfaceMesh then rainDynamicSurfaceMesh:setVisible(false,false);rainDynamicSurfaceMesh:setShadows(false) end
+    rainDynamicSceneCopyState.materialSettings:flush()
+    rainDynamicSceneCopyState.physicsInputsUpdate()
+    rainDynamicSceneCopyState.rainfx2Arbitrate()
+    rainDynamicSceneCopyState.rainfx2Lifecycle()   -- LIFE-1
 
     --------------------------------------------------------
     -- Initialize
@@ -14374,6 +18247,7 @@ function script.update(dt)
 
         return
     end
+
 
     
     --------------------------------------------------------
@@ -14460,6 +18334,21 @@ function script.update(dt)
         rainDynamicSceneCopyState.visorClearMotion()
     end
 
+    -- Hide native DUMMY sheets before engine render-list/shadow preparation,
+    -- independently of whether cached optics is enabled. Explicit draws scope
+    -- visibility to their callback and restore this hidden state afterward.
+    local customStack=cfg.RUNTIME.RAIN_VISOR_LAYER and (cfg.RUNTIME.RAIN_VISOR_OVERLAY
+        or cfg.RUNTIME.RAIN_VISOR_SCENE_STACK)
+    rainDynamicSceneCopyState.visorLayerSceneHide(customStack or false)
+    local state=rainDynamicSceneCopyState
+    state.nativeGlassState=state.nativeGlassState or dofile(appFolder..'/native_glass_state.lua')({
+        editor=function(name) return state.visorLayerEditor(name) end,runtime=cfg.RUNTIME,
+        dirty=function() state.materialSettings:markDirty() end})
+    state.nativeGlassState:update() -- before engine sun-shadow list preparation
+
+    -- After camera tracking, offset, motion and calibration. Engine world-matrix
+    -- updates follow this callback; enabling only at onSceneReady is too late.
+    rainDynamicSceneCopyState.nativeCapturePrepare()
 end
 
 
@@ -14522,6 +18411,7 @@ local function drawFloatParam(editor, label, paramName, fmt)
 
             entry.value = 
             numberValue
+            entry.edited = true
         end
     end
 
@@ -14560,6 +18450,7 @@ local function drawBoolParam(editor, label, paramName)
 
         entry.value = 
         not entry.value
+        entry.edited = true
     end
 end
 
@@ -14586,6 +18477,7 @@ local function drawVec2Param(editor, labelX, labelY, paramName, minV, maxV, fmt)
 
     if changedX then
         entry.value.x = nx
+        entry.edited = true
     end
 
 
@@ -14604,6 +18496,7 @@ local function drawVec2Param(editor, labelX, labelY, paramName, minV, maxV, fmt)
 
     if changedY then
         entry.value.y = ny
+        entry.edited = true
     end
 end
 
@@ -14619,13 +18512,13 @@ local function drawVec3Param(editor, label, paramName, minV, maxV, fmt)
     ui.text(label)
 
     local nx, cx = ui.slider(label .. ' R', entry.value.x, minV, maxV, fmt or '%.3f')
-    if cx then entry.value.x = nx end
+    if cx then entry.value.x = nx;entry.edited = true end
 
     local ny, cy = ui.slider(label .. ' G', entry.value.y, minV, maxV, fmt or '%.3f')
-    if cy then entry.value.y = ny end
+    if cy then entry.value.y = ny;entry.edited = true end
 
     local nz, cz = ui.slider(label .. ' B', entry.value.z, minV, maxV, fmt or '%.3f')
-    if cz then entry.value.z = nz end
+    if cz then entry.value.z = nz;entry.edited = true end
 end    
 
 
@@ -14790,30 +18683,56 @@ local function drawMaterialEditorWindow(editor)
             )
 
         else
+            -- section 176: a mesh whose material was replaced by our runtime shader (E-1 CSP cloth) no longer uses the
+            -- legacy KN5 parameters: hide them and say so, instead of sliders that change nothing
+            local co0 = rainDynamicSceneCopyState.cachedOptics
+            local replaced = co0 and co0.legacyReplaced and co0:legacyReplaced(editor.meshName)
+            if replaced then
+                ui.textWrapped('Legacy KN5 material parameters hidden: ' .. replaced
+                    .. '. They have no effect while it is active; edit the material block below.')
+            else
+                drawMaterialParameters(
+                    editor
+                )
+            end
+        end
 
-
-            drawMaterialParameters(
-                editor
-            )
+        -- section 175: housing meshes (band / fabric / balaclava) show the common housing lighting and their own
+        -- material keys here instead of in the INT_FX glass editor
+        local co = rainDynamicSceneCopyState.cachedOptics
+        if not overlayItem and co and co.isHousingMesh and co:isHousingMesh(editor.meshName) then
+            ui.separator()
+            local okH, errH = pcall(co.housingUI, co, editor.meshName)
+            if not okH then ui.textWrapped('Housing UI error: ' .. tostring(errH)) end
         end
 
 
         ui.separator()
 
 
+        -- section 176: with the legacy parameters replaced, Refresh only saves (pushing the legacy KN5 values would write
+        -- e.g. ksDiffuse = the E-1 brightness) and "Reload from material" is not offered
+        local coL = rainDynamicSceneCopyState.cachedOptics
+        local legacyOff = not overlayItem and coL and coL.legacyReplaced and coL:legacyReplaced(editor.meshName)
         if ui.button('Refresh') 
             or materialInputApplyRequested then
 
                 materialInputApplyRequested = false
-                applyMaterialParams(editor)
+                if legacyOff then
+                    rainDynamicSceneCopyState.materialSettings:save(false)
+                elseif rainDynamicSceneCopyState.materialSettings:applyEditor(editor) then
+                    rainDynamicSceneCopyState.materialSettings:save(false)
+                end
         end
 
 
-        ui.sameLine(0, 15)
+        if not legacyOff then
+            ui.sameLine(0, 15)
 
-        if ui.button('Reload from material') then
+            if ui.button('Reload from material') then
 
-            loadMaterialParams(editor)
+                loadMaterialParams(editor)
+            end
         end
 
 
@@ -14833,6 +18752,13 @@ local function drawMaterialEditorWindow(editor)
         if editor.lastError then
             ui.text('Last error: ' .. editor.lastError)
         end
+        ui.separator()
+        if ui.button('Apply & save all materials') then
+            rainDynamicSceneCopyState.materialSettings:save(true)
+        end
+        if rainDynamicSceneCopyState.materialSettings.status then
+            ui.textWrapped(rainDynamicSceneCopyState.materialSettings.status)
+        end
 
         -- s56 fix: every successful beginPopup needs endPopup (it was
         -- missing, which broke the popup and the window after it opened).
@@ -14848,14 +18774,241 @@ end
 
 -- RainFX UI: callbacks keep local variables isolated and only draw open panels.
 rainDynamicSceneCopyState.rainUIPanels = {}
+-- Product entry uses the existing docs symlink; no missing root module deployment.
+rainDynamicSceneCopyState.s282ProductUI=function()
+    local st=rainDynamicSceneCopyState
+    if not st.productPreview and not st.productError then
+        local ok,result=pcall(function()
+            return dofile(appFolder..'/docs/runtime/s282/rain_product_host.lua')({folder=appFolder,
+                live=function()return {runtime=cfg.RUNTIME,surface=st.surface,mesh=rainTargetMesh,
+                    count=rainStateCountForMode(),configuredScale=activeScale,appliedScale=lastScale}end})
+        end)
+        if ok then st.productPreview=result else st.productError=tostring(result) end
+    end
+    if st.productPreview then st.productPreview:ui() end
+    if st.productError then ui.textWrapped('Physical RainFX: '..st.productError) end
+    ui.separator()
+end
+rainDynamicSceneCopyState.rainUIPanels['physics_inputs']=function()
+    local st=rainDynamicSceneCopyState
+    st.s282ProductUI()
+    st.physicsInputsUpdate()
+    if st.physicsInputsError then ui.textWrapped(st.physicsInputsError);return end
+    local p,u=st.physicsInputs,st.physicsUnits
+    if not p or not p.intensity then ui.text('Waiting for weather inputs');return end
+    if ui.checkbox('toggle RAIN_GPU_STATE_LIFECYCLE_LOG',cfg.RUNTIME.RAIN_GPU_STATE_LIFECYCLE_LOG) then
+        cfg.RUNTIME.RAIN_GPU_STATE_LIFECYCLE_LOG=not cfg.RUNTIME.RAIN_GPU_STATE_LIFECYCLE_LOG
+    end
+    if ui.checkbox('toggle RAIN_DYNAMIC_BIRTH_MASK_LOG',cfg.RUNTIME.RAIN_DYNAMIC_BIRTH_MASK_LOG) then
+        cfg.RUNTIME.RAIN_DYNAMIC_BIRTH_MASK_LOG=not cfg.RUNTIME.RAIN_DYNAMIC_BIRTH_MASK_LOG
+    end
+    ui.text('P0: independent weather and unit validation')
+    ui.text('Read-only observer. Display scaling, Smear and impact film do not feed these inputs.')
+    ui.text(string.format('I %.6f (%s)  raw %s  liquid I %.6f',p.intensity,p.sources.intensity,
+        tostring(p.rawIntensity),p.liquidIntensity))
+    ui.text(string.format('Types %s -> %s  transition %.3f  liquid fraction %.3f',
+        tostring(p.currentType),tostring(p.upcomingType),p.transition,p.liquidFraction))
+    ui.text(string.format('Track wetness %.4f (%s)  puddles %.4f (%s)',
+        p.trackWetness,p.sources.trackWetness,p.trackWater,p.sources.trackWater))
+    ui.text('Track values are not visor water or a measured spray flux.')
+    ui.text(string.format('RH %.4f (%s)  T %.2f C (%s)  p %.1f Pa (%s)',
+        p.humidity,p.sources.humidity,p.temperatureC,p.sources.temperature,p.pressurePa,p.sources.pressure))
+    ui.text(string.format('Dew point %s C  air density estimate %.4f kg/m^3',
+        p.dewPointC and string.format('%.2f',p.dewPointC) or 'unknown',p.airDensity))
+    ui.text(p.dewPointStatus..'; no condensation is generated')
+    ui.separator()
+    ui.text(string.format('World wind (%.3f, %.3f, %.3f) m/s  valid=%s',
+        p.windX,p.windY,p.windZ,tostring(p.windValid)))
+    ui.text(string.format('Car %.2f km/h  relative air (%.3f, %.3f, %.3f) m/s',
+        p.carSpeedMS*3.6,p.airX,p.airY,p.airZ))
+    ui.text(string.format('Raw car G (%.5f, %.5f, %.5f)  valid=%s',
+        p.carGx,p.carGy,p.carGz,tostring(p.carGValid)))
+    ui.text(string.format('World raw G x 9.80665 (%.4f, %.4f, %.4f) m/s^2  basis=%s',
+        p.rawWorldAccelerationX,p.rawWorldAccelerationY,p.rawWorldAccelerationZ,tostring(p.basisValid)))
+    ui.text(string.format('Stationary samples %d  mean car G (%.5f, %.5f, %.5f)',
+        p.stationaryCount,p.stationaryGx,p.stationaryGy,p.stationaryGz))
+    ui.text('Gravity convention: '..p.gravityConvention..'; rotation units: '..p.rotationUnits)
+    ui.text(string.format('Inertial acceleration (%.4f, %.4f, %.4f) m/s^2  verified=%s',
+        p.inertiaX,p.inertiaY,p.inertiaZ,tostring(p.inertiaVerified)))
+    ui.text('Observed G excludes gravity. Inertia reverses raw world acceleration; gravity is added separately.')
+    if ui.button('Reset stationary samples') then p:resetStationary() end
+    ui.sameLine()
+    if ui.button('Log input snapshot') then ac.log(appNameDebug..' '..p:format()) end
+    ui.separator()
+    ui.text(string.format('Invalid/capped input masks: %d / %d  updates=%d  solid enums=%s',
+        p.invalidMask,p.clampedMask,p.updates,tostring(p.solidEnumAvailable)))
+    ui.text(string.format('Legacy calibration: 4096x1024 U=%.9f/mm  %.3f px/mm',
+        cfg.RUNTIME.RAIN_GPU_STATE_PHYSICAL_DIAMETER_UV_PER_MM,
+        cfg.RUNTIME.RAIN_GPU_STATE_PHYSICAL_DIAMETER_UV_PER_MM*4096))
+    if st.surface.ready then
+        local a,b,c=st.surface:metric(.5,-.5)
+        if a then
+            local x,y,area=u.metricCalibration(a,b,c,st.surface.scale,4096,1024)
+            if x then ui.text(string.format('KN5 centre metric: U %.3f px/mm  V %.3f px/mm  cell %.6f mm^2',x,y,area)) end
+        else ui.text('KN5 centre sample is outside the supported rain surface') end
+    else ui.text('KN5 metric is awaiting geometry/hash validation') end
+    ui.text('Local metric can differ from the nominal 6 px/mm; physical/visual transform separation is P1.')
+    ui.separator()
+    local v=u.volumeMM3(1.15);local radius=u.contactRadiusMM(v,90)
+    ui.text(string.format('20 C reference: D_eq 1.15 mm -> V %.4f mm^3, mass %.4f mg, contact D %.4f mm (theta=90)',
+        v,u.massKG(v)*1e6,radius*2))
+    ui.text('Reference geometry only; contact angles and aerodynamic exposure still require calibration.')
+    ui.separator()
+    ui.text('P1 SI motion preview: volume/contact-force transport. P2 birth is a separate opt-in preview below.')
+    if ui.checkbox('Enable P1 SI motion preview',cfg.RUNTIME.RAIN_PHYSICS_SI_PREVIEW) then
+        if cfg.RUNTIME.RAIN_PHYSICS_SI_PREVIEW or cfg.RUNTIME.RAIN_GPU_HEADS then
+            cfg.RUNTIME.RAIN_PHYSICS_SI_PREVIEW=not cfg.RUNTIME.RAIN_PHYSICS_SI_PREVIEW
+            if not cfg.RUNTIME.RAIN_PHYSICS_SI_PREVIEW then
+                cfg.RUNTIME.RAIN_PHYSICS_P2_BIRTH_PREVIEW=false;cfg.RUNTIME.RAIN_PHYSICS_P3_FILM_PREVIEW=false
+            end
+            st.siUIError=nil
+        else st.siUIError='P1 preview requires GPU heads enabled' end
+    end
+    if st.siUIError then ui.text(st.siUIError) end
+    ui.text('Switching resets rain state. Preview omits Smear, local film, legacy trails/wipes/splashes/micro/haze.')
+    ui.text('P1 uses the legacy birth-size profile; P2 uses estimated airborne DSD/retained volume. Theta is provisional and uniform.')
+    ui.text('Water properties use the 20 C reference in this preview; weather-dependent properties are next.')
+    st.rainUISlider('Display diameter gain (render only)','RAIN_PHYSICS_DISPLAY_DIAMETER_GAIN',.1,2,'%.3f')
+    st.rainUISlider('Contact angle (degrees)','RAIN_PHYSICS_CONTACT_ANGLE_DEG',30,150,'%.1f')
+    st.rainUISlider('Local air fraction (estimated)','RAIN_PHYSICS_LOCAL_AIR_FRACTION',0,1,'%.3f')
+    st.rainUISlider('Viscous shape coefficient','RAIN_PHYSICS_VISCOUS_SHAPE',1,300,'%.1f')
+    st.rainUISlider('Attached cap drag coefficient','RAIN_PHYSICS_ATTACHED_CD',0,3,'%.2f')
+    st.rainUISlider('Static hysteresis span: bare (deg)','RAIN_PHYSICS_STATIC_SPAN_BARE_DEG',0,60,'%.1f')
+    st.rainUISlider('Static hysteresis span: coat (deg)','RAIN_PHYSICS_STATIC_SPAN_COAT_DEG',0,60,'%.1f')
+    st.rainUISlider('Dynamic hysteresis span: bare (deg)','RAIN_PHYSICS_DYNAMIC_SPAN_BARE_DEG',0,60,'%.1f')
+    st.rainUISlider('Dynamic hysteresis span: coat (deg)','RAIN_PHYSICS_DYNAMIC_SPAN_COAT_DEG',0,60,'%.1f')
+    local responseRadius=u.contactRadiusMM(v,cfg.RUNTIME.RAIN_PHYSICS_CONTACT_ANGLE_DEG or 90)
+    local responseDrag=(cfg.RUNTIME.RAIN_PHYSICS_VISCOUS_SHAPE or 80)*u.viscosity*responseRadius*2*.001
+    ui.text(string.format('20 C reference D_eq=1.15 mm: viscous m/c %.3f ms (excludes aerodynamic/contact transients)',
+        u.massKG(v)/math.max(responseDrag,1e-20)*1000))
+    ui.separator()
+    if ui.checkbox('Enable P2 physical birth preview',cfg.RUNTIME.RAIN_PHYSICS_P2_BIRTH_PREVIEW) then
+        if cfg.RUNTIME.RAIN_PHYSICS_P2_BIRTH_PREVIEW then
+            cfg.RUNTIME.RAIN_PHYSICS_P2_BIRTH_PREVIEW=false;cfg.RUNTIME.RAIN_PHYSICS_P3_FILM_PREVIEW=false;st.siUIError=nil
+        elseif cfg.RUNTIME.RAIN_PHYSICS_SI_PREVIEW and cfg.RUNTIME.RAIN_GPU_HEADS and cfg.RUNTIME.RAIN_GPU_STATE_LIFECYCLE
+            and (cfg.RUNTIME.RAIN_GPU_STATE_MODE==3 or cfg.RUNTIME.RAIN_GPU_STATE_MODE==6) then
+            cfg.RUNTIME.RAIN_PHYSICS_P2_BIRTH_PREVIEW=not cfg.RUNTIME.RAIN_PHYSICS_P2_BIRTH_PREVIEW
+            st.siUIError=nil
+        else st.siUIError='P2 requires P1 SI preview, GPU heads and lifecycle mode 3 or 6' end
+    end
+    if cfg.RUNTIME.RAIN_PHYSICS_P2_BIRTH_PREVIEW then
+        ui.text('P2 starts empty and resets the rain/budget banks. Material retention/impact flow are estimated.')
+        ui.text('Supply uses physical rate/area/incidence; legacy density/occupancy/respawn-gap controls do not feed P2.')
+        ui.text(cfg.RUNTIME.RAIN_PHYSICS_P3_FILM_PREVIEW
+            and 'P3 places new film/micro/capacity water spatially; historical reserve totals are not injected.'
+            or 'Film/micro/capacity reserves are recorded but not rendered until P3. No legacy local impact film.')
+        st.rainUISlider('P2 display scale (render only)','RAIN_BIRTH_DISPLAY_SCALE',.05,2,'%.3f')
+        st.rainUISlider('Estimated source exposure','RAIN_BIRTH_EXPOSURE',0,1,'%.3f')
+        st.rainUISlider('Estimated incident-air fraction','RAIN_BIRTH_INCIDENT_AIR_FRACTION',0,1,'%.3f')
+        st.rainUISlider('Tangent impulse fraction','RAIN_BIRTH_TANGENT_IMPULSE_FRACTION',0,1,'%.3f')
+        st.rainUISlider('Minimum persistent airborne D (mm)','RAIN_BIRTH_MIN_PERSISTENT_MM',.05,1,'%.3f')
+        st.rainUISlider('Manual local wet-state override (not track)','RAIN_BIRTH_WET_OVERRIDE',0,1,'%.3f')
+        if ui.checkbox('Reverse outward normal (calibration)',cfg.RUNTIME.RAIN_BIRTH_NORMAL_REVERSED) then
+            cfg.RUNTIME.RAIN_BIRTH_NORMAL_REVERSED=not cfg.RUNTIME.RAIN_BIRTH_NORMAL_REVERSED
+        end
+        if st.physicalBirthGPU then
+            if st.physicalBirthGPU.assetError then ui.textWrapped(st.physicalBirthGPU.assetError) end
+            ui.text(string.format('P2 physical area %.5f m^2; published ticks %d; pending=%s',
+                st.physicalBirthGPU.localAreaM2*st.surface.scale^2,st.physicalBirthGPU.tick,tostring(st.physicalBirthGPU.pending)))
+            if ui.button('Log P2 actual GPU budget') then st.physicalBirthGPU:logBudget() end
+        end
+    end
+    ui.separator()
+    if ui.checkbox('Enable P3 conserved film preview',cfg.RUNTIME.RAIN_PHYSICS_P3_FILM_PREVIEW) then
+        if cfg.RUNTIME.RAIN_PHYSICS_P3_FILM_PREVIEW then cfg.RUNTIME.RAIN_PHYSICS_P3_FILM_PREVIEW=false;st.siUIError=nil
+        elseif cfg.RUNTIME.RAIN_PHYSICS_SI_PREVIEW and cfg.RUNTIME.RAIN_PHYSICS_P2_BIRTH_PREVIEW
+            and cfg.RUNTIME.RAIN_GPU_HEADS and cfg.RUNTIME.RAIN_GPU_STATE_LIFECYCLE
+            and (cfg.RUNTIME.RAIN_GPU_STATE_MODE==3 or cfg.RUNTIME.RAIN_GPU_STATE_MODE==6) then
+            cfg.RUNTIME.RAIN_PHYSICS_P3_FILM_PREVIEW=true;st.siUIError=nil
+        else st.siUIError='P3 requires P1/P2 previews, GPU heads and lifecycle mode 3 or 6' end
+    end
+    if cfg.RUNTIME.RAIN_PHYSICS_P3_FILM_PREVIEW then
+        ui.textWrapped('P3 resets water. Spatial incident film/micro and same-frame trail use actual mm3. P4 adds film transport; P4b can return localized excess pools to P1 heads.')
+        if ui.checkbox('Enable P4 conservative transport preview (resets water)',cfg.RUNTIME.RAIN_PHYSICS_P4_TRANSPORT_PREVIEW) then
+            cfg.RUNTIME.RAIN_PHYSICS_P4_TRANSPORT_PREVIEW=not cfg.RUNTIME.RAIN_PHYSICS_P4_TRANSPORT_PREVIEW
+        end
+        if cfg.RUNTIME.RAIN_PHYSICS_P4_TRANSPORT_PREVIEW then
+            st.rainUISlider('Estimated film air skin friction Cf','RAIN_FILM_FLOW_CF',0,.03,'%.4f')
+            ui.textWrapped('P4 donor flux is limited at Courant 0.8; high speeds can be numerically slowed. Check limiter log. Broad film pressure/inertia transport remains unresolved.')
+            if ui.checkbox('Enable P4b localized pool return (resets water)',cfg.RUNTIME.RAIN_PHYSICS_P4_POOL_PREVIEW) then
+                cfg.RUNTIME.RAIN_PHYSICS_P4_POOL_PREVIEW=not cfg.RUNTIME.RAIN_PHYSICS_P4_POOL_PREVIEW
+            end
+            if cfg.RUNTIME.RAIN_PHYSICS_P4_POOL_PREVIEW then
+                ui.textWrapped('P4b transfers isolated full-coverage peaks into free P1 slots. Uniform sheets/ridges remain film. Returned pools start at rest. View 4 marks returns in the last published step; poolReturned logs cumulative internal mm3.')
+            end
+            if st.physicalFilmGPU and ui.button('Log P4 transport limiter') then st.physicalFilmGPU:logFlow() end
+        end
+        st.rainUISlider('Estimated trail coefficient: bare','RAIN_FILM_DEPOSIT_BARE',0,1,'%.3f')
+        st.rainUISlider('Estimated trail coefficient: coat','RAIN_FILM_DEPOSIT_COAT',0,1,'%.3f')
+        st.rainUISlider('Minimum trail speed (mm/s)','RAIN_FILM_MIN_SPEED_MM_S',0,20,'%.2f')
+        st.rainUISlider('Shear width gain','RAIN_FILM_SHEAR_WIDEN',0,2,'%.2f')
+        st.rainUISlider('Estimated dry evaporation (um/s)','RAIN_FILM_EVAP_DRY_UM_S',0,1,'%.3f')
+        st.rainUISlider('Micro coalescence height (um, bare)','RAIN_FILM_MICRO_JOIN_UM',1,100,'%.1f')
+        st.rainUISlider('Fully wet impact height (um)','RAIN_FILM_WET_HEIGHT_UM',1,100,'%.1f')
+        st.rainUISlider('Film optical gain (render only)','RAIN_FILM_OPTICAL_GAIN',0,3,'%.2f')
+        st.rainUISlider('Film displacement limit (screen px)','RAIN_FILM_OPTICAL_MAX_PX',0,64,'%.1f')
+        st.rainUISlider('Micro scattering mip (render only)','RAIN_FILM_MICRO_MIP',0,5,'%.2f')
+        st.rainUISlider('P3 view: 0 optics, 1 film um, 2 micro um, 3 coverage, 4 return, 5 mixed, 6 isolated','RAIN_FILM_DEBUG',0,6,'%.0f')
+        if cfg.RUNTIME.RAIN_FILM_DEBUG>4.5 then
+            ui.textWrapped('Views 5/6: red = film height, green = displayed drops, blue = micro water. Red/blue use log2(1 + um) / log2(1001). Purple combines film and micro; it is not film alone. View 5 transmits 15% of the scene even at zero water. View 6 blocks scene transmission in this pass; later visor optics still apply. Drop display scale changes green size only. Normal optics: set P3 view and WF debug to 0.')
+        end
+        if st.physicsFilmError then ui.textWrapped(st.physicsFilmError) end
+        if st.physicalFilmGPU then
+            ui.text(string.format('P3 1024x256 + runoff halo; ready=%s pending=%s; estimated evap %.5f um/s',
+                tostring(st.physicalFilmGPU.ready),tostring(st.physicalFilmGPU.pending),st.physicalFilmGPU.evapUMS or 0))
+            if ui.button('Log P3 actual water budget') then st.physicalFilmGPU:logSnapshot() end
+        end
+    end
+    if ui.checkbox('Enable P2 birth diagnostics (no simulation change)',cfg.RUNTIME.RAIN_PHYSICS_BIRTH_DIAGNOSTICS) then
+        cfg.RUNTIME.RAIN_PHYSICS_BIRTH_DIAGNOSTICS=not cfg.RUNTIME.RAIN_PHYSICS_BIRTH_DIAGNOSTICS
+    end
+    if cfg.RUNTIME.RAIN_PHYSICS_BIRTH_DIAGNOSTICS or cfg.RUNTIME.RAIN_PHYSICS_P2_BIRTH_PREVIEW then
+        ui.text('Estimated airborne NUMBER distribution; P2 commits attached drops and records reservoir water.')
+        st.rainUISlider('Estimated rate at I=1 (mm/h)','RAIN_RATE_AT_INTENSITY_1_MM_H',0,150,'%.1f')
+        st.rainUISlider('Estimated intensity power','RAIN_RATE_INTENSITY_POWER',.1,4,'%.2f')
+        st.rainUISlider('DSD override: 0 auto, 1 drizzle, 2 general, 3 tail, 4 windrich',
+            'RAIN_PHYSICS_DSD_SEED_OVERRIDE',0,4,'%.0f')
+        if st.physicsBirthError then ui.textWrapped(st.physicsBirthError) end
+        local b=st.physicsBirth
+        if b then
+            ui.text(string.format('Estimated rate %.3f mm/h; number concentration %.3f /m^3; number mean D %.3f mm',
+                b.rateMMH,b.numberDensityM3,b.meanDiameterMM))
+            ui.text(string.format('DSD weights drizzle/general/tail/windrich: %.3f / %.3f / %.3f / %.3f',
+                b.weights[1],b.weights[2],b.weights[3],b.weights[4]))
+            ui.text('Track wetness/puddles/RH do not create rain supply; car speed changes encounter, not airborne DSD.')
+            if b.supercooled then ui.text('Below liquid calibration range: freezing/condensation is not simulated.') end
+            if ui.button('Log P2 reference-plane encounter') then
+                -- Reference planes only. GPU binding will use the transformed local KN5 normal.
+                st.birthPlaneReport=st.birthPlaneReport or {}
+                local result=b:encounter(0,1,0,1,st.birthPlaneReport)
+                ac.log(string.format('%s Rain P2 reference up plane: estimated %.3f mm/h, N %.3f /m^2/s, V %.3f mm^3/m^2/s, incident mean D %.3f mm',
+                    appNameDebug,b.rateMMH,result.numberM2S,result.volumeMM3M2S,result.meanDiameterMM))
+                local car=ac.getCar(0)
+                if car and car.look then
+                    result=b:encounter(car.look.x,car.look.y,car.look.z,1,st.birthPlaneReport)
+                    ac.log(string.format('%s Rain P2 reference car-forward plane (not actual visor): N %.3f /m^2/s, V %.3f mm^3/m^2/s, incident mean D %.3f mm',
+                        appNameDebug,result.numberM2S,result.volumeMM3M2S,result.meanDiameterMM))
+                end
+            end
+        end
+    end
+end
 rainDynamicSceneCopyState.rainUISlider = function(label, key, lo, hi, fmt)
     local value, changed = ui.slider(label, cfg.RUNTIME[key], lo, hi, fmt)
-    if changed then cfg.RUNTIME[key] = value end
+    if changed then
+        cfg.RUNTIME[key] = value
+        local settings=rainDynamicSceneCopyState.materialSettings
+        if settings and settings.isRuntimeKey(key) then settings:markDirty() end
+    end
     local help = rainDynamicSceneCopyState.uiHelp
     if help[key] and ui.itemHovered() then ui.setTooltip(help[key]) end
 end
 rainDynamicSceneCopyState.rainUICheck = function(label, key)
-    if ui.checkbox(label, cfg.RUNTIME[key]) then cfg.RUNTIME[key] = not cfg.RUNTIME[key] end
+    if ui.checkbox(label, cfg.RUNTIME[key]) then
+        cfg.RUNTIME[key] = not cfg.RUNTIME[key]
+        local settings=rainDynamicSceneCopyState.materialSettings
+        if settings and settings.isRuntimeKey(key) then settings:markDirty() end
+    end
     local help = rainDynamicSceneCopyState.uiHelp
     if help[key] and ui.itemHovered() then ui.setTooltip(help[key]) end
 end
@@ -14890,6 +19043,8 @@ rainDynamicSceneCopyState.rainUIUpdateProfile = function()
         + (p.profSplashStateMs or 0) * 0.05
     p.profOverrideWriteAvg = (p.profOverrideWriteAvg or 0) * 0.95
         + (p.profOverrideWriteMs or 0) * 0.05
+    p.profMergeAvg=(p.profMergeAvg or 0)*.95+(p.profMergeMs or 0)*.05
+    p.profReadbackAvg=(p.profReadbackAvg or 0)*.95+(p.profReadbackMs or 0)*.05
     cfg.RUNTIME.AVG_TIME_X_MIN = cfg.RUNTIME.AVG_TIME_X_MIN == 0.0 and p.profBirthAvg or math.min(cfg.RUNTIME.AVG_TIME_X_MIN, (p.profBirthAvg or 0.0))
     cfg.RUNTIME.AVG_TIME_X_MAX = cfg.RUNTIME.AVG_TIME_X_MAX == 0.0 and p.profBirthAvg or math.max(cfg.RUNTIME.AVG_TIME_X_MAX, (p.profBirthAvg or 0.0))
     cfg.RUNTIME.AVG_TIME_Y_MIN = cfg.RUNTIME.AVG_TIME_Y_MIN == 0.0 and p.profTrailAvg or math.min(cfg.RUNTIME.AVG_TIME_Y_MIN, (p.profTrailAvg or 0.0))
@@ -14959,8 +19114,8 @@ rainDynamicSceneCopyState.rainUIPanels['birth_size'] = function()
     ui.text('Dry=0, Light=0.03, Rain=0.50, Heavy=1.00. New births only.')
     do
         for _, key in ipairs({
-            { 'Dry minimum', 'RAIN_GPU_SIZE_MIN_DRY' },
-            { 'Dry maximum', 'RAIN_GPU_SIZE_MAX_DRY' },
+            { 'Dry minimum', 'RAIN_GPU_SIZE_MIN_DRIZZLE' },
+            { 'Dry maximum', 'RAIN_GPU_SIZE_MAX_DRIZZLE' },
             { 'Light minimum', 'RAIN_GPU_SIZE_MIN_LIGHT' },
             { 'Light maximum', 'RAIN_GPU_SIZE_MAX_LIGHT' },
             { 'Rain minimum', 'RAIN_GPU_SIZE_MIN_RAIN' },
@@ -15041,6 +19196,10 @@ end
 rainDynamicSceneCopyState.rainUIPanels['forces'] = function()
     local tfSlider = rainDynamicSceneCopyState.rainUISlider
     local tfCheck = rainDynamicSceneCopyState.rainUICheck
+    if cfg.RUNTIME.RAIN_PHYSICS_SI_PREVIEW then
+        ui.text('SI preview uses source toggles, but ignores legacy gain/adhesion/speed sliders below.')
+        ui.text('Use the P0/P1 panel for contact material, local air, viscous drag and display-only size.')
+    end
     local movingCap, movingCapChanged = ui.slider(
         'Moving drop speed / calibrated cap',
         cfg.RUNTIME.RAIN_GPU_STATE_MOBILE_SPEED_MULTIPLIER,
@@ -15161,8 +19320,8 @@ rainDynamicSceneCopyState.rainUIPanels['forces'] = function()
         {'Flow force gain in motion', 'RAIN_GPU_STATE_MOVING_FORCE_GAIN', 0.0, 40.0, '%.2f'},
         {'Flow speed scale', 'RAIN_FLOW_SPEED_SCALE', 0.0, 8.0, '%.2f'},
         {'Flow drag when pinned', 'RAIN_FLOW_DRAG', 0.0, 20.0, '%.2f'},
-        {'Movement threshold (UV/s)', 'RAIN_GPU_STATE_MOBILE_THRESHOLD_UV', 0.0011, 0.050, '%.4f'},
-        {'Surface speed 1 mm (UV/s)', 'RAIN_GPU_STATE_PHYSICAL_MAX_SPEED_1MM', 0.001, 1.00, '%.4f'},
+        {'Movement threshold (reference/s)', 'RAIN_GPU_STATE_MOBILE_THRESHOLD_UV', 0.0011, 0.050, '%.4f'},
+        {'Surface speed 1 mm (reference/s)', 'RAIN_GPU_STATE_PHYSICAL_MAX_SPEED_1MM', 0.001, 1.00, '%.4f'},
     }) do
         local value, sliderChanged = ui.slider(
             control[1], cfg.RUNTIME[control[2]],
@@ -15217,9 +19376,9 @@ rainDynamicSceneCopyState.rainUIPanels['merge'] = function()
         end
         coSlider('Steer reach (x r1+r2)',
             'RAIN_GPU_STATE_ATTRACT_REACH', 1.0, 4.0, '%.2f')
-        coSlider('Steer gain (UV/s^2)',
+        coSlider('Steer gain (reference/s^2)',
             'RAIN_GPU_STATE_ATTRACT_GAIN', 0.0, 0.3, '%.3f')
-        coSlider('Steer min speed (UV/s)',
+        coSlider('Steer min speed (reference/s)',
             'RAIN_GPU_STATE_ATTRACT_MIN_SPEED', 0.0, 0.02, '%.4f')
         coSlider('Steer cone (cos, 0 = half-plane)',
             'RAIN_GPU_STATE_ATTRACT_CONE', -1.0, 0.95, '%.2f')
@@ -15315,13 +19474,14 @@ rainDynamicSceneCopyState.rainUIPanels['birth_shape'] = function()
             cfg.RUNTIME.RAIN_DYNAMIC_BIRTH_MASK_GROW_SECONDS = value
         end
         value, changed = ui.combo('Birth mask resolution',
-            cfg.RUNTIME.RAIN_DYNAMIC_BIRTH_MASK_SIZE >= 2048 and 3
+            cfg.RUNTIME.RAIN_DYNAMIC_BIRTH_MASK_SIZE >= 4096 and 4
+                or cfg.RUNTIME.RAIN_DYNAMIC_BIRTH_MASK_SIZE >= 2048 and 3
                 or cfg.RUNTIME.RAIN_DYNAMIC_BIRTH_MASK_SIZE >= 1024 and 2
                 or 1,
-            { '512 x 512', '1024 x 1024', '2048 x 2048' })
+            { '512 x 128', '1024 x 256', '2048 x 512', '4096 x 1024' })
         if changed then
             cfg.RUNTIME.RAIN_DYNAMIC_BIRTH_MASK_SIZE =
-                ({ 512, 1024, 2048 })[value]
+                ({ 512, 1024, 2048, 4096 })[value]
         end
     end
 end
@@ -15362,8 +19522,11 @@ rainDynamicSceneCopyState.rainUIPanels['heads'] = function()
             'RAIN_DYNAMIC_WATER_FIELD_SHEET_BLUR', 0.0, 5.0, '%.2f')
         wfSlider('WF opacity',
             'RAIN_DYNAMIC_WATER_FIELD_OPACITY', 0.0, 1.0, '%.2f')
-        wfSlider('WF normal step (texels)',
-            'RAIN_DYNAMIC_WATER_FIELD_NORMAL_STEP_TEXELS', 0.5, 4.0, '%.2f')
+        if cfg.RUNTIME.RAIN_NEW_TRAIL_ENABLED then
+            wfSlider('Head gradient sampling radius (x drop D)','RAIN_NEW_TRAIL_HEAD_GRADIENT_D',.01,.4,'%.3f D')
+        else
+            wfSlider('WF normal step (texels)','RAIN_DYNAMIC_WATER_FIELD_NORMAL_STEP_TEXELS',0,3,'%.2f')
+        end
         wfSlider('WF motion stretch',
             'RAIN_DYNAMIC_WATER_FIELD_MOTION_STRETCH', 0.0, 2.0, '%.2f')
         if ui.checkbox('WF per-life lobes',
@@ -15401,8 +19564,11 @@ rainDynamicSceneCopyState.rainUIPanels['splash'] = function()
             'RAIN_DYNAMIC_WATER_FIELD_SPLASH_SPEED_SHARE', 0.0, 1.0, '%.2f')
         wfSlider('Splash v2 duration (s)',
             'RAIN_DYNAMIC_WATER_FIELD_SPLASH_SECONDS', 0.05, 2.0, '%.2f')
-        wfSlider('Splash v2 size ref (head texels)',
-            'RAIN_DYNAMIC_WATER_FIELD_SPLASH_SIZE_REF', 1.0, 32.0, '%.1f')
+        if cfg.RUNTIME.RAIN_NEW_TRAIL_ENABLED then
+            wfSlider('Splash reference drop diameter (mm)','RAIN_NEW_TRAIL_SPLASH_REF_MM',.1,10,'%.2f mm')
+        else
+            wfSlider('Splash v2 size ref (head texels)','RAIN_DYNAMIC_WATER_FIELD_SPLASH_SIZE_REF',1,32,'%.1f')
+        end
         wfSlider('Splash v2 spread',
             'RAIN_DYNAMIC_WATER_FIELD_SPLASH_SPREAD', 0.0, 5.0, '%.2f')
         wfSlider('Splash v2 hollow at (t)',
@@ -15413,11 +19579,69 @@ rainDynamicSceneCopyState.rainUIPanels['splash'] = function()
             'RAIN_DYNAMIC_WATER_FIELD_SPLASH_SCATTER', 0.0, 5.0, '%.2f')
         wfSlider('Splash v2 residual drop',
             'RAIN_DYNAMIC_WATER_FIELD_SPLASH_RESIDUAL', 0.0, 1.0, '%.2f')
-        wfSlider('WF tear min piece (texels)',
-            'RAIN_DYNAMIC_WATER_FIELD_TEAR_MIN_KERNEL_TEXELS', 0.5, 4.0, '%.2f')
+        if cfg.RUNTIME.RAIN_NEW_TRAIL_ENABLED then
+            wfSlider('Minimum splash piece diameter (mm)','RAIN_NEW_TRAIL_SPLASH_MIN_MM',.01,1,'%.3f mm')
+        else
+            wfSlider('WF tear min piece (texels)','RAIN_DYNAMIC_WATER_FIELD_TEAR_MIN_KERNEL_TEXELS',.25,3,'%.2f')
+        end
 end
 
+rainDynamicSceneCopyState.newTrailUI=function()
+    local s=rainDynamicSceneCopyState;local r=cfg.RUNTIME
+    local sl=s.rainUISlider;local ck=s.rainUICheck
+    ck('New Trail: current GPU segments + liquid/wipe history','RAIN_NEW_TRAIL_ENABLED')
+    if not r.RAIN_NEW_TRAIL_ENABLED then return false end
+    if not r.RAIN_GPU_HEADS then
+        ui.textWrapped('Enable GPU heads to use New Trail. Current output uses the legacy trail controls below.')
+        ck('GPU heads','RAIN_GPU_HEADS');return false
+    end
+    ui.textWrapped('Widths use drop diameter D; lens gradients use local trail footprint diameter. Screen pixels describe optical image displacement only.')
+    ck('Liquid trails','RAIN_DYNAMIC_WATER_FIELD_TRAIL_ENABLED')
+    ck('Clear micro droplets / haze along the same path','RAIN_DYNAMIC_TRAIL_MASK_ENABLED')
+    sl('Liquid footprint width (x drop D)','RAIN_DYNAMIC_WATER_FIELD_TRAIL_WIDTH',.05,2,'%.2f D')
+    sl('Wipe footprint width (x drop D)','RAIN_DYNAMIC_TRAIL_MASK_WIPE_WIDTH_SCALE',.05,2,'%.2f D')
+    sl('Minimum footprint diameter (mm)','RAIN_NEW_TRAIL_MIN_FOOTPRINT_MM',.01,.5,'%.3f mm')
+    sl('Minimum film-producing drop diameter (mm)','RAIN_NEW_TRAIL_MIN_DROP_MM',.05,1,'%.2f mm')
+    sl('Film starts moving at (mm/s)','RAIN_NEW_TRAIL_MIN_SPEED_MM_S',.1,20,'%.2f mm/s')
+    sl('Full speed response (mm/s)','RAIN_NEW_TRAIL_FULL_SPEED_MM_S',5,150,'%.1f mm/s')
+    sl('Film height at 1 model mm','RAIN_NEW_TRAIL_HEIGHT',.1,1,'%.2f')
+    sl('Water-model diameter multiplier','RAIN_NEW_TRAIL_MODEL_DIAMETER_SCALE',1,6,'%.2f x')
+    sl('Thin-trace output diameter compensation','RAIN_NEW_TRAIL_OUTPUT_DIAMETER_SCALE',.1,1,'%.3f x')
+    if ui.button('Keep current thin-trace size (output = 1 / model)') then
+        r.RAIN_NEW_TRAIL_OUTPUT_DIAMETER_SCALE=1/math.max(r.RAIN_NEW_TRAIL_MODEL_DIAMETER_SCALE,1)
+        rainDynamicSceneCopyState.materialSettings:markDirty()
+    end
+    ui.text(string.format('100%% rain: output %.2f-%.2f mm; water model %.2f-%.2f mm; micro output %.2f mm',
+        r.RAIN_GPU_SIZE_MIN_HEAVY,r.RAIN_GPU_SIZE_MAX_HEAVY,
+        r.RAIN_GPU_SIZE_MIN_HEAVY*r.RAIN_NEW_TRAIL_MODEL_DIAMETER_SCALE,
+        r.RAIN_GPU_SIZE_MAX_HEAVY*r.RAIN_NEW_TRAIL_MODEL_DIAMETER_SCALE,
+        r.RAIN_DYNAMIC_MICRO_PATTERN_DIAMETER_MM))
+    ui.textWrapped('Heads/micro keep their current profile. Developed sheets use the water-model diameter; compensation keeps thin traces and clearing footprints small.')
+    ck('Integrate pixel footprint (thin path support)','RAIN_NEW_TRAIL_PIXEL_INTEGRATION')
+    ck('Filter unresolved bead/ripple frequencies','RAIN_NEW_TRAIL_BANDLIMIT')
+    sl('Liquid base lifetime (s)','RAIN_DYNAMIC_WATER_FIELD_TRAIL_SECONDS',.1,3,'%.2f s')
+    sl('Wipe recovery (s)','RAIN_DYNAMIC_TRAIL_MASK_SECONDS',.1,5,'%.2f s')
+    sl('Thin film beading','RAIN_DYNAMIC_WATER_FIELD_TRAIL_NOISE',0,1,'%.2f')
+    sl('Bead cycles per footprint D','RAIN_NEW_TRAIL_BEAD_CYCLES_D',.25,5,'%.2f /D')
+    sl('Sheet width gain','RAIN_DYNAMIC_WATER_FIELD_SHEET_WIDEN',0,5,'%.2f')
+    ck('Shear sheets','RAIN_DYNAMIC_WATER_FIELD_SHEET_ENABLED')
+    sl('Sheet thickness ripple','RAIN_NEW_TRAIL_SHEET_RIPPLE',0,.3,'%.2f')
+    sl('Gradient sampling radius (x footprint D)','RAIN_NEW_TRAIL_GRADIENT_D',.1,.75,'%.2f D')
+    sl('Refraction displacement (x projected footprint D)','RAIN_NEW_TRAIL_REFRACT_D',0,2,'%.2f D')
+    sl('Maximum lens displacement (screen px)','RAIN_DYNAMIC_TRAIL_REFRACT_PX',1,80,'%.1f px')
+    sl('Wet rise response (s)','RAIN_NEW_TRAIL_WET_RISE_SECONDS',1,5,'%.1f s')
+    sl('Wet dry response (s)','RAIN_NEW_TRAIL_WET_DRY_SECONDS',10,30,'%.1f s')
+    sl('Track puddle spray proxy (0 disables)','RAIN_NEW_TRAIL_TRACK_SPRAY_GAIN',0,.3,'%.2f')
+    sl('Pre-wet adhesion reduction (0 disables)','RAIN_NEW_TRAIL_WET_FRICTION_GAIN',0,.25,'%.2f')
+    ck('Path debug view','RAIN_DYNAMIC_TRAIL_MASK_DEBUG')
+    local t=s.newTrail
+    if t then ui.text(string.format('New Trail: wet %.2f / supply %.2f / shear %.2f; %dx%d; GPU updates %d',
+        t.wet,t.supply or 0,t.shear or 0,t.size or 0,(t.size or 0)/4,t.updates)) end
+    ui.textWrapped('Current GPU heads and segments share a frame. Tiny drops can clear a path without depositing liquid. 30 Hz deposition is avoided to keep moving heads connected.')
+    return true
+end
 rainDynamicSceneCopyState.rainUIPanels['trail'] = function()
+    if rainDynamicSceneCopyState.newTrailUI() then return end
     local tfSlider = rainDynamicSceneCopyState.rainUISlider
     local wfSlider = rainDynamicSceneCopyState.rainUISlider
     local tfCheck = rainDynamicSceneCopyState.rainUICheck
@@ -15472,7 +19696,7 @@ rainDynamicSceneCopyState.rainUIPanels['trail'] = function()
         end
         wfSlider('WF trail/sheet min head radius (texels)',
             'RAIN_DYNAMIC_WATER_FIELD_TRAIL_MIN_RADIUS', 0.0, 4.0, '%.3f')
-        wfSlider('WF trail/sheet minimum motion (UV/s)',
+        wfSlider('WF trail/sheet minimum motion (reference/s)',
             'RAIN_DYNAMIC_WATER_FIELD_TRAIL_MIN_SPEED', 0.0, 0.1, '%.4f')
         wfSlider('WF trail/sheet head setback (radii)',
             'RAIN_DYNAMIC_WATER_FIELD_TRAIL_HEAD_BACK', 0.0, 2.0, '%.2f')
@@ -15496,9 +19720,9 @@ rainDynamicSceneCopyState.rainUIPanels['sheet'] = function()
             cfg.RUNTIME.RAIN_DYNAMIC_WATER_FIELD_SHEET_ENABLED =
                 not cfg.RUNTIME.RAIN_DYNAMIC_WATER_FIELD_SHEET_ENABLED
         end
-        wfSlider('Sheet start speed (UV/s)',
+        wfSlider('Sheet start speed (reference/s)',
             'RAIN_DYNAMIC_WATER_FIELD_SHEET_START_SPEED', 0.0, 0.3, '%.4f')
-        wfSlider('Sheet full speed (UV/s)',
+        wfSlider('Sheet full speed (reference/s)',
             'RAIN_DYNAMIC_WATER_FIELD_SHEET_FULL_SPEED', 0.0001, 0.5, '%.4f')
         ui.text(string.format('Required: birth mask %s | WF %s | trails %s | sheet %s',
             cfg.RUNTIME.RAIN_DYNAMIC_BIRTH_MASK_ENABLED and 'ON' or 'OFF',
@@ -15508,7 +19732,7 @@ rainDynamicSceneCopyState.rainUIPanels['sheet'] = function()
         ui.text(string.format('Per drop: radius > %.3f head-mask texels; motion >= minimum; sheet speed OR density.',
             cfg.RUNTIME.RAIN_DYNAMIC_WATER_FIELD_TRAIL_MIN_RADIUS))
         ui.text('Shared radius / minimum motion: edit in Trail flow and optics.')
-        ui.text(string.format('Trail minimum %.3f UV/s | observed max %.3f UV/s (not car km/h)',
+        ui.text(string.format('Trail minimum %.3f reference/s | observed max %.3f reference/s (not car km/h)',
             cfg.RUNTIME.RAIN_DYNAMIC_WATER_FIELD_TRAIL_MIN_SPEED,
             rainDynamicSceneCopyState.waterTrailMaxSpeed or 0.0))
         if ui.checkbox('Allow density OR speed to trigger sheet (rain x airspeed)',
@@ -15553,6 +19777,15 @@ rainDynamicSceneCopyState.rainUIPanels['sheet'] = function()
         else
             ui.text('Sheet update blocked: enable birth mask, WF and trails; counters are not current.')
         end
+        ui.text('Surface geometry: '..tostring(rainDynamicSceneCopyState.surface.status))
+        if ui.button('Recheck RainFX geometry files') then rainDynamicSceneCopyState.surface.model=nil end
+        if ui.checkbox('Water in mirrors (no glass optics capture)',cfg.RUNTIME.RAIN_MIRROR_WATER) then
+            cfg.RUNTIME.RAIN_MIRROR_WATER=not cfg.RUNTIME.RAIN_MIRROR_WATER
+            rainDynamicSceneCopyState.materialSettings:markDirty()
+        end
+        wfSlider('Coating adhesion factor','RAIN_SURFACE_COAT_ADHESION',0.05,1.0,'%.2f')
+        wfSlider('Bare glass extra drag','RAIN_SURFACE_GLASS_EXTRA_DRAG',0.0,5.0,'%.2f')
+        wfSlider('Coating trail retention','RAIN_SURFACE_COAT_RETENTION',0.1,1.0,'%.2f')
         ui.text(string.format('Visor surface renderer: micro pattern %s | birth canvas %s',
             cfg.RUNTIME.RAIN_DYNAMIC_MICRO_PATTERN_ENABLED and rainDynamicSceneCopyState.microPatternReady and 'ready' or 'OFF/pending',
             rainDynamicSceneCopyState.birthMaskRead and 'ready' or 'pending'))
@@ -15639,7 +19872,7 @@ rainDynamicSceneCopyState.rainUIPanels['micro'] = function()
     local tfCheck = rainDynamicSceneCopyState.rainUICheck
         ui.text('Micro pop-in (random landing)')
         tfCheck('Micro pop-in', 'RAIN_DYNAMIC_MICRO_POP_ENABLED')
-        tfCheck('Micro exact point reads (Load)', 'RAIN_DYNAMIC_MICRO_POINT_LOAD')
+        tfCheck('Micro lens sharp pixel sampling', 'RAIN_DYNAMIC_MICRO_POINT_LOAD')
         tfSlider('Pop pickup share', 'RAIN_DYNAMIC_MICRO_POP_PICK', 0.0, 1.0, '%.2f')
         tfSlider('Pop period (s)', 'RAIN_DYNAMIC_MICRO_POP_PERIOD', 0.5, 60.0, '%.1f')
         tfSlider('Pop absent share', 'RAIN_DYNAMIC_MICRO_POP_OFF', 0.0, 0.95, '%.2f')
@@ -15649,23 +19882,26 @@ rainDynamicSceneCopyState.rainUIPanels['micro'] = function()
         ui.text('Micro pattern bake (re-bakes 0.4 s after a change)')
         wfSlider('Micro disk diameter (mm)',
             'RAIN_DYNAMIC_MICRO_PATTERN_DIAMETER_MM', 0.2, 3.0, '%.2f')
-        wfSlider('Micro pixelation (texels per cell)',
-            'RAIN_DYNAMIC_MICRO_PATTERN_TEXELS_PER_CELL', 1.5, 12.0, '%.2f')
-        wfSlider('Micro cut line (texels)',
-            'RAIN_DYNAMIC_MICRO_PATTERN_RIM_TEXELS', 0.0, 2.0, '%.2f')
+        wfSlider('Micro sampling quality (samples per nominal D)',
+            'RAIN_DYNAMIC_MICRO_PATTERN_TEXELS_PER_CELL', 1.5, 36.0, '%.2f')
+        if cfg.RUNTIME.RAIN_NEW_TRAIL_ENABLED then
+            wfSlider('Micro cut line width (x disk D)','RAIN_NEW_TRAIL_MICRO_RIM_D',0,.25,'%.3f D')
+        else
+            wfSlider('Micro cut line (texels)','RAIN_DYNAMIC_MICRO_PATTERN_RIM_TEXELS',0,2,'%.2f')
+        end
         wfSlider('Micro strata',
             'RAIN_DYNAMIC_MICRO_PATTERN_STRATA', 1.0, 6.0, '%.0f')
         wfSlider('Micro first stratum presence',
-            'RAIN_DYNAMIC_MICRO_PATTERN_FIRST_PRESENCE', 0.0, 1.0, '%.2f')
+            'RAIN_DYNAMIC_MICRO_PATTERN_FIRST_PRESENCE', 0.0, 1.0, '%.3f')
         wfSlider('Micro stratum presence',
-            'RAIN_DYNAMIC_MICRO_PATTERN_PRESENCE', 0.0, 1.0, '%.2f')
+            'RAIN_DYNAMIC_MICRO_PATTERN_PRESENCE', 0.0, 1.0, '%.3f')
         wfSlider('Micro radius min (cells)',
             'RAIN_DYNAMIC_MICRO_PATTERN_RADIUS_MIN', 0.15, 0.85, '%.2f')
         wfSlider('Micro radius max (cells)',
             'RAIN_DYNAMIC_MICRO_PATTERN_RADIUS_MAX', 0.3, 0.95, '%.2f')
         ui.text(string.format('Micro pattern %dx%d, grid %d',
             rainDynamicSceneCopyState.microPatternSize or 0,
-            rainDynamicSceneCopyState.microPatternSize or 0,
+            (rainDynamicSceneCopyState.microPatternSize or 0)/4,
             rainDynamicSceneCopyState.microPatternGrid or 0))
         wfSlider('Micro outline (0 = invisible cut line)',
             'RAIN_DYNAMIC_MICRO_PATTERN_OUTLINE_DARK', 0.0, 1.0, '%.2f')
@@ -15689,6 +19925,7 @@ rainDynamicSceneCopyState.rainUIPanels['micro'] = function()
 end
 
 rainDynamicSceneCopyState.rainUIPanels['wipe'] = function()
+    if cfg.RUNTIME.RAIN_NEW_TRAIL_ENABLED then rainDynamicSceneCopyState.newTrailUI();return end
     ui.separator()
     ui.text('Dynamic UV mask and micro clearing')
     local maskDebugChanged = ui.checkbox(
@@ -15741,12 +19978,8 @@ rainDynamicSceneCopyState.rainUIPanels['wipe'] = function()
             cfg.RUNTIME.RAIN_DYNAMIC_TRAIL_MASK_SIZE =
                 2 ^ math.floor(math.log(math.max(maskSize, 256), 2) + 0.5)
         end
-        local mmPerTexel = 1.0 / math.max(
-            cfg.RUNTIME.RAIN_GPU_STATE_PHYSICAL_DIAMETER_UV_PER_MM
-            * cfg.RUNTIME.RAIN_DYNAMIC_TRAIL_MASK_SIZE, 1e-6)
-        ui.text(string.format('Path mask %d (%.2f mm/texel), mean wipe width %.2f texels',
-            cfg.RUNTIME.RAIN_DYNAMIC_TRAIL_MASK_SIZE, mmPerTexel,
-            rainDynamicSceneCopyState.trailMaskMeanWidth or 0.0))
+        ui.text(string.format('Path mask %d x %d; local physical scale varies over the surface',
+            cfg.RUNTIME.RAIN_DYNAMIC_TRAIL_MASK_SIZE,cfg.RUNTIME.RAIN_DYNAMIC_TRAIL_MASK_SIZE/4))
     end
     local wipeSeconds, wipeSecondsChanged = ui.slider(
         'Wipe recovery time (seconds)',
@@ -15916,6 +20149,8 @@ rainDynamicSceneCopyState.rainUIPanels['smear'] = function()
                 cfg.RUNTIME.RAIN_DYNAMIC_SMEAR_WIND_MODE, 0, 3, '%.0f')
             if changed then
                 cfg.RUNTIME.RAIN_DYNAMIC_SMEAR_WIND_MODE = math.floor(value + 0.5)
+                local settings=rainDynamicSceneCopyState.materialSettings
+                if settings then settings:markDirty() end
             end
         end
         tfSlider('Airspeed for amp 1 (km/h)', 'RAIN_DYNAMIC_SMEAR_REF_KMH', 10.0, 400.0, '%.0f')
@@ -15935,7 +20170,7 @@ rainDynamicSceneCopyState.rainUIPanels['smear'] = function()
         tfSlider('Region: head mix with beneath', 'RAIN_DYNAMIC_SMEAR_HEAD_MIX', 0.0, 1.0, '%.2f')
         tfSlider('Region: paths/film/ridge follow G', 'RAIN_DYNAMIC_SMEAR_PATH_WEAKEN', 0.0, 1.0, '%.2f')
         tfSlider('Region: moving drops follow G', 'RAIN_DYNAMIC_SMEAR_HEAD_HIDE', 0.0, 1.0, '%.2f')
-        tfSlider('WF trail visibility by G (region transition only)', 'RAIN_DYNAMIC_SMEAR_TRAIL_HIDE', 0.0, 1.0, '%.2f')
+        tfSlider('Region: WF trail visibility by G', 'RAIN_DYNAMIC_SMEAR_TRAIL_HIDE', 0.0, 1.0, '%.2f')
         tfSlider('Mask R tiling (region blobs)', 'RAIN_DYNAMIC_SMEAR_R_TILING', 0.25, 8.0, '%.2f')
         tfSlider('Mask G tiling (pattern density)', 'RAIN_DYNAMIC_SMEAR_G_TILING', 0.25, 12.0, '%.2f')
         tfSlider('Turbid blur (mip)', 'RAIN_DYNAMIC_SMEAR_MIP', 0.0, 9.0, '%.1f')
@@ -15952,6 +20187,8 @@ rainDynamicSceneCopyState.rainUIPanels['smear'] = function()
             end
             if changed then
                 cfg.RUNTIME.RAIN_DYNAMIC_SMEAR_CLASSES = math.floor(value + 0.5)
+                local settings=rainDynamicSceneCopyState.materialSettings
+                if settings then settings:markDirty() end
             end
         end
         tfSlider('Class boundary blur', 'RAIN_DYNAMIC_SMEAR_CLASS_SOFT', 0.0, 1.0, '%.2f')
@@ -16056,11 +20293,11 @@ rainDynamicSceneCopyState.rainUIPanels['depth'] = function()
         tfCheck('T2: re-apply visor transform at render', 'RAIN_VISOR_MOTION_TEST_LATE')
         do
             local v = cfg.RUNTIME.RAIN_VISOR_REDRAW_TEST_MESH or ''
-            if ui.checkbox('T3: redraw GLASS_COATING_REFL via render.mesh', v == 'GLASS_COATING_REFL') then
-                cfg.RUNTIME.RAIN_VISOR_REDRAW_TEST_MESH = v == 'GLASS_COATING_REFL' and '' or 'GLASS_COATING_REFL'
+            if ui.checkbox('T3: redraw GLASS_COAT_FX via render.mesh', v == 'GLASS_COAT_FX') then
+                cfg.RUNTIME.RAIN_VISOR_REDRAW_TEST_MESH = v == 'GLASS_COAT_FX' and '' or 'GLASS_COAT_FX'
             end
             if ui.itemHovered() then
-                ui.setTooltip('Hides GLASS_COATING_REFL in the normal pass and draws it with a flat lit test shader in our pass. If it stops shimmering, the KN5 render path is the cause.')
+                ui.setTooltip('Hides GLASS_COAT_FX in the normal pass and draws it with a flat lit test shader in our pass. If it stops shimmering, the KN5 render path is the cause.')
             end
         end
         do
@@ -16106,7 +20343,7 @@ rainDynamicSceneCopyState.rainUIPanels['performance'] = function()
                 math.max(0.0, (rainDynamicSceneCopyState.stateFreezeUntil
                     or os.preciseClock()) - os.preciseClock())))
         end
-        ui.text(string.format('Trail: %d stamps, %d sheet, max head speed %.3f UV/s',
+        ui.text(string.format('Trail: %d stamps, %d sheet, max head speed %.3f reference/s',
             rainDynamicSceneCopyState.waterTrailStamps or 0,
             rainDynamicSceneCopyState.waterTrailSheets or 0,
             rainDynamicSceneCopyState.waterTrailMaxSpeed or 0.0))
@@ -16127,6 +20364,12 @@ rainDynamicSceneCopyState.rainUIPanels['performance'] = function()
 
             ui.text(string.format('Rain birth + WF CPU (avg): total %.2f ms | wipe mask %.2f ms | slots %d',
                 (p.profBirthAvg or 0.0), (p.profTrailAvg or 0.0), rainDynamicStateReadbackCount or 0))
+            ui.text(string.format('Merge CPU %.2f ms | readback CPU %.2f ms | checks %d | largest bucket %d',
+                p.profMergeAvg or 0,p.profReadbackAvg or 0,p.mergeCandidateChecks or 0,p.mergeMaximumBucket or 0))
+            ui.text(string.format('Splash frame %d | retained events %d | retired trail queue %d | slot pool %d | Lua heap %.1f MB',
+                p.cpuSplashFrameEvents or 0,#(p.gpuSplashList or {}),#(p.pendingSplash or {}),
+                p.cpuSplashItemCount or 0,collectgarbage('count')/1024))
+            ui.textWrapped('Render Stats -> RealVisor/* shows separate CPU/GPU timings. Nested totals overlap; compare leaf passes.')
             ui.text(string.format('R1.1 CPU parts (avg): build %.2f | head overlay %.2f | water trail %.2f ms',
                 (p.profBuildAvg or 0.0), (p.profOverlayAvg or 0.0), (p.profWaterTrailAvg or 0.0)))
             if ui.checkbox('GPU heads (R1.1, tile binning)', cfg.RUNTIME.RAIN_GPU_HEADS) then
@@ -16154,7 +20397,7 @@ rainDynamicSceneCopyState.rainUIPanels['performance'] = function()
                     p.gpuHeadsActive and 'active' or 'off',
                     p.profGpuSubmitMs or 0, p.gpuOverrideCount or 0,
                     p.gpuHeadsErr and ('  err ' .. p.gpuHeadsErr) or ''))
-                local tv, tc = ui.slider('GPU heads tile (px)', cfg.RUNTIME.RAIN_GPU_HEADS_TILE, 16, 256, '%.0f')
+                local tv, tc = ui.slider('GPU heads tile (px, effective cap 32)', cfg.RUNTIME.RAIN_GPU_HEADS_TILE, 16, 256, '%.0f')
                 if tc then cfg.RUNTIME.RAIN_GPU_HEADS_TILE = math.floor(tv + 0.5) end
                 if ui.checkbox('GPU heads: skip empty tile words (R1.3)',
                     cfg.RUNTIME.RAIN_GPU_HEADS_SPARSE_WORDS) then
@@ -16195,7 +20438,7 @@ rainDynamicSceneCopyState.rainUIPanels['debug'] = function()
     ui.separator()
     ui.text('RainFX Debug Code')
 
-    local RAIN_DEBUG_VALUES = { 0, 1, 2, 3, 4, 5, 6 }
+    local RAIN_DEBUG_VALUES = { 0, 1, 2, 3, 4, 5, 6, 7, 8 }
     local rainDebugIndex = 1
     for i, value in ipairs(RAIN_DEBUG_VALUES) do
         if value == cfg.RUNTIME.RAIN_DEBUG then
@@ -16391,6 +20634,13 @@ function windowMain(dt)
         strDisplayName .. ' v' .. strVersion
     )
 
+    if not initialized then
+        ui.textWrapped(rainDynamicSceneCopyState.sceneLoadStatus or 'Preparing visor scene')
+    end
+    if rainDynamicSceneCopyState.gpuHeadsPending then
+        ui.textWrapped('Rain shaders preparing: '..tostring(rainDynamicSceneCopyState.gpuHeadsErr or 'pending'))
+    end
+
     ui.separator()
 
     --------------------------------------------------------
@@ -16414,7 +20664,8 @@ function windowMain(dt)
             selectedProfile,
             {
                 'Profile 1',
-                'Profile 2'
+                'Profile 2',
+                'Profile 3'
             }
         )
 
@@ -16512,8 +20763,8 @@ function windowMain(dt)
     ui.slider(
         'Pitch',
         p.PITCH,
-        -89.0,
-        89.0,
+        -90.0,
+        90.0,
         '%.2f°'
     )
 
@@ -16530,8 +20781,8 @@ function windowMain(dt)
         ui.slider(
             'Yaw',
             p.YAW,
-            -179.0,
-            179.0,
+            -180.0,
+            180.0,
             '%.2f°'
         )
 
@@ -16548,8 +20799,8 @@ function windowMain(dt)
         ui.slider(
             'Roll',
             p.ROLL,
-            -179.0,
-            179.0,
+            -180.0,
+            180.0,
             '%.2f°'
         )
 
@@ -16635,7 +20886,7 @@ function windowMain(dt)
     ui.slider(
         'Near Clip',
         p.NEARCLIP,
-        0.001,
+        0.000,
         0.100,
         '%.4f'
     )
@@ -16869,6 +21120,20 @@ function windowMain(dt)
     ui.separator()
 
     ui.text('Model Config & Debug')
+    if rainDynamicSceneCopyState.nativeGlassState then rainDynamicSceneCopyState.nativeGlassState:ui() end
+    do
+        local st=rainDynamicSceneCopyState;local vl=st.visorLayer;local n=st.nativeGlass
+        ui.textWrapped('FX view '..tostring(st.mainViewKey)..' | pre '..tostring(vl.preViewKey)..' | post '..tostring(vl.postViewKey))
+        if st.viewSkipReason then ui.textWrapped(st.viewSkipReason) end
+        if n then ui.textWrapped('Native mask: '..(n.ready and 'ready' or 'pending')..' / updates '..n.updates..' / prepared frame '..tostring(st.nativeGlassPreparedFrame)..' / '..tostring(n.error or vl.status)) end
+        if vl.err then ui.textWrapped('Glass: '..tostring(vl.err)) end
+    end
+    if ui.button('Apply & save all materials##KN5') then
+        rainDynamicSceneCopyState.materialSettings:save(true)
+    end
+    if rainDynamicSceneCopyState.materialSettings.status then
+        ui.textWrapped(rainDynamicSceneCopyState.materialSettings.status)
+    end
 
     ui.text('\tVisible')
     ui.text('\t')
@@ -17034,11 +21299,16 @@ function windowMain(dt)
 
         ui.tabItem('RainFX', 0, function()
 
+    local rfx2=rainDynamicSceneCopyState.rainfx2Get()
+    if rfx2 then rfx2:ui() else ui.text('RainFX v2 failed to load: '..tostring(rainDynamicSceneCopyState.rainfx2Error)) end
+    rainDynamicSceneCopyState.rvProfileUI()
+    ui.separator()
     rainDynamicSceneCopyState.rainUIUpdateProfile()
     ui.text('RainFX tuning')
     ui.text('Choose a group to open its settings. Values remain live when the popup is closed.')
     ui.separator()
     ui.text('Simulation and births')
+    rainDynamicSceneCopyState.rainUIGroup('Weather inputs and physical units (P0)', 'physics_inputs')
     ui.columns(2, false, '##RainFXMenu_Simulation_and_births')
     rainDynamicSceneCopyState.rainUIGroup('Population and GPU birth sites', 'population')
     ui.nextColumn()
@@ -17109,4 +21379,69 @@ function windowMain(dt)
     -- (s56: the material editor popup is drawn inside the KN5 tab.)
 
 
+end
+
+-- s61 2026-10-12: water-only mirror pass; all other FX omitted.
+render.on('mirror.track.transparent',function()
+    local st=rainDynamicSceneCopyState
+    if (st.offscreenCaptureActive or 0)>0 then return end
+    if cfg.RUNTIME.RAIN_MIRROR_WATER==false or not cfg.RUNTIME.RAIN_ENABLED
+        or not st.surface.ready or not rainDynamicSurfaceMesh then return end
+    local editor=st.visorLayerEditor('GLASS_RAINFX')
+    if not editor or editor.visible==false then return end
+    local sim=ac.getSim();if not sim then return end
+    if not st.mirrorWaterShader then
+        local f=assert(io.open(appFolder..'/shaders/rainMirrorWater.hlsl','rb'))
+        st.mirrorWaterShader=f:read('*a');f:close()
+    end
+    if not st.birthMaskRead then return end
+    render.setCullMode(render.CullMode.None)
+    render.setDepthMode(render.DepthMode.ReadOnly)
+    render.setBlendMode(render.BlendMode.BlendPremultiplied)
+    rainDynamicSurfaceMesh:setVisible(true,false)
+    local ok,err=pcall(render.mesh,{mesh=rainDynamicSurfaceMesh,transform='original',async=true,shader=st.mirrorWaterShader,
+        textures={txMirrorHeads=st.birthMaskRead,txMirrorTrails=st.waterTrailRead or st.birthMaskRead,
+            txMirrorBoundary=textureRainBoundaryMask},
+        values={gMirrorLightDirection=-sim.lightDirection,gMirrorLightColor=sim.lightColor}})
+    rainDynamicSurfaceMesh:setVisible(false,false)
+    if not ok then st.mirrorWaterError=tostring(err) end
+end)
+
+------------------------------------------------------------
+-- PERF-1: script.update / windowMain timing and the profile table (RainFX tab)
+------------------------------------------------------------
+-- (no new locals in the main chunk: it is at Lua's 200-local limit)
+RV_PROF.upd = script.update
+script.update = function(dt)
+    RV_PROF.on = cfg.RUNTIME.RAIN_PERFORMANCE_PROFILING == true
+    RV_PROF.frame()
+    if not RV_PROF.on then return RV_PROF.upd(dt) end
+    local t0 = os.preciseClock()
+    RV_PROF.upd(dt)
+    RV_PROF.add('RV script.update (CPU)', (os.preciseClock() - t0) * 1000)
+end
+RV_PROF.win = windowMain
+windowMain = function(dt)
+    if not RV_PROF.on then return RV_PROF.win(dt) end
+    local t0 = os.preciseClock()
+    RV_PROF.win(dt)
+    RV_PROF.add('RV windowMain UI (CPU)', (os.preciseClock() - t0) * 1000)
+end
+rainDynamicSceneCopyState.rvProfileUI = function()
+    if ui.checkbox('Performance profile (every callback of the app: Render Stats "RV ..." CPU+GPU, CPU table below)',
+        cfg.RUNTIME.RAIN_PERFORMANCE_PROFILING) then
+        cfg.RUNTIME.RAIN_PERFORMANCE_PROFILING = not cfg.RUNTIME.RAIN_PERFORMANCE_PROFILING
+    end
+    if not cfg.RUNTIME.RAIN_PERFORMANCE_PROFILING then return end
+    local list, total = {}, 0
+    for _, tag in ipairs(RV_PROF.order) do
+        local e = RV_PROF.cpu[tag]
+        if e.ms > 0.001 then list[#list + 1] = tag; total = total + e.ms end
+    end
+    table.sort(list, function(a, b) return RV_PROF.cpu[a].ms > RV_PROF.cpu[b].ms end)
+    ui.text(string.format('CPU per frame (EMA): total %.2f ms over %d callbacks (GPU: Render Stats)', total, #list))
+    for i = 1, math.min(#list, 30) do
+        local e = RV_PROF.cpu[list[i]]
+        ui.text(string.format('  %6.3f ms  (peak %6.2f)  %s', e.ms, e.peak, list[i]))
+    end
 end

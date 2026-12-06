@@ -25,16 +25,14 @@
 // Load() is point-exact by definition.
 float4 rainMicroPoint(float2 uv)
 {
-    float4 result = float4(0.0, 0.0, 0.0, 0.0);
-    if (gDynamicDropMicroPointLoad < 0.5)
-        result = txDynamicMicroPattern.SampleLevel(samLinearClamp, uv, 0.0);
-    else
-    {
-        uint w = 1u, h = 1u;
-        txDynamicMicroPattern.GetDimensions(w, h);
-        int2 dimensions = max(int2(w, h), int2(1, 1));
-        int2 p = clamp(int2(saturate(uv) * dimensions), int2(0, 0), dimensions - 1);
-        result = txDynamicMicroPattern.Load(int3(p, 0));
+    // Gate/radius/class are packed integers. Filtering them can turn an
+    // empty texel into a lens or prevent a real drop from becoming active.
+    float4 result=float4(0,0,0,0);
+    if(gDynamicDropMicroPatternEnabled>.5) {
+        uint w=1u,h=1u;txDynamicMicroPattern.GetDimensions(w,h);
+        int2 dimensions=max(int2(w,h),int2(1,1));
+        int2 p=clamp(int2(saturate(uv)*dimensions),int2(0,0),dimensions-1);
+        result=txDynamicMicroPattern.Load(int3(p,0));
     }
     return result;
 }
@@ -79,6 +77,14 @@ float3 rainDynamicWeatherSkyTone(float3 scene, float2 uv)
 // head moving over its own trail keeps its own radius code.
 // Composite RGB contains the film underlay; A preserves the pure trail.
 // Remove the underlay before WF winner selection and lens derivatives.
+// New Trail packs liquid in RGB and independent micro clearance in A.
+float4 rainWipeTap(float2 uv) {
+    float4 t=txDynamicTrailMask.SampleLevel(samLinearClamp,saturate(uv),0);
+    return gDynamicDropNewTrail>.5 ? float4(0,t.a,0,0) : t;
+}
+float rainNewTrailHeight(float2 uv) {
+    return txDynamicWaterTrail.SampleLevel(samLinearClamp,saturate(uv),0).g;
+}
 float4 rainPureTrail(float4 t)
 {
     if (gDynamicDropImpactFilm > 0.5)
@@ -160,7 +166,6 @@ float4 rainHazeField(float2 uv)
 // pixel in main() and kept in statics for the haze/micro helpers.
 // Texture (shared slot, see realvisor.lua): R = reveal order (shown where
 // R <= reveal), G = blend degree inside the revealed region.
-#define txDynamicSmearMask txDynamicWeatherScreen
 static float gSmearMask = 0.0;   // revealed region 0..1
 static float gSmearG = 0.0;      // blend degree (G)
 static float gSmearK = 0.0;      // region x G: the effect amount
@@ -231,18 +236,19 @@ float4 rainHazeEvalBase(float2 posH, float2 patternUV)
 {
     float amount = 0.0;
     float4 hz = float4(0.0, 0.5, 1.0, 0.5);
-    if (gDynamicDropHazeEnabled > 0.5)
+    if (gDynamicDropHazeEnabled > 0.5 && gDynamicDropHazeRain > 0.0)
     {
         hz = rainHazeField(patternUV);
         float soft = max(gDynamicDropHazeRevealSoft, 0.001);
         float reveal = smoothstep(hz.b - soft, hz.b + soft,
             gDynamicDropHazeRain);
-        amount = reveal * lerp(1.0, hz.r, gDynamicDropHazeMottle)
+        // A soft reveal interval can straddle zero. Rain is also the amount
+        // of wet film: dry weather must have exactly zero condensation.
+        amount = saturate(gDynamicDropHazeRain) * reveal * lerp(1.0, hz.r, gDynamicDropHazeMottle)
             * gDynamicDropHazeStrength;
         if (gDynamicDropTrailMaskWipeEnabled > 0.5)
         {
-            float wipe = txDynamicTrailMask.SampleLevel(samLinearClamp,
-                patternUV, 0.0).g;
+            float wipe = rainWipeTap(patternUV).g;
             amount *= 1.0 - smoothstep(0.05, 0.60,
                 saturate(rainSmearWipe(wipe)
                     * gDynamicDropTrailMaskWipeStrength));
@@ -265,7 +271,7 @@ float4 rainHazeEvalBase(float2 posH, float2 patternUV)
     float2 resolutionRatio = gDynamicDropInvRenderTargetSize
         / gDynamicDropInvScreenSize;
     float2 sceneUV = posH * gDynamicDropInvScreenSize
-        * lerp(float2(1.0, 1.0), resolutionRatio, 0.98);
+        * resolutionRatio;
     // Condensation beads: tiny per-cell refraction, then scattering blur.
     float2 speck = (hz.ga * 2.0 - 1.0) * gDynamicDropHazeSpecklePixels
         * gDynamicDropInvRenderTargetSize;
@@ -293,7 +299,7 @@ float4 rainHazeEval(float2 posH, float2 patternUV)
         / max(facetOut, 1e-4), facetOut);
     float2 ratio = gDynamicDropInvRenderTargetSize / gDynamicDropInvScreenSize;
     float2 sceneUV = posH * gDynamicDropInvScreenSize
-        * lerp(float2(1.0, 1.0), ratio, 0.98);
+        * ratio;
     float cover = gImpactCover * (1.0 - gSmearMask);
     float coveredAlpha = cover + (1.0 - cover) * material.a;
     float3 filmScene = rainSnap(samLinearClamp, sceneUV, 0.0).rgb;
@@ -308,7 +314,7 @@ float4 rainHazeEval(float2 posH, float2 patternUV)
 float4 rainHazeOrClip(float2 posH, float2 patternUV)
 {
     float4 haze = rainOver(rainHazeEval(posH, patternUV));
-    clip(max(haze.a, gFlowCoverage) - 0.003);
+    if(gDynamicDropP3On<.5)clip(max(haze.a, gFlowCoverage) - 0.003);
     return haze;
 }
 
@@ -415,6 +421,17 @@ float3 rainWaterLensColor(float2 sceneUV, float2 slope, float energy,
 //   e = max(1 - reveal / ERASE_SPAN, wipe * CLASS_WIPE),
 //   order_k = frac((k + 0.5) * 0.618034 + seed)
 // ---------------------------------------------------------------------------
+// One symmetric class pair drives both facet colour and class survival.
+float4 rainSmearClassPair(float g)
+{
+    float n=clamp(floor(gDynamicDropSmearClasses+.5),1,8);
+    float c=g*n;
+    float edge=clamp(floor(c+.5),1,max(n-1,1));
+    float k0=clamp(edge-1,0,n-1),k1=min(k0+1,n-1);
+    float width=max(gDynamicDropSmearClassSoft,.001);
+    return float4(k0,k1,smoothstep(edge-width*.5,edge+width*.5,c),n);
+}
+
 float4 rainSmearClassHash(float k)
 {
     return frac(sin(float4(k * 12.9898 + 1.7, k * 78.233 + 4.1,
@@ -481,6 +498,9 @@ float rainMicroPop(float2 centerUV, out float flash)
 // Trail refraction T3 (docs/RAINFX_TRAIL_REFRACTION.md): thickness ripple
 // stretched along the mean drop flow and advected with it (phase from Lua),
 // so the refracted image waves and travels with the water.
+float2 rainMicroCenter(float2 uv,float2 local,float radiusCells) {
+    return uv-rainMetricOffset(float2(uv.x,uv.y-1),local*radiusCells/max(gDynamicDropMicroPatternGrid,1.0));
+}
 float rainTrailRipple(float2 uv)
 {
     float2 d = gDynamicDropTrailFlowDir;
@@ -497,8 +517,8 @@ float2 rainTrailRippleGrad(float2 uv, float s)
 {
     return float2(rainTrailRipple(uv + float2(s, 0.0))
             - rainTrailRipple(uv - float2(s, 0.0)),
-        rainTrailRipple(uv + float2(0.0, s))
-            - rainTrailRipple(uv - float2(0.0, s))) / (2.0 * s);
+        rainTrailRipple(uv + float2(0.0, 4.0*s))
+            - rainTrailRipple(uv - float2(0.0, 4.0*s))) / (2.0 * s * float2(1,4));
 }
 
 // Broad film ripples use physical flow direction/phase, with two scales.
@@ -524,11 +544,9 @@ float rainImpactRipple(float2 uv)
 
 float3 rainSmearColorAt(float2 smearSceneUV)
 {
-    float smearN = clamp(floor(gDynamicDropSmearClasses + 0.5), 1.0, 8.0);
-    float smearCls = gSmearG * smearN;
-    float smearK0 = min(floor(smearCls), smearN - 1.0);
-    float smearK1 = min(smearK0 + 1.0, smearN - 1.0);
-    float smearBlend = smoothstep(1.0 - max(gDynamicDropSmearClassSoft, 0.001), 1.0, smearCls - smearK0);
+    float4 pair=rainSmearClassPair(gSmearG);
+    float smearN=pair.w,smearCls=gSmearG*smearN;
+    float smearK0=pair.x,smearK1=pair.y,smearBlend=pair.z;
             float3 smearScene = float3(0.0, 0.0, 0.0);
             if (gSmearMask > 0.002)
                 smearScene = lerp(rainSmearClassColor(smearK0, smearSceneUV),
@@ -561,9 +579,10 @@ float4 rainDropMain(PS_IN pin)
     bool surfaceMicroPattern = pin.Tex.x < -2.5;
     clip(surfaceMicroPattern ? 1.0 : -1.0);
     {
-        clip(gDynamicDropMicroPatternEnabled - 0.5);
+        // Water fields still render while the independent micro bake is pending.
         float2 patternUV = saturate(float2(
             pin.Tex.x + 4.0, pin.Tex.y + 1.0));
+        clip(rainValid(float2(patternUV.x,patternUV.y-1))-.5);
         // Compute derivatives before depth/debug exits so FXC never needs
         // values from a neighbouring invocation that already returned.
         float2 hoistPatternDx = ddx(patternUV);
@@ -580,36 +599,41 @@ float4 rainDropMain(PS_IN pin)
             // bound sampler clamped and the tiles ran off the visor.
             float2 smearUVR = patternUV * max(gDynamicDropSmearRTiling, 0.01);
             float2 smearUVG = patternUV * max(gDynamicDropSmearGTiling, 0.01);
-            float2 smearRG = gDynamicDropSmearTexture > 0.5
-                ? float2(txDynamicSmearMask.SampleLevel(samLinearClamp,
+            float2 smearRG=0,visibilityRG=0;
+            float4 cachedSmear=float4(0,0,0,1);
+            if(gDynamicDropSmearBaked>.5) {
+                cachedSmear=txDynamicWeatherScreen.SampleLevel(samLinearClamp,patternUV,0);
+                smearRG=cachedSmear.rg;visibilityRG=cachedSmear.bg;
+            } else {
+            smearRG = gDynamicDropSmearTexture > 0.5
+                ? float2(txDynamicWeatherScreen.SampleLevel(samLinearClamp,
                         frac(smearUVR), 0.0).r,
-                    txDynamicSmearMask.SampleLevel(samLinearClamp,
+                    txDynamicWeatherScreen.SampleLevel(samLinearClamp,
                         frac(smearUVG), 0.0).g)
                 : float2(rainSmearProcedural(smearUVR).x,
                     rainSmearProcedural(smearUVG).y);
-            float2 visibilityRG = smearRG;
+            visibilityRG = smearRG;
             if (gDynamicDropSmearTexture > 0.5)
             {
                 float2 dR = float2(0.003 * max(gDynamicDropSmearRTiling, 0.01), 0.0);
                 float2 dG = float2(0.003 * max(gDynamicDropSmearGTiling, 0.01), 0.0);
                 visibilityRG = smearRG * 0.2;
-                visibilityRG.x += 0.2 * (txDynamicSmearMask.SampleLevel(samLinearClamp, frac(smearUVR + dR), 0).r
-                    + txDynamicSmearMask.SampleLevel(samLinearClamp, frac(smearUVR - dR), 0).r
-                    + txDynamicSmearMask.SampleLevel(samLinearClamp, frac(smearUVR + dR.yx), 0).r
-                    + txDynamicSmearMask.SampleLevel(samLinearClamp, frac(smearUVR - dR.yx), 0).r);
-                visibilityRG.y += 0.2 * (txDynamicSmearMask.SampleLevel(samLinearClamp, frac(smearUVG + dG), 0).g
-                    + txDynamicSmearMask.SampleLevel(samLinearClamp, frac(smearUVG - dG), 0).g
-                    + txDynamicSmearMask.SampleLevel(samLinearClamp, frac(smearUVG + dG.yx), 0).g
-                    + txDynamicSmearMask.SampleLevel(samLinearClamp, frac(smearUVG - dG.yx), 0).g);
+                visibilityRG.x += 0.2 * (txDynamicWeatherScreen.SampleLevel(samLinearClamp, frac(smearUVR + dR), 0).r
+                    + txDynamicWeatherScreen.SampleLevel(samLinearClamp, frac(smearUVR - dR), 0).r
+                    + txDynamicWeatherScreen.SampleLevel(samLinearClamp, frac(smearUVR + dR.yx), 0).r
+                    + txDynamicWeatherScreen.SampleLevel(samLinearClamp, frac(smearUVR - dR.yx), 0).r);
+                visibilityRG.y += 0.2 * (txDynamicWeatherScreen.SampleLevel(samLinearClamp, frac(smearUVG + dG), 0).g
+                    + txDynamicWeatherScreen.SampleLevel(samLinearClamp, frac(smearUVG - dG), 0).g
+                    + txDynamicWeatherScreen.SampleLevel(samLinearClamp, frac(smearUVG + dG.yx), 0).g
+                    + txDynamicWeatherScreen.SampleLevel(samLinearClamp, frac(smearUVG - dG.yx), 0).g);
+            }
             }
             gSmearVisibilityG = pow(saturate((visibilityRG.y - gDynamicDropSmearGPivot)
                 * gDynamicDropSmearGContrast + gDynamicDropSmearGPivot), max(gDynamicDropSmearGGamma, 0.05));
             gSmearR = smearRG.x;
             // G contrast (docs/RAINFX_SMEAR_MASK.md v6): steeper G cuts the
             // pattern away more raggedly.
-            gSmearG = pow(saturate((smearRG.y - gDynamicDropSmearGPivot)
-                * gDynamicDropSmearGContrast + gDynamicDropSmearGPivot),
-                max(gDynamicDropSmearGGamma, 0.05));
+            gSmearG = gSmearVisibilityG;
             // Region where R <= reveal. The band keeps reveal 0 empty and
             // reveal 1 complete: front = reveal * (1 + 2 soft) - soft.
             float smearSoft = max(gDynamicDropSmearEdgeSoft, 0.001);
@@ -621,7 +645,8 @@ float4 rainDropMain(PS_IN pin)
             // Alpha is a non-tiled whole-visor eligibility mask. The current
             // R/G template is opaque, so it permits the complete visor.
             float smearEligible = gDynamicDropSmearTexture > 0.5
-                ? txDynamicSmearMask.SampleLevel(samLinearClamp, patternUV, 0.0).a : 1.0;
+                ? (gDynamicDropSmearBaked>.5 ? cachedSmear.a
+                    : txDynamicWeatherScreen.SampleLevel(samLinearClamp, patternUV, 0.0).a) : 1.0;
             if (gDynamicDropSmearNoseEnabled > 0.5)
             {
                 float2 q = patternUV - gDynamicDropSmearNose.xy;
@@ -638,32 +663,23 @@ float4 rainDropMain(PS_IN pin)
                 / gDynamicDropInvScreenSize;
             float2 smearSceneUV = saturate(pin.PosH.xy
                 * gDynamicDropInvScreenSize
-                * lerp(float2(1.0, 1.0), smearRatio, 0.98));
+                * smearRatio);
             // v7 class facets (see rainSmearClassColor).
-            float smearN = clamp(floor(gDynamicDropSmearClasses + 0.5),
-                1.0, 8.0);
-            float smearCls = gSmearG * smearN;
-            float smearK0 = min(floor(smearCls), smearN - 1.0);
-            float smearK1 = min(smearK0 + 1.0, smearN - 1.0);
-            float smearBlend = smoothstep(
-                1.0 - max(gDynamicDropSmearClassSoft, 0.001), 1.0,
-                smearCls - smearK0);
+            float4 pair=rainSmearClassPair(gSmearG);
+            float smearK0=pair.x,smearK1=pair.y,smearBlend=pair.z;
+            // Class erasure is a wipe operation too. Apply the pre-erasure
+            // region/G rule, or a fresh path cancels the low-G smear and
+            // restores opaque drops exactly where they should stay weak.
             float smearWipe = gDynamicDropTrailMaskWipeEnabled > 0.5
-                ? txDynamicTrailMask.SampleLevel(samLinearClamp,
-                    patternUV, 0.0).g * gDynamicDropSmearClassWipe : 0.0;
+                ? rainSmearWipe(rainWipeTap(patternUV).g) * gDynamicDropSmearClassWipe : 0.0;
             float smearErase = max(1.0 - gDynamicDropSmearIntensity
                 / max(gDynamicDropSmearEraseSpan, 0.01), smearWipe);
-            float smearP0 = smoothstep(smearErase - 0.08, smearErase + 0.08,
+            float smearP0 = smoothstep(smearErase - 0.15, smearErase + 0.15,
                 rainSmearClassOrder(smearK0));
-            float smearP1 = smoothstep(smearErase - 0.08, smearErase + 0.08,
+            float smearP1 = smoothstep(smearErase - 0.15, smearErase + 0.15,
                 rainSmearClassOrder(smearK1));
             float smearPresence = lerp(smearP0, smearP1, smearBlend);
-            float visCls = gSmearVisibilityG * smearN;
-            float visK0 = min(floor(visCls), smearN - 1.0);
-            float visK1 = min(visK0 + 1.0, smearN - 1.0);
-            float visBlend = smoothstep(1.0 - max(gDynamicDropSmearClassSoft, 0.15), 1.0, visCls - visK0);
-            gSmearMask *= lerp(smoothstep(smearErase - 0.15, smearErase + 0.15, rainSmearClassOrder(visK0)),
-                smoothstep(smearErase - 0.15, smearErase + 0.15, rainSmearClassOrder(visK1)), visBlend);
+            gSmearMask *= smearPresence;
             gSmearK = gSmearMask * gSmearG;
             gSmearColor = rainSmearColorAt(smearSceneUV);
             if (gDynamicDropSmearDebug > 3.5)
@@ -678,8 +694,7 @@ float4 rainDropMain(PS_IN pin)
         }
         // Film/ridge derivatives also precede every colour/debug return.
         // FXC otherwise sees undefined neighbour values on early-exit paths.
-        float2 coverageForGradient = txDynamicTrailMask.SampleLevel(
-            samLinearClamp, patternUV, 0.0).rg;
+        float2 coverageForGradient = rainWipeTap(patternUV).rg;
         float filmG = 0.95 * pow(saturate(coverageForGradient.g / 0.95),
             max(gDynamicDropTrailFilmAgeExp, 0.05));
         float filmCoverage = gDynamicDropTrailFilmEnabled > 0.5
@@ -713,11 +728,11 @@ float4 rainDropMain(PS_IN pin)
             if (gImpactCover > 0.0)
             {
                 float st = max(gDynamicDropWFTrailStep, 0.002);
-                float2 u = float2(st, 0.0), v = float2(0.0, st);
+                float2 u = float2(st, 0.0), v = float2(0.0, 4.0*st);
                 float2 thicknessGrad = float2(rainImpactHeight(patternUV + u) - rainImpactHeight(patternUV - u),
-                    rainImpactHeight(patternUV + v) - rainImpactHeight(patternUV - v)) / (2.0 * st);
+                    rainImpactHeight(patternUV + v) - rainImpactHeight(patternUV - v)) / (2.0 * st * float2(1,4));
                 float2 waveGrad = float2(rainImpactRipple(patternUV + u) - rainImpactRipple(patternUV - u),
-                    rainImpactRipple(patternUV + v) - rainImpactRipple(patternUV - v)) / (2.0 * st);
+                    rainImpactRipple(patternUV + v) - rainImpactRipple(patternUV - v)) / (2.0 * st * float2(1,4));
                 float intensity = impactHeight / (impactHeight + 0.08);
                 float2 lensGrad = thicknessGrad * 0.12 + waveGrad * (0.08 + 0.24 * intensity);
                 float stepPixels = st / sqrt(max(abs(hoistPatternDx.x * hoistPatternDy.y
@@ -732,7 +747,7 @@ float4 rainDropMain(PS_IN pin)
                     saturate(gDynamicDropSmearFilmMix), gSmearMask);
                 float2 ratio = gDynamicDropInvRenderTargetSize / gDynamicDropInvScreenSize;
                 gSmearColor = rainSmearColorAt(pin.PosH.xy * gDynamicDropInvScreenSize
-                    * lerp(float2(1.0, 1.0), ratio, 0.98));
+                    * ratio);
             }
             wTrail = rainPureTrail(wTrail);
             bool trailWins = wTrail.g > wHead.g;
@@ -742,11 +757,7 @@ float4 rainDropMain(PS_IN pin)
             float wfStep = trailWins ? gDynamicDropWFTrailStep
                 : gDynamicDropWFHeadStep;
             float2 stepU = float2(wfStep, 0.0);
-            float2 stepV = float2(0.0, wfStep);
-            float hU1 = rainWaterFieldTap(patternUV + stepU).g;
-            float hU0 = rainWaterFieldTap(patternUV - stepU).g;
-            float hV1 = rainWaterFieldTap(patternUV + stepV).g;
-            float hV0 = rainWaterFieldTap(patternUV - stepV).g;
+            float2 stepV = float2(0.0, wfStep*4.0);
             float h0 = w0.g;
             // Derivatives before any per-pixel branch (hoisted).
             float2 wfDx = hoistPatternDx;
@@ -756,7 +767,26 @@ float4 rainDropMain(PS_IN pin)
             float radiusUV = w0.r / max(w0.g, 0.02) * 32.0
                 * gDynamicDropWFInvMaskSize;
             float wfDet = wfDx.x * wfDy.y - wfDx.y * wfDy.x;
-            float radiusPx = radiusUV / sqrt(max(abs(wfDet), 1e-14));
+            // Share one local frame across derivatives and diameter-based
+            // offsets: physical UI units do not add baked-metric texture reads.
+            float3 metricU,metricV;rainMetric(float2(patternUV.x,patternUV.y-1),metricU,metricV);
+            float metricA=max(length(metricU),1e-9),metricB=dot(metricU/metricA,metricV);
+            float metricC=sqrt(max(dot(metricV,metricV)-metricB*metricB,1e-18));
+            float3 localFrame=float3(metricA,metricB,metricC)/gRainMetersPerUnit;
+            float2 physicalDx=float2(localFrame.x*wfDx.x+localFrame.y*wfDx.y,localFrame.z*wfDx.y);
+            float2 physicalDy=float2(localFrame.x*wfDy.x+localFrame.y*wfDy.y,localFrame.z*wfDy.y);
+            float physicalDet=physicalDx.x*physicalDy.y-physicalDx.y*physicalDy.x;
+            float radiusPx = radiusUV / sqrt(max(abs(physicalDet), 1e-14));
+            float headPhysicalStep=max(radiusUV*2*gDynamicDropNewHeadGradientD,1e-6);
+            if(gDynamicDropNewTrail>.5 && !trailWins) {
+                stepU=float2(headPhysicalStep/localFrame.x,0);
+                float dv=headPhysicalStep/localFrame.z;
+                stepV=float2(-localFrame.y*dv/localFrame.x,dv);
+            }
+            float hU1 = rainWaterFieldTap(patternUV + stepU).g;
+            float hU0 = rainWaterFieldTap(patternUV - stepU).g;
+            float hV1 = rainWaterFieldTap(patternUV + stepV).g;
+            float hV0 = rainWaterFieldTap(patternUV - stepV).g;
             float largeW = smoothstep(gDynamicDropLargeStartPx,
                 max(gDynamicDropLargeFullPx, gDynamicDropLargeStartPx + 0.5),
                 radiusPx);
@@ -768,19 +798,24 @@ float4 rainDropMain(PS_IN pin)
             float hWidth = max(hoistWFFwidth * 0.75, 0.004)
                 + gDynamicDropWFSheetEdgeSoft * sheetEarly
                 + gDynamicDropLargeEdgeSoft * largeW;
-            float inside = smoothstep(gDynamicDropWFThreshold - hWidth,
-                gDynamicDropWFThreshold + hWidth, h0);
+            float threshold=trailWins && gDynamicDropNewTrail>.5 ? .015 : gDynamicDropWFThreshold;
+            if(trailWins && gDynamicDropNewTrail>.5)hWidth=min(hWidth,.007);
+            float inside = smoothstep(threshold - hWidth, threshold + hWidth, h0);
             if (gDynamicDropWFDebug > 0.5 && gDynamicDropWFDebug < 1.5
                 && h0 > 0.01)
                 return float4(h0, inside, 0.0, 0.85);
             if (inside > 0.003)
             {
                 float2 gradUV = float2(hU1 - hU0, hV1 - hV0)
-                    / (2.0 * max(wfStep, 1e-6));
+                    / (2.0 * max(wfStep, 1e-6)*float2(1,4));
                 // Dimensionless screen slope; points toward the drop centre
                 // (height increases inward). Shape independent.
                 float2 slope = float2(dot(gradUV, wfDx), dot(gradUV, wfDy))
                     * radiusPx;
+                if(gDynamicDropNewTrail>.5 && !trailWins) {
+                    float2 grad=float2(hU1-hU0,hV1-hV0)/(2*headPhysicalStep);
+                    slope=float2(dot(grad,physicalDx),dot(grad,physicalDy))*radiusPx;
+                }
                 // Trail refraction v2 (docs/RAINFX_TRAIL_REFRACTION.md T1):
                 // a trail is a cylindrical lens, not a head dome. Its canvas
                 // is flat-topped, so the 1-texel gradient is ~0 inside and
@@ -790,21 +825,42 @@ float4 rainDropMain(PS_IN pin)
                 // step (~ half a trail width) gives the whole interior a
                 // cross-flow slope. Normalised by the wide step in pixels,
                 // the slope is ~1 at the edge of a trail of that half-width.
-                bool trailV2 = trailWins && gDynamicDropTrailRefractV2 > 0.5;
+                bool trailV2 = trailWins && (gDynamicDropNewTrail>.5 || gDynamicDropTrailRefractV2 > 0.5);
                 float2 trailOffsetPx = float2(0.0, 0.0);
                 if (trailV2)
                 {
+                    if(gDynamicDropNewTrail>.5) {
+                        // Metric offsets sample a physical footprint diameter,
+                        // independent of the atlas UV rotation/skew/resolution.
+                        float r=max(radiusUV*2*gDynamicDropNewTrailGradientD,1e-6);
+                        // Sub-texel derivatives of a bilinear film alternate
+                        // between cell slopes. Keep a half-history-texel floor
+                        // in physical units; reuse the same four height taps.
+                        float historySpan=wfStep*max(localFrame.x,
+                            4*length(float2(localFrame.y,localFrame.z)));
+                        r=max(r,historySpan*.5);
+                        float2 du=float2(r/localFrame.x,0);
+                        float dvStep=r/localFrame.z;
+                        float2 dv=float2(-localFrame.y*dvStep/localFrame.x,dvStep);
+                        float2 grad=float2(rainNewTrailHeight(patternUV+du)-rainNewTrailHeight(patternUV-du),
+                            rainNewTrailHeight(patternUV+dv)-rainNewTrailHeight(patternUV-dv))/(2*r);
+                        slope=float2(dot(grad,physicalDx),dot(grad,physicalDy))*radiusPx;
+                        float magnitude=length(slope);
+                        slope*=min(1,gDynamicDropTrailSlopeMax/max(magnitude,1e-6));
+                        trailOffsetPx=slope*min(gDynamicDropTrailRefractPx,
+                            2*radiusPx*gDynamicDropNewTrailRefractD);
+                    } else {
                     float thr = gDynamicDropWFThreshold;
                     float invRange = 1.0 / max(gDynamicDropTrailProfileRange,
                         0.02);
                     float s2 = max(gDynamicDropTrailGradStep2, wfStep);
                     float2 u2 = float2(s2, 0.0);
-                    float2 v2 = float2(0.0, s2);
+                    float2 v2 = float2(0.0, 4.0*s2);
                     float tU1 = rainWaterProfileTap(patternUV + u2, thr, invRange);
                     float tU0 = rainWaterProfileTap(patternUV - u2, thr, invRange);
                     float tV1 = rainWaterProfileTap(patternUV + v2, thr, invRange);
                     float tV0 = rainWaterProfileTap(patternUV - v2, thr, invRange);
-                    float2 gWide = float2(tU1 - tU0, tV1 - tV0) / (2.0 * s2);
+                    float2 gWide = float2(tU1 - tU0, tV1 - tV0) / (2.0 * s2*float2(1,4));
                     float2 gNarrow = float2(saturate((hU1 - thr) * invRange)
                         - saturate((hU0 - thr) * invRange),
                         saturate((hV1 - thr) * invRange)
@@ -815,7 +871,7 @@ float4 rainDropMain(PS_IN pin)
                             - rainWaterProfileTap(patternUV - stepU, thr, invRange),
                             rainWaterProfileTap(patternUV + stepV, thr, invRange)
                             - rainWaterProfileTap(patternUV - stepV, thr, invRange));
-                    gNarrow /= 2.0 * max(wfStep, 1e-6);
+                    gNarrow /= 2.0 * max(wfStep, 1e-6)*float2(1,4);
                     float2 gT = lerp(gNarrow, gWide,
                         saturate(gDynamicDropTrailGradMix));
                     // T3: flowing thickness ripple, only inside the trail.
@@ -843,6 +899,7 @@ float4 rainDropMain(PS_IN pin)
                         length(slope));
                     trailOffsetPx = slope * gDynamicDropTrailRefractPx
                         * (1.0 + gDynamicDropTrailEdgeBoost * edgeRim);
+                    }
                 }
                 float slopeLen = length(slope);
                 if (gDynamicDropWFDebug > 2.5)
@@ -852,7 +909,7 @@ float4 rainDropMain(PS_IN pin)
                 float2 resolutionRatio = gDynamicDropInvRenderTargetSize
                     / gDynamicDropInvScreenSize;
                 float2 sceneUV = pin.PosH.xy * gDynamicDropInvScreenSize
-                    * lerp(float2(1.0, 1.0), resolutionRatio, 0.98);
+                    * resolutionRatio;
                 // One rule for every drop: look toward (and past) the
                 // centre. The rim at the top sees below, the bottom rim sees
                 // above, so each image is inverted and neighbours agree.
@@ -936,9 +993,10 @@ float4 rainDropMain(PS_IN pin)
                 // v9 (user): inside the smear the WF trails are weak and
                 // transparent; only the moving drops stay turbid, which reads
                 // as foam carried by the drops.
-                if (trailWins)
-                    wfAlpha *= 1.0 - saturate(gDynamicDropSmearTrailClear)
-                        * gSmearMask;
+                if (trailWins) {
+                    if(gDynamicDropNewTrail>.5)wfAlpha*=smoothstep(.015,.20,h0);
+                    wfAlpha *= 1.0 - saturate(gDynamicDropSmearTrailClear)*gSmearMask;
+                }
                 // Inside the region the water keeps full presence (shape,
                 // rim, glint: the flow stays visible) and its colour mixes
                 // with the micro / haze beneath (no early return).
@@ -951,7 +1009,10 @@ float4 rainDropMain(PS_IN pin)
                     if (gDynamicDropImpactFilm > 0.5)
                         pureInside = smoothstep(gDynamicDropWFThreshold - hWidth,
                             gDynamicDropWFThreshold + hWidth, wTrail.a);
-                    float trailCover = pureInside * gSmearMask;
+                    // The neutral refraction path must follow the same G
+                    // visibility as the legacy water overlay (smear v8).
+                    float trailCover = pureInside * gSmearMask
+                        * rainSmearVis(gDynamicDropSmearTrailHide);
                     gFlowCoverage = 1.0 - (1.0 - gImpactCover) * (1.0 - trailCover);
                     float2 trailOffset = (sampleUV - sceneUV) * trailCover
                         * saturate(gDynamicDropSmearTrailMix);
@@ -999,11 +1060,8 @@ float4 rainDropMain(PS_IN pin)
                     && gDynamicDropTrailMaskWipeEnabled > 0.5)
                 {
                     float2 filmLocal = filmPattern.xy * 2.0 - 1.0;
-                    float2 diskCenterUV = patternUV - filmLocal
-                        * (rainMicroRadiusCells(filmPoint.b)
-                            / max(gDynamicDropMicroPatternGrid, 1.0));
-                    float diskClearance = txDynamicTrailMask.SampleLevel(
-                        samLinearClamp, saturate(diskCenterUV), 0.0).g;
+                    float2 diskCenterUV = rainMicroCenter(patternUV,filmLocal,rainMicroRadiusCells(filmPoint.b));
+                    float diskClearance = rainWipeTap(saturate(diskCenterUV)).g;
                     float visibleDisk = 1.0 - smoothstep(0.08, 0.70,
                         saturate(rainSmearWipe(diskClearance)
                             * gDynamicDropTrailMaskWipeStrength));
@@ -1012,10 +1070,7 @@ float4 rainDropMain(PS_IN pin)
                 if (filmHasDisk)
                 {
                     float filmPopFlash = 0.0;
-                    filmHasDisk = rainMicroPop(patternUV
-                        - (filmPoint.xy * 2.0 - 1.0)
-                        * (rainMicroRadiusCells(filmPoint.b)
-                            / max(gDynamicDropMicroPatternGrid, 1.0)),
+                    filmHasDisk = rainMicroPop(rainMicroCenter(patternUV,filmPoint.xy*2.0-1.0,rainMicroRadiusCells(filmPoint.b)),
                         filmPopFlash) > 0.015;
                 }
                 // A fresh liquid ridge sits above even a surviving disk.
@@ -1025,8 +1080,7 @@ float4 rainDropMain(PS_IN pin)
                 {
                     float2 resolutionRatio = gDynamicDropInvRenderTargetSize
                         / gDynamicDropInvScreenSize;
-                    float2 shotScale = lerp(float2(1.0, 1.0),
-                        resolutionRatio, 0.98);
+                    float2 shotScale = resolutionRatio;
                     float2 filmUV = pin.PosH.xy
                         * gDynamicDropInvScreenSize * shotScale;
                     float2 filmNormal = filmGradient
@@ -1095,8 +1149,8 @@ float4 rainDropMain(PS_IN pin)
         // Haze debug shows the film over the whole visor, disks hidden.
         if (gDynamicDropHazeDebug > 0.5)
             return rainHazeOrClip(pin.PosH.xy, patternUV);
-        float4 pattern = txDynamicMicroPattern.SampleLevel(
-            samLinearClamp, patternUV, 0.0);
+        float4 pattern = gDynamicDropMicroPointLoad>.5 ? rainMicroPoint(patternUV)
+            : txDynamicMicroPattern.SampleLevel(samLinearClamp, patternUV, 0.0);
         // Class, gate and radius are point-sampled: A = 1 interior,
         // 0.5 outline ring, 0 empty. Crisp texel steps are intended (the
         // low-resolution look reads as natural glitter from a distance).
@@ -1117,8 +1171,7 @@ float4 rainDropMain(PS_IN pin)
         // Pop-in: the disk id uses the point-sampled local offset so every
         // pixel of one disk agrees on its centre cell.
         float microPopFlash = 0.0;
-        float microPop = rainMicroPop(patternUV - (patternPoint.xy * 2.0 - 1.0)
-            * (microRadiusCells / max(gDynamicDropMicroPatternGrid, 1.0)),
+        float microPop = rainMicroPop(rainMicroCenter(patternUV,patternPoint.xy*2.0-1.0,microRadiusCells),
             microPopFlash);
         if (microPop < 0.01)
             return rainHazeOrClip(pin.PosH.xy, patternUV);
@@ -1130,10 +1183,8 @@ float4 rainDropMain(PS_IN pin)
         {
             // All pixels of a winning disk share one clearance sample.
             // Keep its existing baked, pixelated silhouette intact.
-            float2 diskCenterUV = patternUV - lensLocal
-                * (microRadiusCells / max(gDynamicDropMicroPatternGrid, 1.0));
-            float clearance = txDynamicTrailMask.SampleLevel(
-                samLinearClamp, saturate(diskCenterUV), 0.0).g;
+            float2 diskCenterUV = rainMicroCenter(patternUV,lensLocal,microRadiusCells);
+            float clearance = rainWipeTap(saturate(diskCenterUV)).g;
             microVisibility *= 1.0 - smoothstep(0.08, 0.70,
                 saturate(rainSmearWipe(clearance)
                     * gDynamicDropTrailMaskWipeStrength));
@@ -1153,12 +1204,12 @@ float4 rainDropMain(PS_IN pin)
         }
         float2 resolutionRatio = gDynamicDropInvRenderTargetSize
             / gDynamicDropInvScreenSize;
-        float2 shotScale = lerp(float2(1.0, 1.0),
-            resolutionRatio, 0.98);
+        float2 shotScale = resolutionRatio;
         float2 sceneUV = pin.PosH.xy * gDynamicDropInvScreenSize
             * shotScale;
-        float2 uvDx = hoistPatternDx;
-        float2 uvDy = hoistPatternDy;
+        float2 rawPosition=float2(patternUV.x,patternUV.y-1);
+        float2 uvDx=rainMetricPlane(rawPosition,hoistPatternDx);
+        float2 uvDy=rainMetricPlane(rawPosition,hoistPatternDy);
         float determinant = uvDx.x * uvDy.y - uvDx.y * uvDy.x;
         {
             // Micro disks use the head lens rule (docs/RAINFX_MICRO_PATTERN.md).
@@ -1199,6 +1250,63 @@ float4 rainDropMain(PS_IN pin)
     return float4(0.0, 0.0, 0.0, 0.0);
 }
 
+// P3 conserved field: the reused trail texture stores film/micro height in um.
+// Prism deflection uses physical height slope and camera-to-film distance.
+// Optical gain cannot create water or change dynamics.
+float4 rainPhysicalFilm(PS_IN pin) {
+    float4 result=0; // Single exit avoids FXC X4000 after inlining debug branches.
+    float2 uv=saturate(float2(pin.Tex.x+4,pin.Tex.y+1));
+    uint filmW=1,filmH=1;txDynamicWaterTrail.GetDimensions(filmW,filmH);
+    float2 dx=ddx(uv),dy=ddy(uv),texel=1/float2(filmW,filmH);
+    float4 waterHeight=txDynamicWaterTrail.SampleLevel(samLinearClamp,uv,0);
+    float2 heights=waterHeight.rg;
+    float filmCover=1-exp(-max(heights.x,0)/2);
+    float microCover=.6*(1-exp(-max(heights.y,0)/8));
+    float alpha=1-(1-filmCover)*(1-microCover);
+    if(gDynamicDropP3Debug>.5) {
+        // One-coordinate diagnostic: R film um, G displayed head support,
+        // B unresolved micro um. No reconstructed volume or dynamics input.
+        // Keep the debug expression straight-line: FXC reports X4000 on
+        // conditional texture-derived temporaries in this inlined function.
+        float head=txDynamicBirthMask.SampleLevel(samLinearClamp,uv,0).g;
+        float3 link=float3(saturate(log2(1+max(heights.x,0))/log2(1001)),
+            smoothstep(gDynamicDropWFThreshold-.004,gDynamicDropWFThreshold+.004,head),
+            saturate(log2(1+max(heights.y,0))/log2(1001)));
+        float h=gDynamicDropP3Debug>3.5 ? waterHeight.b : gDynamicDropP3Debug<1.5 ? heights.x : heights.y;
+        float k=saturate(log2(1+max(h,0))/log2(1001));
+        // View 6 removes scene transmission in this pass. Later E2/E3 optics
+        // can still modify the diagnostic; this never changes water or depth.
+        result=gDynamicDropP3Debug>4.5 ? float4(link,gDynamicDropP3Debug>5.5 ? 1 : .85) : gDynamicDropP3Debug>3.5 ? float4(k,.2*k,k,.85) : gDynamicDropP3Debug>2.5 ? float4(filmCover,microCover,0,.85)
+            : float4(k,k*k,1-k,.85);
+    } else if(alpha>=1e-5) {
+    float hu1=txDynamicWaterTrail.SampleLevel(samLinearClamp,saturate(uv+float2(texel.x,0)),0).r;
+    float hu0=txDynamicWaterTrail.SampleLevel(samLinearClamp,saturate(uv-float2(texel.x,0)),0).r;
+    float hv1=txDynamicWaterTrail.SampleLevel(samLinearClamp,saturate(uv+float2(0,texel.y)),0).r;
+    float hv0=txDynamicWaterTrail.SampleLevel(samLinearClamp,saturate(uv-float2(0,texel.y)),0).r;
+    float2 gradUV=float2(hu1-hu0,hv1-hv0)*1e-6/(2*texel);
+    float2 p=float2(uv.x,uv.y-1);float3 u,v;rainMetric(p,u,v);
+    float physicalScale=.001/max(gRainReferencePerMM*gRainMetersPerUnit,1e-12);
+    float a=max(length(u)*physicalScale,1e-9),b=dot(normalize(u+1e-20),v)*physicalScale;
+    float c=sqrt(max(dot(v,v)*physicalScale*physicalScale-b*b,1e-18));
+    float2 slope=float2(gradUV.x/a,(gradUV.y-b*gradUV.x/a)/c);
+    // Small-prism water/air approximation n-1≈.333; bounded optical sampling.
+    slope*=min(1,.8/max(length(slope),1e-9));
+    float pathMM=length(pin.PosC)*1000;
+    float2 physicalOffset=slope*(.333*pathMM*gDynamicDropP3OpticalGain*gRainReferencePerMM);
+    float2 offsetUV=rainMetricOffset(p,physicalOffset);
+    float determinant=dx.x*dy.y-dx.y*dy.x;
+    float2 offsetPx=abs(determinant)>1e-14 ?
+        float2(offsetUV.x*dy.y-offsetUV.y*dy.x,dx.x*offsetUV.y-dx.y*offsetUV.x)/determinant : 0;
+    offsetPx*=min(1,gDynamicDropP3MaxPx/max(length(offsetPx),1e-9));
+    float2 ratio=gDynamicDropInvRenderTargetSize/gDynamicDropInvScreenSize;
+    float2 sceneUV=pin.PosH.xy*gDynamicDropInvScreenSize*ratio;
+    float3 color=rainSnap(samLinearClamp,saturate(sceneUV+offsetPx*gDynamicDropInvRenderTargetSize),
+        microCover*gDynamicDropP3MicroMip).rgb;
+    result=float4(color,saturate(alpha));
+    }
+    return result;
+}
+
 // Entry point. The depth occlusion pass (realvisor.lua, exact mode) shades
 // every visor pixel exactly as the colour pass and writes depth only where
 // the SOLID element (water, film, micro drop; not haze, not the smear facet
@@ -1206,6 +1314,27 @@ float4 rainDropMain(PS_IN pin)
 // occlude later car glass, while haze-only pixels let it draw.
 float4 main(PS_IN pin)
 {
+    // Point reads of a stable pre-rain frame, never the live depth target.
+    // The scene uses forward distance, the native mask uses radial distance.
+    if(gDynamicDropOcclusionOn>.5) {
+        uint w=1u,h=1u;txDynamicOcclusion.GetDimensions(w,h);
+        int2 pixel=clamp(int2(pin.PosH.xy*gDynamicDropInvRenderTargetSize*float2(w,h)),int2(0,0),int2(w-1,h-1));
+        float2 depth=txDynamicOcclusion.Load(int3(pixel,0)).rg;
+        float z=dot(pin.PosC,gDynamicDropCameraForward);
+        clip(depth.x<=0 || depth.x+.0002>=z ? 1 : -1);
+        clip(depth.y<=0 || depth.y+.0002>=length(pin.PosC) ? 1 : -1);
+    }
+#ifdef RAIN_SURFACE_DEBUG
+    {
+        clip(pin.Tex.x<-2.5 ? 1 : -1);
+        float2 p=float2(pin.Tex.x+4,pin.Tex.y);clip(rainValid(p)-.5);
+        float3 u,v;rainMetric(p,u,v);
+        float3 color=gDynamicDropSurfaceDebug<7.5
+            ? lerp(float3(1,.35,.05),float3(.05,.8,1),rainCoating(p))
+            : saturate(float3(length(u),length(v)*4,abs(dot(normalize(u),normalize(v)))));
+        return float4(color,1);
+    }
+#else
     float4 c = float4(0.0, 0.0, 0.0, 0.0);
     gFlowSceneOffset = float2(0.0, 0.0);
     gFlowCoverage = 0.0;
@@ -1225,13 +1354,14 @@ float4 main(PS_IN pin)
     if (gDynamicDropDepthOnly > 0.5 && gDynamicDropDepthExact < 0.5)
     {
         clip(pin.Tex.x < -2.5 ? 1.0 : -1.0);
-        clip(gDynamicDropMicroPatternEnabled - 0.5);
+        // Water fields still render while the independent micro bake is pending.
         float2 patternUV = saturate(float2(pin.Tex.x + 4.0, pin.Tex.y + 1.0));
+        clip(rainValid(float2(patternUV.x,patternUV.y-1))-.5);
         float depthWater = gDynamicDropWaterField > 0.5
             ? rainWaterFieldTap(patternUV).g : 0.0;
         float4 depthMicro = rainMicroPoint(patternUV);
         float depthWipe = gDynamicDropTrailMaskWipeEnabled > 0.5
-            ? txDynamicTrailMask.SampleLevel(samLinearClamp, patternUV, 0.0).g
+            ? rainWipeTap(patternUV).g
                 * gDynamicDropTrailMaskWipeStrength : 0.0;
         bool depthMicroOn = depthMicro.a > 0.75 && gDynamicDropMicroRain > 0.001
             && gDynamicDropMicroRain >= rainMicroGate(depthMicro.b) && depthWipe < 0.08;
@@ -1248,11 +1378,30 @@ float4 main(PS_IN pin)
         gFogTone = lerp(float3(l, l, l), m, saturate(gDynamicDropLdrFogSat));
     }
     c = rainDropMain(pin);
+#ifndef RAIN_DEPTH_ONLY
+    if(gDynamicDropP3On>.5 && gDynamicDropDepthOnly<.5) {
+        float4 field=rainPhysicalFilm(pin);
+        float outAlpha=c.a+(1-c.a)*field.a;
+        float3 color=(c.rgb*c.a+(1-c.a)*field.rgb*field.a)/max(outAlpha,1e-9);
+        c=gDynamicDropP3Debug>.5 ? field : float4(color,outAlpha);
+    }
+#endif
+#ifdef RAIN_DEPTH_ONLY
+    // Compile a separate coverage program. FXC can remove all RGB scene taps,
+    // refraction, lens noise and lighting which do not determine coverage.
+    float solid=max(gSolidA,gOver.a)-gDynamicDropDepthAlphaMin;
+    float coverageAlpha=c.a;
+    if(gFlowCoverage>0 && gDynamicDropWFDebug<.5 && gDynamicDropSmearDebug<.5)
+        coverageAlpha+=saturate(gFlowCoverage)*(1-coverageAlpha);
+    float hazeD=gDynamicDropHazeDepthMin>0 ? coverageAlpha-gDynamicDropHazeDepthMin : -1;
+    clip(max(solid,hazeD));
+    c = float4(0,0,0,0);
+#else
     if (gFlowCoverage > 0.0 && gDynamicDropWFDebug < 0.5 && gDynamicDropSmearDebug < 0.5)
     {
         float2 ratio = gDynamicDropInvRenderTargetSize / gDynamicDropInvScreenSize;
         float2 sceneUV = pin.PosH.xy * gDynamicDropInvScreenSize
-            * lerp(float2(1.0, 1.0), ratio, 0.98);
+            * ratio;
         float3 refractedScene = rainSnap(samLinearClamp, sceneUV, 0.0).rgb;
         float fillAlpha = saturate(gFlowCoverage) * (1.0 - c.a);
         float outAlpha = c.a + fillAlpha;
@@ -1277,6 +1426,8 @@ float4 main(PS_IN pin)
         clip(max(solid, hazeD));
         c = float4(0.0, 0.0, 0.0, 0.0);
     }
+#endif
     }
     return c;
+#endif
 }
