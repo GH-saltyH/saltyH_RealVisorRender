@@ -2,8 +2,8 @@
 -- Real Visor Overlay
 local strDisplayName = 'Real Visor Overlay'
 local strAppNameInternal = 'RealVisor'
--- Version: 0.6.0
-local strVersion= '0.6.0'
+-- Version: 0.8.0
+local strVersion= '0.8.0'
 local appNameDebug = '[RealVisor_v' .. strVersion .. ']'
 
 ------------------------------------------------------------
@@ -62,6 +62,7 @@ end
 -- Tested on AC 1.16 / CSP 0.3.0-preview542
 --
 -- Focus:
+-- v0.8.0 RainFX2 drops / tails, visor optics (V-D defocus, E7 reflections, ghosts), housing lighting
 -- v0.6.0 Custom Shader 
 --  RainFX, RenderPass Improvements (Newer upscaler compatible)
 ------------------------------------------------------------

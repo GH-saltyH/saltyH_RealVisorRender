@@ -1,60 +1,109 @@
 # Real Visor Overlay
 
-Assetto Corsa용 CSP Lua 바이저 렌더러. KN5 바이저·유리 레이어와 RainFX를 렌더링한다.
-앱 표시 버전은0.6.0이다. 이 번호만으로 실험 단계나 파일 조합을 식별할 수 없으므로
-공유·설치본에는 Git 커밋과 함께 제공한 자산 묶음을 같이 기록한다.
+Assetto Corsa(CSP)용 Lua 앱이다. 운전자 시점의 헬멧 바이저를 KN5 메시로 그리고, 그 위에 GPU 빗물 시뮬레이션(RainFX2)과 바이저 광학을 더한다. 바이저 광학은 디포커스, 내부 반사상, 고스트, 코팅 / 스크래치, 테두리 렌즈를 포함한다.
 
-## 처음 읽을 문서
+- **버전:** 0.8.0 (2026-12-07). 버전별 내용과 기준 커밋은 [개발 버전 이력](docs/VERSION_HISTORY.md)에 있다.
+- **목표:** 실제 헬멧 캠 / 바이저 레퍼런스에 맞는 장면이다. 물리 크기 / 질량과 표현용 배율을 분리하고, 눈(먼 초점, 동공)으로 보는 광학을 기준으로 삼는다. 수치 검사 통과와 화면 품질 통과는 따로 판정한다.
+- **기준 상태:** 투명 바이저가 기준이고 틴트는 동적으로 바뀐다.
 
-2026-10-25 정리 이후: [CSP 기반 새 구현안](docs/RAINFX_CSP_REDESIGN.md)을 새 개발의
-기준으로 제안한다. 기존 P0의 승인을 전제로 하지 않는다. 새 렌더러는 아직 미구현이다.
-[정리 기록](docs/development/cleanup_20261025/report.json)에 제거·보관 범위가 있다.
-구형 진단 메뉴38개와 별도 설치 probe13개를 정리했다. 기존 앱과 P0 실행 의존성은 보존했다.
+## 기능
 
-| 목적 | 진입점 |
-| --- | --- |
-| 현재 구현·검증 범위 확인 | [현재 상태](docs/guide/CURRENT_STATUS.md) |
-| 새 PC 또는 게임 폴더에 설치 | [설치·업데이트](docs/guide/INSTALLATION.md) |
-| 앱 사용, P0 실행, 설정·문제 보고 | [운용](docs/guide/OPERATIONS.md) |
-| 코드 수정, 데이터 흐름, 검사 | [개발](docs/guide/DEVELOPMENT.md) |
-| 백업, 복구, 자산 변경·인계 | [유지보수](docs/guide/MAINTENANCE.md) |
-| 상세 실험·설계 근거 찾기 | [기존 문서 색인](docs/README.md) |
+### 빗물(RainFX2)
+- 셀 기반 물방울 시뮬레이션과 비 세기별 크기 분포
+- 방울별 접촉각에 따른 테두리 굴절과 가파른 테두리 음영
+- 방울 렌즈 상과 좌표 정밀도 노이즈 제거
+- 하나의 물 높이장으로 그리는 큰 방울과 마이크로 방울
+- 마이크로 방울 halo와 크기별 defocus
+- 하우징 마스크
+- 꼬리 래스터와 꼬리 광학(목, 가는 물길)
+- 꼬리 물 질량, 경로 고정점, 꼬리 주인과 곡선
+- 합체 때 남는 고아 꼬리
+- 보이는 꼬리를 따라가는 자취 끌림과 꼬리가 적신 길
+- 지나간 꼬리 막의 잔류
+- 흐름 굴곡과 물 양에 비례하는 물줄기 폭
+- 바람과 정체점 반영
+- 코팅 손상 패턴, 젖음 기억, 티어오프 상태
+- 막 증발
+- 건조 판정, 건조 잠들기, 잠든 동안 그리기 생략
 
-현재 문서 기준일: **2026-10-25, regional pool return 연결 이후**.
-소스와 이 안내서를 함께 보관한다. 과거 s번호 문서는 해당 단계의 기록이며,
-그 안의 “current”, “next”, “pending”을 오늘의 상태로 해석하지 않는다.
+### 바이저 광학
+- INT 테두리 림 렌즈
+- EXT 밴드 경계선 제거
+- 광학 덮개 깊이
+- COAT 스크래치 홈 벽 산란
+- 화면 공간 전체 바이저 디포커스(V-D)
+- 바이저 층 스택의 각도 LUT, 코팅 프리셋, 틴트 투과
+- 눈 렌즈 기반 내부 반사상과 자동 동공
+- 반사 광선의 외부 환경
+- 반사상 속 해의 BVH 그림자와 월드 그림자
+- 반사상 실내 조명, 재질 일치, SH 환경 ambient
+- 해석적 해 고스트
+- 발광 메시 램프 고스트와 다른 차 전조등 고스트
+- 쐐기 편향과 난시 타원 고스트
+- 티어오프 층별 박막 색 고스트
+- DLSS 잔상 시험 토글
 
-## 현재 배포상 주의점
+### 하우징 / 실내
+- 개구부 보충광
+- BVH 해 가시성 버퍼
+- CSP cloth 패브릭 재질
+- 발라클라바 니트 재질
+- 엔진 그림자가 깎은 해의 복원과 결 표현
+- 고무 밴드 노멀맵과 검은 고무 재질
+- 화면 공간 광택
+- 야간 엔진 항 인계와 맵 앰비언트 가림
+- 하우징 / 발라클라바 독립 UI
 
-- 기본 앱 경로는 `<Assetto Corsa>/apps/lua/realvisor/`이고 진입 파일은 `realvisor.lua`다.
-- **`docs` 전체가 참고 문서는 아니다.** `docs/runtime`, `docs/prototypes`,
-  `docs/probes` 일부는 실제 실행 코드다. 현재 설치에서는 이 세 트리를 함께 제공한다.
-- 기본 KN5는 Git의 `visors/` 분할 RAR에서 압축 해제한다. `.kn5` 자체는
-  `.gitignore` 대상이다. Git clone만으로 압축 해제가 끝나는 것은 아니다.
-- `Release/`는 현재 소스와 동등하다고 보장하는 배포 산출물이 아니다.
-- P0 연속 물리 RainFX는 기본 OFF인 개발 프리뷰다. 보간·고임 반환은 연결됐지만
-  수막의 외관·국소 합체·실제 전체 성능은 완료 판정이 아니다.
-- `lights-patch-*`, 외부 셰이더 소스, 대형 영상과 실험 산출물은 앱 설치 필수가 아니다.
-  저장소의 MIT 라이선스가 외부 CSP 바이너리·제3자 자산 재배포 권리를 대신하지 않는다.
+### 도구
+- 디버그 뷰 0–34
+- 조명 / 장면 수치 진단
+- V-D 평가 도구
+- 단계별 프로파일 마커
+- 건조 로그 CSV
 
-## 설치 파일의 빠른 읽기 전용 점검
+## 점검 사항(0.8.0)
 
-Python이 있는 개발/관리 PC에서 저장소 루트 기준:
+자세한 판정과 순서는 [기능 목록과 남은 작업 검토](docs/RAINFX_V2_FEATURES_AND_PLAN.md)에 있다.
+
+- **INT 림 렌즈 소스:** 'post' 단계에서 복사한다. 'post'에서 읽은 HDR은 검정이라는 것이 확인됐다(§247e). 그래서 림 굴절 소스가 검정이거나 이전 값일 수 있다. V-D 배경으로 바꿀 후보다.
+- **V-D를 끈 경우:** E7(반사상, 고스트, 자동 동공, 조명 진단)의 입력이 검정이 된다. 지금은 V-D를 켜 두어야 한다.
+- **GHOST_GAIN 기본값 0.0007:** 해 고스트가 거의 보이지 않는다. 램프 고스트는 별도 게인(GHOST_LIGHT_GAIN)으로 보인다.
+- **빗물 / 꼬리 설정:** 40여 개 키의 코드 기본값이 게임에서 쓰는 ini 값과 다르다. 새 설치에서는 `settings_mats.ini`를 같이 둔다.
+- **성능:** 비용이 큰 순서로 V-D 디포커스 ≈1.6 ms, 유리 스택 'post' ≈0.75 ms, 그림자 캐스터 +0.35 ms다(세팡 맑음 측정, §194 / §207 / §210).
+- **밤 / 그늘 반사 가시도:** 환경광 가림과 그림자 광원이 없다. 밤에는 반사상이 약하고, 낮에는 장소와 무관하게 같은 정도로 보인다.
+- **DLSS:** 머리에 고정된 반사상이 배경 모션 벡터에 끌리는 잔상이 있다. 평가 중이다.
+
+## 설치와 배포
+
+- **앱 경로:** `<Assetto Corsa>/apps/lua/RealVisor/`. 진입 파일은 `realvisor.lua`, 설정은 `settings_mats.ini`다.
+- **CSP:** lights-patch 0.3.1-preview2 이상에서 개발했다. 셰이더 오류는 조용히 실패하므로 `Documents/Assetto Corsa/logs/custom_shaders_patch.log`를 본다.
+- **기본 KN5:** Git의 `visors/` 분할 RAR에서 압축을 푼다. `.kn5`는 `.gitignore` 대상이라 clone만으로는 없다.
+- **함께 배포할 실행 파일:** `docs/runtime`, `docs/prototypes`, `docs/probes`의 일부는 실제 실행 코드다(이전 P0 경로). 앱과 함께 둔다.
+- **설치 산출물:** `Release/`는 현재 소스와 같다고 보장하지 않는다.
+- **설치 불필요:** `lights-patch-*`, 외부 셰이더 소스, 영상, 실험 산출물은 설치에 필요 없다.
+- **라이선스:** 저장소의 MIT 라이선스는 외부 CSP 바이너리나 제3자 자산의 재배포 권리를 대신하지 않는다.
+
+설치 파일 점검(읽기 전용, 저장소 루트 기준):
 
 ```powershell
-python docs/tools/check_installation.py --check-hashes
-python docs/tools/check_installation.py --root 'D:/Games/Assetto Corsa/apps/lua/realvisor' --check-hashes
+python docs/tools/check_installation.py --root 'D:/Games/Assetto Corsa/apps/lua/RealVisor' --check-hashes
 ```
 
-이 검사는 핵심 파일과 현재 물리 자산 manifest를 점검한다. 모든 동적 의존성의
-최소 패키지를 증명하거나, 게임 동작·화면 품질·FPS를 보증하는 검사는 아니다.
+이 검사는 핵심 파일과 물리 자산 manifest만 본다. 게임 동작, 화면 품질, FPS를 보증하지 않는다.
 
-## 프로젝트 방향
+## 문서
 
-물리 크기·체적·질량과 표현용 배율을 분리한다. 실제 엔진 입력에 따라 약한 비의
-고착 방울, 부분 젖음·마름, 강한 공급의 이동·트레일·수막이 구분되는 장면을 목표로 한다.
-수치 검사 통과와 화면 품질 통과는 별도다. VRAM 점유보다 실제 실행 비용과 품질을
-중시하며, 새로운 연구·사용자 시험은 [효율 정책](docs/RAINFX_DEVELOPMENT_EFFICIENCY.md)에
-따라 범위를 제한한다.
+| 목적 | 문서 |
+|---|---|
+| 버전과 기준 커밋 | [개발 버전 이력](docs/VERSION_HISTORY.md) |
+| 기능 목록, 남은 작업, 점검 사항 | [기능 목록과 남은 작업 검토](docs/RAINFX_V2_FEATURES_AND_PLAN.md) |
+| 0.7.5 이후 전체 작업 기록(§1–251b) | [TRAIL_REVIEW3](docs/RAINFX_V2_TRAIL_REVIEW3.md) |
+| 물방울 외형 채택 상태와 빗물 로드맵 | [DROP_LOOK_STATE](docs/RAINFX_V2_DROP_LOOK_STATE.md) |
+| 고스트 모델 조사 | [GHOST_MODEL_STUDY](docs/RAINFX_V2_GHOST_MODEL_STUDY.md) |
+| 성능 측정과 지침 | [PERF](docs/RAINFX_V2_PERF.md), [PERF_GUIDELINES](docs/RAINFX_V2_PERF_GUIDELINES.md) |
+| 설치, 운용, 개발, 유지보수 안내(2026-10-25 기준, 0.7 이전) | [guide](docs/guide/CURRENT_STATUS.md) |
+| 이전 문서 색인 | [docs/README.md](docs/README.md) |
+
+과거 문서의 "current", "next", "pending"은 그 문서를 쓴 시점의 상태다. 지금 상태는 위 두 문서(버전 이력, 기능 목록과 남은 작업 검토)를 기준으로 본다.
 
 라이선스: [LICENSE](LICENSE).
