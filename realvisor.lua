@@ -724,19 +724,19 @@ local cfg = scriptSettings:mapConfig({
         --------------------------------------------------------
             RAIN_NEW_TRAIL_ENABLED = true,                              -- Enable New Trail
             
-            RAIN_DYNAMIC_TRAIL_MASK_ENABLED = true,                     -- Clear Micro droplets
+            RAIN_DYNAMIC_TRAIL_MASK_ENABLED = false,                     -- Clear Micro droplets
 
-            RAIN_DYNAMIC_WATER_FIELD_TRAIL_WIDTH = 0.31,                -- Liquid footprint width (x drop D)
-            RAIN_DYNAMIC_TRAIL_MASK_WIPE_WIDTH_SCALE = 0.980,           -- Wipe footprint width (x drop D) 
-            RAIN_NEW_TRAIL_MIN_FOOTPRINT_MM = 0.04,                     -- Minimum footprint diameter (mm)
-            RAIN_NEW_TRAIL_MIN_DROP_MM = 0.20,                          -- Minimum film-producing drop diameter (mm)
-            RAIN_NEW_TRAIL_MIN_SPEED_MM_S = 1.3653333333,               -- Film starts moving at (mm/s)
-            RAIN_NEW_TRAIL_FULL_SPEED_MM_S = 34.1333333333,             -- Full speed response (mm/s)
-            RAIN_NEW_TRAIL_HEIGHT = 0.75,                               -- Film height at 1 model mm
+            RAIN_DYNAMIC_WATER_FIELD_TRAIL_WIDTH = 0.38,                -- Liquid footprint width (x drop D)
+            RAIN_DYNAMIC_TRAIL_MASK_WIPE_WIDTH_SCALE = 0.56,           -- Wipe footprint width (x drop D) 
+            RAIN_NEW_TRAIL_MIN_FOOTPRINT_MM = 0.01,                     -- Minimum footprint diameter (mm)
+            RAIN_NEW_TRAIL_MIN_DROP_MM = 0.05,                          -- Minimum film-producing drop diameter (mm)
+            RAIN_NEW_TRAIL_MIN_SPEED_MM_S = 7.17,               -- Film starts moving at (mm/s)
+            RAIN_NEW_TRAIL_FULL_SPEED_MM_S = 5,             -- Full speed response (mm/s)
+            RAIN_NEW_TRAIL_HEIGHT = 1,                               -- Film height at 1 model mm
             -- Response diameter is a calibrated water-model input, separate from
             -- the accepted motion/reference footprint and visible head/micro size.
-            RAIN_NEW_TRAIL_MODEL_DIAMETER_SCALE = 3.0,                  -- Water-model diameter multiplier
-            RAIN_NEW_TRAIL_OUTPUT_DIAMETER_SCALE = 0.3333333333333333,  -- Thin-trace output diameter compensation
+            RAIN_NEW_TRAIL_MODEL_DIAMETER_SCALE = 1.26,                  -- Water-model diameter multiplier
+            RAIN_NEW_TRAIL_OUTPUT_DIAMETER_SCALE = 0.793651,  -- Thin-trace output diameter compensation
             
             
             RAIN_NEW_TRAIL_PIXEL_INTEGRATION = true,                    -- Integrate pixel footprint (thin path support)            
@@ -744,28 +744,28 @@ local cfg = scriptSettings:mapConfig({
             RAIN_NEW_TRAIL_BANDLIMIT = true,                            -- Filter unresolved bead/ripple frequencies
             
 
-            RAIN_DYNAMIC_WATER_FIELD_TRAIL_SECONDS = 0.46,      -- Liquid base lifetime (s)
-            RAIN_DYNAMIC_TRAIL_MASK_SECONDS = 0.69,             -- Wipe recovery (s)
-            RAIN_DYNAMIC_WATER_FIELD_TRAIL_NOISE = 0.75,        -- Thin film beading
-            RAIN_NEW_TRAIL_BEAD_CYCLES_D = 1.25,                -- Bead cycles per footprint D
-            RAIN_DYNAMIC_WATER_FIELD_SHEET_WIDEN = 2.34,        -- Sheet width gain
+            RAIN_DYNAMIC_WATER_FIELD_TRAIL_SECONDS = 0.35,      -- Liquid base lifetime (s)
+            RAIN_DYNAMIC_TRAIL_MASK_SECONDS = 1.34,             -- Wipe recovery (s)
+            RAIN_DYNAMIC_WATER_FIELD_TRAIL_NOISE = 0.4,        -- Thin film beading
+            RAIN_NEW_TRAIL_BEAD_CYCLES_D = 1.24,                -- Bead cycles per footprint D
+            RAIN_DYNAMIC_WATER_FIELD_SHEET_WIDEN = 1.02,        -- Sheet width gain
             
             -- Shear sheets
             RAIN_DYNAMIC_IMPACT_SHEET_ENABLED = false,      
-            RAIN_NEW_TRAIL_SHEET_RIPPLE = 0.08,                 -- Sheet thickness ripple
-            RAIN_NEW_TRAIL_GRADIENT_D = 0.35,                   -- Gradient sampling radius (x footprint D)
-            RAIN_NEW_TRAIL_REFRACT_D = 0.65,                    -- Refraction displacement (x projected footprint D)
-            RAIN_DYNAMIC_TRAIL_REFRACT_PX = 34.5,               -- Maximum lens displacement (screen px) / image shift at slope 1 (render px)
-            RAIN_NEW_TRAIL_WET_RISE_SECONDS = 3.0,              -- Wet rise response (s)
-            RAIN_NEW_TRAIL_WET_DRY_SECONDS = 20.0,              -- Wet dry response (s)
-            RAIN_NEW_TRAIL_TRACK_SPRAY_GAIN = 0.0,              -- optional track-puddle proxy, no measured spray
-            RAIN_NEW_TRAIL_WET_FRICTION_GAIN = 0.15,            -- Pre-wet adhesion reduction (0 disables)
+            RAIN_NEW_TRAIL_SHEET_RIPPLE = 0.3,                 -- Sheet thickness ripple
+            RAIN_NEW_TRAIL_GRADIENT_D = 0.75,                   -- Gradient sampling radius (x footprint D)
+            RAIN_NEW_TRAIL_REFRACT_D = 2,                    -- Refraction displacement (x projected footprint D)
+            RAIN_DYNAMIC_TRAIL_REFRACT_PX = 50.1,               -- Maximum lens displacement (screen px) / image shift at slope 1 (render px)
+            RAIN_NEW_TRAIL_WET_RISE_SECONDS = 1,              -- Wet rise response (s)
+            RAIN_NEW_TRAIL_WET_DRY_SECONDS = 10,              -- Wet dry response (s)
+            RAIN_NEW_TRAIL_TRACK_SPRAY_GAIN = 0.2,              -- optional track-puddle proxy, no measured spray
+            RAIN_NEW_TRAIL_WET_FRICTION_GAIN = 0.08,            -- Pre-wet adhesion reduction (0 disables)
 
             -- Other section 
-            RAIN_NEW_TRAIL_MICRO_RIM_D = 0.135,                  -- [Micro] Micro cut line width (x disk D)
-            RAIN_NEW_TRAIL_HEAD_GRADIENT_D = 0.32,              -- [WF heads and optics] Head gradient sampling radius (x drop D)
-            RAIN_NEW_TRAIL_SPLASH_REF_MM = 0.0, -- migrate the current authored texel value once
-            RAIN_NEW_TRAIL_SPLASH_MIN_MM = 0.0,
+            RAIN_NEW_TRAIL_MICRO_RIM_D = 0.042,                  -- [Micro] Micro cut line width (x disk D)
+            RAIN_NEW_TRAIL_HEAD_GRADIENT_D = 0.252,              -- [WF heads and optics] Head gradient sampling radius (x drop D)
+            RAIN_NEW_TRAIL_SPLASH_REF_MM = 0.83, -- migrate the current authored texel value once
+            RAIN_NEW_TRAIL_SPLASH_MIN_MM = 0.119,
 
         RAIN_DYNAMIC_TRAIL_MASK_DEBUG = false,
         RAIN_DYNAMIC_TRAIL_MASK_WIPE_ENABLED = true,
@@ -882,17 +882,17 @@ local cfg = scriptSettings:mapConfig({
         RAIN_DYNAMIC_WATER_FIELD_SHEET_FULL_SPEED = 0.10,  -- UV / s
         RAIN_DYNAMIC_WATER_FIELD_SHEET_FORM = 1.0, -- shared shape strength for either trigger
         RAIN_DYNAMIC_WATER_FIELD_SHEET_HEIGHT_MIN = 0.75, -- sheet height floor before decay
-        RAIN_DYNAMIC_WATER_FIELD_SHEET_THIN = 0.80,   -- amplitude loss, FINE TUNED
+        RAIN_DYNAMIC_WATER_FIELD_SHEET_THIN = 0.66,   -- amplitude loss, FINE TUNED
         RAIN_DYNAMIC_WATER_FIELD_SHEET_PERSIST = 0.25, -- slower decay, FINE TUNED
-        RAIN_DYNAMIC_WATER_FIELD_SHEET_BLUR = 2.25,    -- extra mip, FINE TUNED
+        RAIN_DYNAMIC_WATER_FIELD_SHEET_BLUR = 5,    -- extra mip, FINE TUNED
         RAIN_DYNAMIC_WATER_FIELD_SHEET_VEIL = 0.00,   -- milky lift, FINE TUNED
         RAIN_DYNAMIC_WATER_FIELD_SPLASH_SHEET = 0.35, -- splash in trail
         RAIN_DYNAMIC_WATER_FIELD_SHEET_ALPHA = 1.00,  -- film opacity, FINE TUNED
         -- Density OR speed can trigger sheets; shared shape is independent
         -- of which ramp passed (rain x relative airspeed, smear model).
         RAIN_DYNAMIC_WATER_FIELD_SHEET_DENSITY_GATE = true,
-        RAIN_DYNAMIC_WATER_FIELD_SHEET_DENSITY_MIN = 0.15,
-        RAIN_DYNAMIC_WATER_FIELD_SHEET_DENSITY_FULL = 0.60,
+        RAIN_DYNAMIC_WATER_FIELD_SHEET_DENSITY_MIN = 0.58,
+        RAIN_DYNAMIC_WATER_FIELD_SHEET_DENSITY_FULL = 0.9,
         RAIN_DYNAMIC_WATER_FIELD_SHEET_EDGE_SOFT = 0.24, -- soft film edge, FINE TUNED
         -- Trail flow (docs/RAINFX_TRAIL_FLOW.md).
         -- Surface-tension levelling: per-frame 4-neighbour diffusion of the
@@ -958,12 +958,12 @@ local cfg = scriptSettings:mapConfig({
         -- Texture R: region shows where R <= reveal (low R first).
         -- Texture G: blend degree inside the region (micro visible+turbid
         -- by G, drops turbid by G, trails/paths weakened by G).
-        RAIN_DYNAMIC_SMEAR_ENABLED = true,
+        RAIN_DYNAMIC_SMEAR_ENABLED = false,
         RAIN_DYNAMIC_SMEAR_DEBUG = 0,          -- 1 region/G, 2 raw R, 3 raw G, 4 classes
         RAIN_MIRROR_WATER = true,
-        RAIN_SURFACE_COAT_ADHESION = 0.55, -- contact-angle hysteresis approximation
+        RAIN_SURFACE_COAT_ADHESION = 0.3, -- contact-angle hysteresis approximation
         RAIN_SURFACE_GLASS_EXTRA_DRAG = 1.5,
-        RAIN_SURFACE_COAT_RETENTION = 0.65,
+        RAIN_SURFACE_COAT_RETENTION = 1,
         RAIN_DYNAMIC_SMEAR_TEXTURE = 'texture/smear_mask_v7_template_2048.png', -- app-relative
         RAIN_DYNAMIC_SMEAR_USE_TEXTURE = true, -- false = procedural test mask
         RAIN_DYNAMIC_SMEAR_NOSE_EXCLUDE = true,
@@ -974,7 +974,7 @@ local cfg = scriptSettings:mapConfig({
         RAIN_DYNAMIC_SMEAR_NOSE_SOFT = 0.029,
         RAIN_DYNAMIC_SMEAR_REF_KMH = 200.0,    -- airspeed giving amplification 1
         RAIN_DYNAMIC_SMEAR_TRIGGER = 0.30,     -- density that starts the effect
-        RAIN_DYNAMIC_SMEAR_FULL = 0.90,        -- density giving full reveal
+        RAIN_DYNAMIC_SMEAR_FULL = 0.6,        -- density giving full reveal
         RAIN_DYNAMIC_SMEAR_TRIGGER_OVERRIDE = false,
         RAIN_DYNAMIC_SMEAR_REVEAL_OVERRIDE_ON = false,
         RAIN_DYNAMIC_SMEAR_REVEAL_OVERRIDE = 0.0, -- manual reveal 0..1
@@ -983,8 +983,8 @@ local cfg = scriptSettings:mapConfig({
         RAIN_DYNAMIC_SMEAR_RELEASE_SECONDS = 3.31,
         RAIN_DYNAMIC_SMEAR_EDGE_SOFT = 0.04,   -- R band around the reveal front
         RAIN_DYNAMIC_SMEAR_MICRO_HIDE = 1.0,   -- micro visibility -> G in region
-        RAIN_DYNAMIC_SMEAR_MICRO_TURBID = 0.51, -- micro turbid x G
-        RAIN_DYNAMIC_SMEAR_DROP_TURBID = 0.780, -- GPU drops turbid x G
+        RAIN_DYNAMIC_SMEAR_MICRO_TURBID = 1, -- micro turbid x G
+        RAIN_DYNAMIC_SMEAR_DROP_TURBID = 1, -- GPU drops turbid x G
         -- v4 fixed region rules (no G): inside the region WF trails and
         -- heads are laid OVER the micro pattern with these strengths.
         -- v5: water keeps its own silhouette, rim and glint (flow stays
@@ -993,7 +993,7 @@ local cfg = scriptSettings:mapConfig({
         -- v9 (user): in the region WF trails are weak and clear, only the
         -- moving drops stay turbid (foam carried by the drops).
         RAIN_DYNAMIC_SMEAR_TRAIL_TURBID = 1.0,  -- trail -> turbid colour (was 0.45)
-        RAIN_DYNAMIC_SMEAR_TRAIL_BLUR = 0.0,   -- extra trail mip in region (was 1.5)
+        RAIN_DYNAMIC_SMEAR_TRAIL_BLUR = 4,   -- extra trail mip in region (was 1.5)
         RAIN_DYNAMIC_SMEAR_TRAIL_CLEAR = 0.80, -- trail opacity removed in region
         RAIN_DYNAMIC_SMEAR_HEAD_MIX = 0.35,    -- head colour -> layer beneath
         -- v8: inside the region every feature follows G' (low = invisible).
@@ -1218,6 +1218,9 @@ local cfg = scriptSettings:mapConfig({
         RAIN_VISOR_LAYER_E1_GEOMETRY_WIDTH = 511, -- colour reprojection experiment resolution
         RAIN_VISOR_LAYER_E1_COLOUR_TOLERANCE = 0.0055, -- source metric-depth agreement, metres
         RAIN_VISOR_LAYER_OPTICS = true, -- E2/E3 prototype, inner glass only
+        RAIN_VISOR_CASTER_TRIM = true, -- section 254: screws / wings cast no shadow
+        RAIN_VISOR_CASTER_CLEANUP = true, -- section 252: hidden native meshes and helper copies cast no shadow
+        RAIN_VISOR_LAYER_RIM_SRC_VD = false, -- section 252 / 254: true = rim reads the V-D background (one copy less, but no water / band in the rim)
         RAIN_VISOR_OPTICS_ENABLED = true,
         RAIN_VISOR_OPTICS_TIER = 1,
         RAIN_VISOR_OPTICS_DEBUG = 0,
@@ -1286,7 +1289,8 @@ local cfg = scriptSettings:mapConfig({
         RAIN_VISOR_OPTICS_LENS_SMOOTH_PX = 32,      -- section 216
         RAIN_VISOR_OPTICS_DEPTH_TOLERANCE = 0.004,  -- section 216
         RAIN_VISOR_OPTICS_GHOST = true,        -- section 245 (G-2): physical external ghost
-        RAIN_VISOR_OPTICS_GHOST_GAIN = 0.0007,      -- 1 = stack R1 x G
+        RAIN_VISOR_OPTICS_GHOST_GAIN = 0.0007,      -- lamp ghosts; 1 = stack R1 x G (night lamps tuned down, section 251b)
+        RAIN_VISOR_OPTICS_GHOST_SUN_GAIN = 1,       -- section 252: sun ghost apart; 1 = physical
         RAIN_VISOR_OPTICS_GHOST_GEOMETRY = 0.23,  -- 1 = 4 t tan(theta_r) x curvature
         RAIN_VISOR_OPTICS_GHOST_SUN_BLUR = 0.82, -- section 249: analytic sun ghost spread (deg radius)
         RAIN_VISOR_OPTICS_GHOST_LIGHT_GAIN = 19, -- section 250c: x lamp image inside lamp boxes (night exposure compensation)
@@ -13037,8 +13041,16 @@ rainDynamicSceneCopyState.visorLayerParamUI = function(editor, item)
     elseif item.kind == 3 then
         rainDynamicSceneCopyState.cachedOptics:ui()
         ck('INT rim optics (R2h: inner-liner step + cliff / gentle lens)', 'RAIN_VISOR_LAYER_OPTICS')
+        ck('  rim source = V-D background (one copy less; no water / band in the rim)', 'RAIN_VISOR_LAYER_RIM_SRC_VD')
+        ck('Hidden meshes cast no shadow (section 252)', 'RAIN_VISOR_CASTER_CLEANUP')
+        ck('  screws / wings cast no shadow (section 254)', 'RAIN_VISOR_CASTER_TRIM')
+        ui.textWrapped(rainDynamicSceneCopyState.casterAudit.status or 'Shadow casters: pending')
         ui.separator()
         ck('V-D0 whole-visor defocus (image-space bokeh, our thin-lens CoC; TRAIL_REVIEW3 section 142)', 'RAIN_VISOR_LAYER_VD')
+        if r.RAIN_VISOR_LAYER_VD ~= true then
+            -- section 252: V-D is required (fabric reads as cloth only through it; E7 / ghosts / rim read its background)
+            ui.textColored('  Required: without V-D the fabric turns plastic and the E7 reflection / ghost input is black.', rgbm(1, .6, .2, 1))
+        end
         if r.RAIN_VISOR_LAYER_VD == true then
             sl('  entrance pupil A (mm)', 'RAIN_VISOR_LAYER_VD_APERTURE_MM', 0.0, 4.0, '%.2f')
             sl('  focus distance zf (m)', 'RAIN_VISOR_LAYER_VD_FOCUS_M', 0.03, 2.0, '%.3f')
@@ -13440,6 +13452,60 @@ end
 -- Native mesh world transforms/render lists need participation in the engine
 -- frame update. Prepare the allowlist after the helmet pose is final, then hide
 -- it immediately after the offscreen capture, before main-camera rendering.
+-- section 252: shadow caster cleanup, image-neutral only.
+--  * the probe KN5 copy never casts (its housing meshes were already off; its other meshes were only hidden);
+--  * a main-visor mesh the user hides (Visible box off) casts nothing; it gets its KN5 flag back when shown.
+-- Visibility toggled inside the frame (captures, overlay sheets) is NOT used: those meshes are drawn in the shadow
+-- pass. Overlay-drawn sheets are already off (visorLayerSceneHide), the four native glass meshes follow
+-- native_glass_state. The status lists the remaining casters with their triangle counts (measured once per model).
+rainDynamicSceneCopyState.casterAudit = {orig={},tris={}}
+rainDynamicSceneCopyState.shadowCasterAudit = function()
+    local st=rainDynamicSceneCopyState.casterAudit
+    local frame=ac.getSim().frame
+    if st.owner==visor and st.frame and frame-st.frame<30 then return end
+    st.frame=frame
+    if st.owner~=visor then st.owner=visor;st.orig={};st.tris={} end
+    if cfg.RUNTIME.RAIN_VISOR_CASTER_CLEANUP==false or not visor then
+        for _,e in ipairs(visor and MATERIAL_EDITORS or {}) do   -- give back what the cleanup turned off
+            if st.offByUs and st.offByUs[e.meshName] and e.targetMesh and #e.targetMesh>0 then e.targetMesh:setShadows(true) end
+        end
+        st.offByUs={};st.status='Shadow casters: cleanup off';return
+    end
+    local off,list,total=0,{},0
+    -- section 254: shell-outside trim (screws, wings) casts no shadow. Seen only on FRAME_MAIN in the mirror / F6 view;
+    -- 7 meshes, ~140k of the 363k caster triangles per cascade.
+    local trim=cfg.RUNTIME.RAIN_VISOR_CASTER_TRIM~=false and {SCREW_BLACK_BODY=true,SCREW_BLACK=true,SCREW_BACK_BODY=true,
+        SCREW_METAL=true,WING_TOPMOST=true,WING_TOPSIDE=true,WING_04=true} or {}
+    for _,e in ipairs(MATERIAL_EDITORS or {}) do
+        local ref=e.targetMesh
+        if ref and #ref>0 then
+            local name=e.meshName
+            if st.orig[name]==nil then st.orig[name]=ref:isCastingShadows(1) end
+            if e.visible==false or trim[name] then
+                if ref:isCastingShadows(1) then ref:setShadows(false) end
+                if st.orig[name] then off=off+1 end
+            elseif st.orig[name] and st.offByUs and st.offByUs[name] and not ref:isCastingShadows(1) then
+                ref:setShadows(true)   -- shown again: back to the KN5 flag
+            end
+            st.offByUs=st.offByUs or {}
+            st.offByUs[name]=(e.visible==false or trim[name]) and st.orig[name] or nil
+            if e.visible~=false and not trim[name] and ref:isCastingShadows(1) then
+                if st.tris[name]==nil then
+                    local ok,ib=pcall(function() return ref:getIndices() end)
+                    st.tris[name]=ok and ib and math.floor(((ib.size and ib:size()) or #ib)/3) or -1
+                end
+                total=total+math.max(st.tris[name],0)
+                list[#list+1]=string.format('%s %dk',name,math.floor(math.max(st.tris[name],0)/1000+.5))
+            end
+        end
+    end
+    local probe=rainDynamicSceneCopyState.visorLayer.probe
+    if probe then
+        local pm=probe:findMeshes('*')
+        for i=1,#pm do if pm:isCastingShadows(i) then pm:at(i):setShadows(false);off=off+1 end end
+    end
+    st.status=string.format('Shadow casters: %d mesh(es), %dk tris | %d off | %s',#list,math.floor(total/1000+.5),off,table.concat(list,', '))
+end
 rainDynamicSceneCopyState.nativeCaptureModel = {}
 rainDynamicSceneCopyState.nativeOccluderEnsure = function()
     local models=rainDynamicSceneCopyState.nativeCaptureModel
@@ -15334,7 +15400,17 @@ rainDynamicSceneCopyState.visorSceneStack = function(phase)
         captured = true
         if r.RAIN_VISOR_LAYER_OPTICS then
             vl.opticsReady=false
-            local opticsSource = rainDynamicSceneCopyState.visorOpticsCapture(sov.w, sov.h)
+            -- section 252: the rim source = the V-D background (copied after 'pre', full mips) -> one full-res copy less.
+            -- That copy is taken before the RainFX2 water and the EXT band: inside the rim lens the refracted image has
+            -- no drops / band. RIM_SRC_VD false = the own 'post' copy (scene + water + band, 6 mips).
+            local vd = rainDynamicSceneCopyState.visorDefocus
+            local opticsSource
+            if r.RAIN_VISOR_LAYER_RIM_SRC_VD == true and vd.bgReady and vd.bg then
+                opticsSource = vd.bg
+                if vl.opticsSource then vl.opticsSource:dispose(); vl.opticsSource = nil; vl.opticsMips = nil end
+            else
+                opticsSource = rainDynamicSceneCopyState.visorOpticsCapture(sov.w, sov.h)
+            end
             vl.opticsReady=opticsSource~=nil
             if opticsSource then
                 sov.src = opticsSource
@@ -18236,6 +18312,7 @@ function script.update(dt)
     rainDynamicSceneCopyState.physicsInputsUpdate()
     rainDynamicSceneCopyState.rainfx2Arbitrate()
     rainDynamicSceneCopyState.rainfx2Lifecycle()   -- LIFE-1
+    pcall(rainDynamicSceneCopyState.shadowCasterAudit)   -- section 252
 
     --------------------------------------------------------
     -- Initialize
@@ -18642,6 +18719,45 @@ end
 ------------------------------------------------------------
 
 
+-- section 253: a popup body of a fixed, user-resizable size. Popups auto-size to their content (the INT editor grew to
+-- almost the whole screen); the content now scrolls inside a child window and text wraps at its edge. The size is
+-- kept per popup in ac.storage; drag the grip under the body to change it.
+rainDynamicSceneCopyState.popupSizeStore = ac.storage({ materialEditorW = 620, materialEditorH = 560 }, 'popup_')
+rainDynamicSceneCopyState.sizedPopupBody = function(key, content)
+    local display = ac.getUI().windowSize
+    local w = math.min(math.max(rainDynamicSceneCopyState.popupSizeStore[key .. 'W'] or 620, 320), math.max(320, display.x - 60))
+    local h = math.min(math.max(rainDynamicSceneCopyState.popupSizeStore[key .. 'H'] or 560, 200), math.max(200, display.y - 120))
+    local ok, err = pcall(ui.childWindow, '##sizedPopup_' .. key, vec2(w, h), false, function()
+        -- section 254: fixed slider width (the label gets the rest, so widening the window shows more text) and the
+        -- full label as a tooltip on every slider / checkbox while this body draws.
+        ui.pushTextWrapPosition(0)
+        ui.pushItemWidth(rainDynamicSceneCopyState.popupSliderWidth or 200)
+        local slider0, checkbox0 = ui.slider, ui.checkbox
+        local function tip(label)
+            if type(label) == 'string' and ui.itemHovered() then
+                local text = label:gsub('##.*$', '')
+                if #text > 0 then ui.setTooltip(text) end
+            end
+        end
+        ui.slider = function(label, ...) local a, b2 = slider0(label, ...); tip(label); return a, b2 end
+        ui.checkbox = function(label, ...) local a, b2 = checkbox0(label, ...); tip(label); return a, b2 end
+        local okC, errC = pcall(content)
+        ui.slider, ui.checkbox = slider0, checkbox0
+        ui.popItemWidth()
+        ui.popTextWrapPosition()
+        if not okC then ui.text('Panel error: ' .. tostring(errC)) end
+    end)
+    if not ok then ui.text('Panel error: ' .. tostring(err)) end
+    ui.invisibleButton('##sizedPopupGrip_' .. key, vec2(w, 10))
+    if ui.itemHovered() or ui.itemActive() then ui.setMouseCursor(ui.MouseCursor.ResizeNWSE) end
+    if ui.itemActive() then
+        local d = ui.mouseDelta()
+        rainDynamicSceneCopyState.popupSizeStore[key .. 'W'] = math.min(math.max(w + d.x, 320), math.max(320, display.x - 60))
+        rainDynamicSceneCopyState.popupSizeStore[key .. 'H'] = math.min(math.max(h + d.y, 200), math.max(200, display.y - 120))
+    end
+    ui.textDisabled(string.format('%.0f x %.0f  (drag the line above to resize)', w, h))
+end
+
 local function drawMaterialEditorWindow(editor)
 
     if not materialEditWindowOpen 
@@ -18651,6 +18767,8 @@ local function drawMaterialEditorWindow(editor)
     end
 
     if ui.beginPopup(strMaterialEditorPopup) then
+      -- section 253: fixed-size, scrolling body with wrapped text; the size is the user's (drag the corner grip)
+      rainDynamicSceneCopyState.sizedPopupBody('materialEditor', function()
 
         ui.text(
             editor.materialName
@@ -18759,6 +18877,7 @@ local function drawMaterialEditorWindow(editor)
         if rainDynamicSceneCopyState.materialSettings.status then
             ui.textWrapped(rainDynamicSceneCopyState.materialSettings.status)
         end
+      end)
 
         -- s56 fix: every successful beginPopup needs endPopup (it was
         -- missing, which broke the popup and the window after it opened).

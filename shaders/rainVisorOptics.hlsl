@@ -437,7 +437,8 @@ float4 main(PS_IN pin) {
             float2 dA=sunA-aK;
             float u=dot(dA,major),v=dot(dA,minor);
             float sunG=dot(gOptLightWorld,view)>0?exp(-(u*u/(ra*ra)+v*v/(rb*rb)))/(3.14159265*ra*rb):0;   // sun ahead only
-            float3 layerIn=gOptSun*sunExternal*sunG;
+            // section 252: sun and lamps carry their own gains (sun: GHOST_SUN_GAIN, lamps: GHOST_GAIN); same cost
+            float3 layerIn=gOptSun*sunExternal*sunG*gOptGhostSunGain;
             // lamps (scene image inside the lamp boxes), blurred along the major axis
             float2 su=screenUV+aK*gOptProjectionScale;float lw=0;
             [unroll]for(int li=0;li<16;li++) {
@@ -453,12 +454,12 @@ float4 main(PS_IN pin) {
                     float w=exp(-o*o);
                     acc+=src*saturate((lum-lampT)/lampT)*w;wsum+=w;
                 }
-                layerIn+=acc/wsum*lw*gOptGhostLightGain;
+                layerIn+=acc/wsum*lw*gOptGhostLightGain*gOptGhostGain;
             }
             ghostIn+=layerIn*ratioK;
         }
         float2 off=(aCurve+aWedge)*gOptProjectionScale;
-        ghostResult=ghostIn*gOptGhostGain;
+        ghostResult=ghostIn;
         result+=ghostResult;
         ghostPx=length(off/gOptInvTarget);
     }

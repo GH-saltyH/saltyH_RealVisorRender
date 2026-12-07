@@ -71,12 +71,13 @@ Assetto Corsa(CSP)용 Lua 앱이다. 운전자 시점의 헬멧 바이저를 KN5
 
 자세한 판정과 순서는 [기능 목록과 남은 작업 검토](docs/RAINFX_V2_FEATURES_AND_PLAN.md)에 있다.
 
-- **INT 림 렌즈 소스:** 'post' 단계에서 복사한다. 'post'에서 읽은 HDR은 검정이라는 것이 확인됐다(§247e). 그래서 림 굴절 소스가 검정이거나 이전 값일 수 있다. V-D 배경으로 바꿀 후보다.
-- **V-D를 끈 경우:** E7(반사상, 고스트, 자동 동공, 조명 진단)의 입력이 검정이 된다. 지금은 V-D를 켜 두어야 한다.
-- **GHOST_GAIN 기본값 0.0007:** 해 고스트가 거의 보이지 않는다. 램프 고스트는 별도 게인(GHOST_LIGHT_GAIN)으로 보인다.
-- **빗물 / 꼬리 설정:** 40여 개 키의 코드 기본값이 게임에서 쓰는 ini 값과 다르다. 새 설치에서는 `settings_mats.ini`를 같이 둔다.
-- **성능:** 비용이 큰 순서로 V-D 디포커스 ≈1.6 ms, 유리 스택 'post' ≈0.75 ms, 그림자 캐스터 +0.35 ms다(세팡 맑음 측정, §194 / §207 / §210).
-- **밤 / 그늘 반사 가시도:** 환경광 가림과 그림자 광원이 없다. 밤에는 반사상이 약하고, 낮에는 장소와 무관하게 같은 정도로 보인다.
+- **INT 림 렌즈 소스:** 자체 'post' 복사(물방울 + 밴드 포함)를 쓴다. V-D 배경을 쓰는 토글(`RIM_SRC_VD`)은 복사 하나를 아끼지만 림 구역에서 방울 / 밴드가 빠져 기본 끔이다.
+- **V-D는 필수다:** 끄면 패브릭이 플라스틱처럼 보이고 E7(반사상, 고스트, 자동 동공) 입력이 검정이 된다. 끄면 UI에 경고가 뜬다.
+- **고스트 게인:** 램프 고스트 = GHOST_GAIN 0.0007 × LIGHT_GAIN 19(밤 기준 조정값), 해 고스트 = GHOST_SUN_GAIN 1(물리값).
+- **옛 RainFX(v1) 설정:** `RAIN_NEW_TRAIL_*`, `RAIN_DYNAMIC_*` 등은 RainFX2가 켜지면 쓰이지 않는다. 기본값은 게임 값으로 맞췄고, 제거 후보다.
+- **그림자 캐스터:** 숨긴 메시, 사본, 나사 / 윙은 그림자를 내지 않는다. 남은 캐스터와 삼각형 수는 INT 패널 상태 줄에 나온다.
+- **성능(밤 폭우 피크, AbuDhabi, RTX 3070, 출력 3240×1823):** 내부 100 %에서 49.6 FPS(우리 ≈6.5 ms), DLSS Ultra Performance(33 %)에서 80.9 FPS(우리 ≈2.9 ms). 내부 해상도는 사용자 선택이며 참고 수치다. 최적화는 해상도와 무관한 고정 비용을 줄이는 쪽으로 한다(§252–254).
+- **밤 / 그늘 반사 가시도:** 환경광 가림과 그림자 광원은 없다. 사용자 판정으로 통과 수준이며 추가 작업은 보류다.
 - **DLSS:** 머리에 고정된 반사상이 배경 모션 벡터에 끌리는 잔상이 있다. 평가 중이다.
 
 ## 설치와 배포
@@ -103,7 +104,7 @@ python docs/tools/check_installation.py --root 'D:/Games/Assetto Corsa/apps/lua/
 |---|---|
 | 버전과 기준 커밋 | [개발 버전 이력](docs/VERSION_HISTORY.md) |
 | 기능 목록, 남은 작업, 점검 사항 | [기능 목록과 남은 작업 검토](docs/RAINFX_V2_FEATURES_AND_PLAN.md) |
-| 0.7.5 이후 전체 작업 기록(§1–251b) | [TRAIL_REVIEW3](docs/RAINFX_V2_TRAIL_REVIEW3.md) |
+| 0.7.5 이후 전체 작업 기록(§1–254) | [TRAIL_REVIEW3](docs/RAINFX_V2_TRAIL_REVIEW3.md) |
 | 물방울 외형 채택 상태와 빗물 로드맵 | [DROP_LOOK_STATE](docs/RAINFX_V2_DROP_LOOK_STATE.md) |
 | 고스트 모델 조사 | [GHOST_MODEL_STUDY](docs/RAINFX_V2_GHOST_MODEL_STUDY.md) |
 | 성능 측정과 지침 | [PERF](docs/RAINFX_V2_PERF.md), [PERF_GUIDELINES](docs/RAINFX_V2_PERF_GUIDELINES.md) |

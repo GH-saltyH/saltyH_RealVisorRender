@@ -1428,7 +1428,7 @@ return function(d)
         local interior=r.RAIN_VISOR_OPTICS_TIER>=1 and
             (r.RAIN_VISOR_OPTICS_REFLECTION_GAIN>0 or r.RAIN_VISOR_OPTICS_DOUBLE_GAIN>0)
         -- legacy dust / smudge / scratch glare removed (TRAIL_REVIEW3 section 107): only ghosts remain here
-        local glare=r.RAIN_VISOR_OPTICS_GHOST~=false and r.RAIN_VISOR_OPTICS_GHOST_GAIN>0   -- section 245
+        local glare=r.RAIN_VISOR_OPTICS_GHOST~=false and (r.RAIN_VISOR_OPTICS_GHOST_GAIN>0 or (r.RAIN_VISOR_OPTICS_GHOST_SUN_GAIN or 1)>0)   -- section 245, 252
         return interior or glare
     end
     -- section 250c (G-3d'): lamp REGIONS for the ghost. Section 250 drew a gaussian per [LIGHT_n] point, but those are
@@ -1684,6 +1684,7 @@ return function(d)
             gOptDoubleGain=r.RAIN_VISOR_OPTICS_DOUBLE_GAIN,
             -- G-2 (section 245): physical external ghost (stack R1 x G, curvature x thickness separation)
             gOptGhostOn=r.RAIN_VISOR_OPTICS_GHOST~=false and 1 or 0,gOptGhostGain=r.RAIN_VISOR_OPTICS_GHOST_GAIN,
+            gOptGhostSunGain=r.RAIN_VISOR_OPTICS_GHOST_SUN_GAIN or 1,   -- section 252: sun ghost apart from the lamp ghosts
             gOptGhostGeometry=r.RAIN_VISOR_OPTICS_GHOST_GEOMETRY or 1,
             gOptGhostSunBlur=r.RAIN_VISOR_OPTICS_GHOST_SUN_BLUR or .5,   -- section 249: analytic sun ghost
             gOptGhostLightBlur=r.RAIN_VISOR_OPTICS_GHOST_LIGHT_BLUR or 1,   -- section 250c: lamp ghost = scene mip (defocus)
@@ -1766,7 +1767,8 @@ return function(d)
             {'Indirect sun base (shaded, open hemisphere)','RAIN_VISOR_LAYER_BOUNCE_BASE',0,1,'%.2f'},
             {'Internal double-image gain','DOUBLE_GAIN',0,5,'%.2f'},
             {'Visor thickness','THICKNESS',0,.010,'%.4f m'},
-            {'External ghost gain (1 = physical: stack R1 x G)','GHOST_GAIN',0,5,'%.4f'},
+            {'Lamp ghost gain (1 = physical: stack R1 x G; night lamps)','GHOST_GAIN',0,5,'%.4f'},
+            {'Sun ghost gain (1 = physical; section 252)','GHOST_SUN_GAIN',0,5,'%.4f'},
             {'External ghost separation (1 = thickness x curvature; negative flips)','GHOST_GEOMETRY',-3,3,'%.2f'},
             {'  sun ghost spread (deg radius; sun disc 0.27; section 249)','GHOST_SUN_BLUR',.27,3,'%.2f'},
             {'  lamp ghost gain (night exposure compensation; track [LIGHT_n] + headlights; section 250b)','GHOST_LIGHT_GAIN',0,2000,'%.0f'},
