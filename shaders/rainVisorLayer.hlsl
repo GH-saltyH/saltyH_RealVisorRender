@@ -329,7 +329,10 @@ float4 rvLayerMain(PS_IN pin)   // O1 (docs/RAINFX_V2_TRAIL_REVIEW3.md section 8
             // ramp (no drawn lines). The lens blur ramps in right behind the step instead of growing with the deviation.
             float ru = 1.0 - saturate(rimField.b);                       // 0 at the inner liner .. 1 at the outer edge
             float sdT = rimField.a;                                       // texels to the nearest band edge (> 0 inside)
-            float inner = ru < 0.5 ? 1.0 : 0.0;                           // the step belongs to the inner liner only
+            float inner = ru < 0.5 ? 1.0 : 0.0;                           // the step at the inner liner
+            // section 255 (reference): the outer edge carries the same step / risers (same shape as the inner liner)
+            float outerStep = (ru >= 0.5 && gLayerRimOuter > 0.5) ? 1.0 : 0.0;
+            float edgeStep = max(inner, outerStep);
             float stepT = saturate(sdT / max(gLayerRimStepTex, 0.05));    // 0 at the edge .. 1 behind the step
             // R2f (section 97): the risers come back as CONNECTED lines -- their phase is the smooth edge distance (parallel to
             // the edge), not the normalized s (whose iso-lines kinked into bracket pieces); AA by the screen footprint
@@ -396,7 +399,7 @@ float4 rvLayerMain(PS_IN pin)   // O1 (docs/RAINFX_V2_TRAIL_REVIEW3.md section 8
             }
             float3 rimC = body;
             // the step zone [0, StepTex) at the inner edge: N risers fanning [0, max(StepDeg, jump)] (R2f)
-            float wStep = inner * (stepT < 1.0 ? 1.0 : 0.0);
+            float wStep = edgeStep * (stepT < 1.0 ? 1.0 : 0.0);
             if (wStep > 0.5)
             {
                 float dStep = radians(max(gLayerRimStepDeg, gLayerRimDevDeg)) * kInc;
@@ -422,7 +425,7 @@ float4 rvLayerMain(PS_IN pin)   // O1 (docs/RAINFX_V2_TRAIL_REVIEW3.md section 8
                 float fr = frac(ph);
                 float riser = aa > 0.5 ? gLayerRimRiser
                     : (1.0 - smoothstep(gLayerRimRiser - aa, gLayerRimRiser + aa, fr)) * (1.0 - smoothstep(1.0 - aa, 1.0, fr));
-                rimC = lerp(body, stepC, inner * (stepT < 1.0 ? riser : 0.0) * saturate(gLayerRimStepK));
+                rimC = lerp(body, stepC, edgeStep * (stepT < 1.0 ? riser : 0.0) * saturate(gLayerRimStepK));
             }
             rimC *= 1.0 - saturate(gLayerOpticsConvexTint) * saturate(lensField.a);
             rimC *= max(gLayerOpticsBrightness, 0.0);

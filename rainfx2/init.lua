@@ -164,6 +164,7 @@ local DEFAULTS = {
   scatterK = 1.0, scatterFilm = 0.3, scatterSpray = 0.0,   -- F3: scatterM / M0 removed (fine droplets are drawn as drops)
   scatterMax = 0.35, scatterMip = 6.5, scatterSky = 0.3, scatterGain = 1.1,
   filmK = 1.0, sprayK = 1.0,
+  coverOn = true, coverLen = 40.0, coverConeDeg = 10.0, coverTau = 0.25, coverWindK = 0.0, coverHz = 15,   -- section 255: rain cover (tunnel, roof, billboard)
   veilBright = 1.0,   -- F2: hazeK / hazeMip / veilMix removed (one veil = the surface scatter)
   depthCoverage = 0.35, debug = 0, debugBright = 1.0,
 }
@@ -836,6 +837,7 @@ function R2:updateInputs(sim)
   local sprayMMs = spray * 1e-3 * vOwn * etaS                -- g/m^3 -> m^3/m^3 (1e-6) x m/s -> mm/s (1e3)
   local splashMMs = (info.splash or 0) * p.sprayLWC0 * p.sprayK * 1e-3 * vOwn * p.splashShare
   local intensity = self.store.intensityFix and self.store.intensityFixV or sim.rainIntensity   -- M-REF2: measurement override
+  intensity = intensity * self:rainCover(sim)   -- section 255: no falling rain under a roof / in a tunnel (spray unchanged)
   self.weather.compute({ rainIntensity = intensity, weatherType = sim.weatherType, speedRel = speedRel,
                          splashMMs = splashMMs, airT = self.fineT, airRH = self.fineRH, p = p }, self.stats)
   self.stats.speedRel = speedRel
@@ -1575,6 +1577,75 @@ local function uiSection(title, open, fn)
   ui.treeNode(title .. '###rfx2sec_' .. title:sub(1, 12), open and ui.TreeNodeFlags.DefaultOpen or 0, fn)
 end
 
+-- section 255: RAIN COVER. Falling rain reaches the visor only from the sky above it. Like CSP's own rain occlusion (a
+-- top-down depth map) the test is VERTICAL by default: rays from the eye straight up (centre + 4 at coverConeDeg) against
+-- the track's render geometry (roofs, tunnels, bridges, billboards; culling off so single-sided roofs count). The open
+-- fraction of the cone, smoothed (coverTau), scales the rain supply; road spray / splash keep their own sources.
+-- 255b (pit lane at Yas Marina read 0 % open under open sky): the first version tilted the rays to the WORLD rain velocity
+-- (gravity + wind x 0.6 -> ~30 deg in a heavy-rain wind) and they ran into the pit building beside the lane. coverWindK now
+-- sets the share of that tilt (0 = vertical, as CSP). Rays are rate-limited (coverHz) since one ray over the whole track
+-- can cost ~1 ms near big meshes; hidden meshes do not count; the last hit mesh per ray is shown for diagnosis.
+function R2:rainCover(sim)
+  local p = self.p
+  local c = self.coverState or { hit = { false, false, false, false, false }, name = {}, i = 0, v = 1, t = 0, ms = 0, msRay = 0 }
+  self.coverState = c
+  if p.coverOn == false then c.v = 1; return 1 end
+  local dt = math.max(sim.dt or 0.016, 1e-3)
+  c.t = c.t + dt
+  if c.t >= 1 / math.max(p.coverHz or 15, 1) then
+    c.t = 0
+    if c.root == nil then
+      local ok, root = pcall(ac.findNodes, 'trackRoot:yes')
+      c.root = ok and root or false
+      c.ref = ac.emptySceneReference and ac.emptySceneReference() or nil
+    end
+    local up = vec3(0, 1, 0)
+    local w = p.coverWindK or 0
+    if w > 0 then
+      local d = self.inp and self.inp.rainVelWorld or vec3(0, -1, 0)
+      up = vec3(0, 1, 0) + vec3(-d.x, 0, -d.z) * (w / math.max(-d.y, 1))
+    end
+    up:normalize()
+    local side = math.abs(up.y) < 0.9 and up:clone():cross(vec3(0, 1, 0)):normalize() or up:clone():cross(vec3(1, 0, 0)):normalize()
+    local fwd = up:clone():cross(side):normalize()
+    c.i = c.i % 5 + 1
+    local dir = up
+    if c.i > 1 then
+      local a = math.rad(p.coverConeDeg or 10)
+      local q = ({ side, fwd, -side, -fwd })[c.i - 1]
+      dir = (up * math.cos(a) + q * math.sin(a)):normalize()
+    end
+    local pos = sim.cameraPosition + dir * 0.4   -- start outside the helmet / car shell
+    local len = p.coverLen or 40
+    local dist, t0, name = -1, os.preciseClock(), nil
+    if c.root then
+      local ok, r = pcall(function() return c.root:raycast(render.createRay(pos, dir, len), c.ref or true, nil, nil, nil, -1) end)
+      if ok and type(r) == 'number' and r >= 0 then
+        dist = r
+        if c.ref then
+          local okN, vis = pcall(function() return c.ref:isVisible() end)
+          if okN and vis == false then dist = -1 end
+          local okM, nm = pcall(function() return c.ref:name() end)
+          name = (okM and nm or '?') .. (okN and vis == false and ' (hidden: ignored)' or '')
+        end
+      end
+    end
+    if dist < 0 and physics and physics.raycastTrack then
+      local ok, r = pcall(physics.raycastTrack, pos, dir, len)
+      if ok and type(r) == 'number' and r >= 0 and r <= len then dist = r; name = 'track physics mesh' end
+    end
+    c.msRay = (os.preciseClock() - t0) * 1000
+    c.ms = c.ms * 0.9 + c.msRay * 0.1
+    c.hit[c.i] = dist >= 0 and dist <= len
+    c.name[c.i] = name and string.format('%s @ %.1f m', name, dist) or '-'
+  end
+  local open = 0
+  for k = 1, 5 do if not c.hit[k] then open = open + 1 end end
+  c.v = c.v + (open / 5 - c.v) * (1 - math.exp(-dt / math.max(p.coverTau or 0.25, 1e-3)))
+  c.v = math.min(math.max(c.v, 0), 1)
+  return c.v
+end
+
 function R2:ui()
   local s = self.store
   ui.text('RainFX v2 (cell-gather): ' .. (self.err and 'ERROR' or self.status))
@@ -1628,6 +1699,17 @@ function R2:ui()
     self.p.rainSpreadDeg = uiSlider('##rfx2rsd', self.p.rainSpreadDeg, 0, 40, 'Rain direction spread (gusts): %.0f deg')
     self.p.crownMM = uiSlider('##rfx2cr', self.p.crownMM, 0, 60, 'Helmet crown runoff over the visor top (at rest): %.0f mm catch')
     self.p.rainWindK = uiSlider('##rfx2rwk', self.p.rainWindK or 0.6, 0, 1, 'Rain drift by the wind (helmet height / shelter): %.2f')
+    if ui.checkbox('Rain cover: no falling rain under roofs / in tunnels (section 255)##rfx2cov', self.p.coverOn ~= false) then self.p.coverOn = self.p.coverOn == false end
+    if self.p.coverOn ~= false then
+      self.p.coverConeDeg = uiSlider('##rfx2cvc', self.p.coverConeDeg or 10, 0, 45, 'Cover ray cone: %.0f deg')
+      self.p.coverLen = uiSlider('##rfx2cvl', self.p.coverLen or 40, 5, 200, 'Cover ray length: %.0f m')
+      self.p.coverWindK = uiSlider('##rfx2cvw', self.p.coverWindK or 0, 0, 1, 'Cover ray tilt by the wind: %.2f (0 = vertical, as CSP)')
+      self.p.coverHz = uiSlider('##rfx2cvh', self.p.coverHz or 15, 2, 60, 'Cover rays per second: %.0f')
+      local cs = self.coverState or {}
+      uiInfo(string.format('Rain cover: %.0f %% open | ray CPU last %.3f ms, avg %.3f ms per ray (%.0f rays/s)',
+        (cs.v or 1) * 100, cs.msRay or 0, cs.ms or 0, self.p.coverHz or 15))
+      for k = 1, 5 do ui.text(string.format('    ray %d: %s', k, cs.name and cs.name[k] or '-')) end
+    end
   end)
   uiSection('Spray and haze (SP0 / SP1 / H1)', true, function()
     s.sprayK = uiSlider('##rfx2sk', s.sprayK, 0, 5, 'Spray gain (cars ahead / road spray; 0 hides spray): %.2f')

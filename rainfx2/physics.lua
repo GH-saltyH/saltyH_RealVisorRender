@@ -136,6 +136,7 @@ function P.inputs(sim, p, out)
   local rainVel = vec3(0, -p.terminalSpeed, 0) + wind * (p.rainWindK or 0.6) - carVel   -- W1h: own wind factor
   out.accelW, out.airW = accel, air
   out.rainVel = rainVel
+  out.rainVelWorld = vec3(0, -p.terminalSpeed, 0) + wind * (p.rainWindK or 0.6)   -- section 255: fall path over the ground (cover rays)
   out.speedRel = rainVel:length()
   -- breakdown for the review UI
   out.carSpeed = carVel:length()
