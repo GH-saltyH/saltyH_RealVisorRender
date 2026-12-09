@@ -50,6 +50,12 @@ RainFX2가 자리를 잡았으므로 옛 RainFX(v1) 경로를 깨끗하게 걷�
 - 개발용 토글 하나로 함수 진입 기록을 켠다: `rainDynamicSceneCopyState`의 함수와 최상위 로컬 함수를 감싸 호출 횟수를 센다.
 - 장면: 콕핏 맑음 / 약한 비 / 폭우 / 밤, 외부 카메라, 미러, UI 탭 전체 열기.
 - 결과: "RainFX2 세션에서 한 번도 불리지 않은 함수" 목록을 파일로 남긴다. 이것이 단계 1–3의 삭제 목록이다.
+- **구현(2026-12-10, TRAIL_REVIEW3 §265):**
+  - realvisor.lua 맨 위의 `RV_TRACE`(전역)가 `debug.sethook('call')`로 모든 Lua 함수 진입을 `source:linedefined`로 센다. 지역 함수와 모듈 함수도 포함된다.
+  - 플래그 파일 `tmp/legacy_trace.on`이 있으면 앱 로드부터 기록한다. 그래서 로드 때만 도는 코드도 잡힌다.
+  - UI는 RainFX 탭 → 'Legacy trace'다. 장면 이름을 고르고 저장하면 `tmp/legacy_trace_<시각>_<장면>.txt`가 생긴다.
+  - `docs/tools/legacy_trace_report.py`가 파일을 합쳐 `tmp/legacy_trace_report.md`를 만든다. 파일별로 한 번도 들어가지 않은 함수(줄, 대략 크기, 이름)와 장면별 커버리지가 나온다.
+  - 기록과 분석은 같은 realvisor.lua 판에서 해야 한다(줄 번호 기준).
 
 ### 단계 1: 유리 스택 구동 일원화
 

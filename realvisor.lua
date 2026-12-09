@@ -7,6 +7,43 @@ local strVersion= '0.10.0'
 local appNameDebug = '[RealVisor_v' .. strVersion .. ']'
 
 ------------------------------------------------------------
+-- LEGACY-0 (docs/RAINFX_LEGACY_REMOVAL_PLAN.md, stage 0): execution trace. Counts every Lua function entry by
+-- source:linedefined (local functions and module functions included) through debug.sethook('call'). Dev only:
+-- the hook costs CPU on every call. Armed by the flag file tmp/legacy_trace.on, so load-time code is recorded too
+-- (RainFX tab -> 'Legacy trace'). Saved as tmp/legacy_trace_<time>_<label>.txt; docs/tools/legacy_trace_report.py
+-- merges the files and lists the functions never entered. Off (no flag file): this block costs one fileExists.
+------------------------------------------------------------
+RV_TRACE = { on = false, counts = {}, calls = 0, folder = ac.getFolder(ac.FolderID.ScriptOrigin) }   -- global
+RV_TRACE.flag = RV_TRACE.folder .. '/tmp/legacy_trace.on'
+RV_TRACE.start = function()
+    if not (debug and debug.sethook and debug.getinfo) then RV_TRACE.status = 'debug.sethook unavailable'; return end
+    local counts, getinfo = RV_TRACE.counts, debug.getinfo
+    debug.sethook(function()
+        local i = getinfo(2, 'S')
+        if i and i.what == 'Lua' then
+            local k = i.source .. ':' .. i.linedefined
+            counts[k] = (counts[k] or 0) + 1
+        end
+    end, 'c')
+    RV_TRACE.on = true; RV_TRACE.t0 = os.time(); RV_TRACE.status = 'recording'
+end
+RV_TRACE.stop = function()
+    if debug and debug.sethook then debug.sethook() end
+    RV_TRACE.on = false; RV_TRACE.status = 'stopped'
+end
+RV_TRACE.save = function(label)
+    local name = string.format('%s/tmp/legacy_trace_%s_%s.txt', RV_TRACE.folder, os.date('%Y%m%d_%H%M%S'),
+        (label or 'session'):gsub('[^%w_%-]', '_'))
+    local f = io.open(name, 'wb')
+    if not f then RV_TRACE.status = 'cannot write ' .. name; return end
+    local n = 0
+    for k, c in pairs(RV_TRACE.counts) do f:write(c, '\t', k, '\n'); n = n + 1 end
+    f:close()
+    RV_TRACE.status = string.format('saved %d functions -> %s', n, name)
+end
+if io.fileExists(RV_TRACE.flag) then RV_TRACE.start() end
+
+------------------------------------------------------------
 -- PERF-1 PROFILER (docs/RAINFX_V2_PERF.md). Every render.on / render.onSceneReady callback registered by this
 -- script, script.update and windowMain are timed while profiling is on (RainFX tab -> 'Performance profile';
 -- Render Stats shows 'RV <event> L<line>' with CPU and GPU). Off: one boolean test per callback.
@@ -22486,6 +22523,31 @@ windowMain = function(dt)
     RV_PROF.add('RV windowMain UI (CPU)', (os.preciseClock() - t0) * 1000)
 end
 rainDynamicSceneCopyState.rvProfileUI = function()
+    -- LEGACY-0: execution trace controls (see RV_TRACE at the top of the file)
+    ui.text('Legacy trace (removal plan stage 0; dev only, costs CPU while recording)')
+    local armed = io.fileExists(RV_TRACE.flag)
+    if ui.checkbox('  record from app load (flag file tmp/legacy_trace.on; reload the app after ticking)', armed) then
+        if armed then os.remove(RV_TRACE.flag)
+        else local f = io.open(RV_TRACE.flag, 'wb'); if f then f:write('1'); f:close() end end
+    end
+    if ui.button(RV_TRACE.on and '  stop##rvtrace' or '  start now##rvtrace') then
+        if RV_TRACE.on then RV_TRACE.stop() else RV_TRACE.start() end
+    end
+    ui.sameLine()
+    if ui.button('reset counts##rvtrace') then for k in pairs(RV_TRACE.counts) do RV_TRACE.counts[k] = nil end end
+    RV_TRACE.labels = RV_TRACE.labels or { 'cockpit_dry', 'cockpit_light_rain', 'cockpit_heavy_rain', 'night_heavy_rain',
+        'outside_cameras', 'mirrors', 'all_ui_tabs', 'replay', 'session' }
+    RV_TRACE.label = RV_TRACE.label or 1
+    ui.text('  scenario:'); ui.sameLine()
+    for i, l in ipairs(RV_TRACE.labels) do
+        if ui.radioButton(l .. '##rvtrace', RV_TRACE.label == i) then RV_TRACE.label = i end
+        if i % 5 ~= 0 and i < #RV_TRACE.labels then ui.sameLine() end
+    end
+    if ui.button('  save trace file##rvtrace') then RV_TRACE.save(RV_TRACE.labels[RV_TRACE.label]) end
+    local n = 0
+    for _ in pairs(RV_TRACE.counts) do n = n + 1 end
+    ui.text(string.format('  %s | %d functions entered so far', RV_TRACE.status or (RV_TRACE.on and 'recording' or 'off'), n))
+    ui.separator()
     if ui.checkbox('Performance profile (every callback of the app: Render Stats "RV ..." CPU+GPU, CPU table below)',
         cfg.RUNTIME.RAIN_PERFORMANCE_PROFILING) then
         cfg.RUNTIME.RAIN_PERFORMANCE_PROFILING = not cfg.RUNTIME.RAIN_PERFORMANCE_PROFILING
