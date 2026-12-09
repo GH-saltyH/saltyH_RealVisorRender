@@ -1,7 +1,7 @@
 # CSP preview728 dwrite.dll 역공학 2차 — 최속·합리적 화질 RainFX 구현안
 
 2026-10-25. 대상: `lights-patch-v0.3.0-preview728/dwrite.dll`
-(SHA256 `027fe86e…bf56a9`, 1차 분석 [CSP728_RAINFX_STATIC_ANALYSIS](CSP728_RAINFX_STATIC_ANALYSIS.md)과 동일 파일).
+(SHA256 `027fe86e…bf56a9`, 1차 분석 [CSP728_RAINFX_STATIC_ANALYSIS](archive/rainfx_v1/CSP728_RAINFX_STATIC_ANALYSIS.md)과 동일 파일).
 DLL은 수정·실행하지 않았다. PE/문자열/내장 ZIP/DXBC/x64 정적 분석과 오프라인 프로토타입만 수행했다.
 **게임 내 구현·성능 측정은 아직 없다.** 아래 ms 값은 모두 추정치이며 `render.measure`로 확인해야 한다.
 
@@ -17,7 +17,7 @@ DLL은 수정·실행하지 않았다. PE/문자열/내장 ZIP/DXBC/x64 정적 �
 - 근거: CSP 자신의 windscreen/screen-drops/helmet 구현이 모두 **GPU 입자 + UV/화면 공간 저비트 맵 +
   밉 LOD 블러 굴절** 구조다(§1). Lua에는 compute·UAV·커스텀 VS가 없으므로 같은 구조를 픽셀 셰이더만으로
   옮기는 형태가 셀-gather다.
-- 이전 제안 [RAINFX_CSP_REDESIGN](RAINFX_CSP_REDESIGN.md)(CPU 방울 + `alterVertices` 배치)과 비교하면
+- 이전 제안 [RAINFX_CSP_REDESIGN](archive/rainfx_v1/RAINFX_CSP_REDESIGN.md)(CPU 방울 + `alterVertices` 배치)과 비교하면
   CPU 0.6–1.0 ms 목표와 nominal 41 MiB/s 정점 업로드가 없어지고, 합체(coalescence)가 gather 과정에서 자동으로 생긴다.
 
 ## 1. 이번에 확인한 사실 (증거)

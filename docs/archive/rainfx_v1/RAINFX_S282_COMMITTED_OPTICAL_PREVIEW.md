@@ -118,7 +118,7 @@ been measured. Local checks do not establish FPS or claim the final RainFX model
 is complete. The next game evaluation must inspect the visible candidate once;
 only a concrete rendering/safety failure should interrupt the remaining essential
 interaction work. Source modules from s280/s281 and sealed old prototypes remain
-unchanged; new derivatives are under `docs/runtime/s282` to use existing deployment.
+unchanged; new derivatives are under `docs/archive/p0/runtime/s282` to use existing deployment.
 
 ## First CSP entry correction
 

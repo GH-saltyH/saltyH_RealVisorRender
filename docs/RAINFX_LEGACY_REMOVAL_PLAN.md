@@ -28,7 +28,7 @@ RainFX2가 자리를 잡았으므로 옛 RainFX(v1) 경로를 깨끗하게 걷�
 | v1 시뮬레이션 / 상태 | ≈5.7k 줄 | `updateRainGPUState`, `initializeRainGPUState`, `requestRainDynamicStateReadback`, `waterField*`(UpdateTrail, DrawStamps, ImpactSheet, Splash*), `updateBirthMask`, `updateTrailMask`, `smear*`, `gpuSplashRender`, `newTrailMode`, `preparePhysics*` |
 | v1 메시 / 표면 테스트 | ≈1.3k 줄 | `initializeRainDynamicSurfaceTest`, `initializeRainDynamicMeshTest`, `applyRainDynamicStateToSurfaceMesh`, `rainDynamicSurface*Lookup`, `updateMergeCommands`, `gpuHeadsRun`, `gpuOverrideWrite` |
 | v1 UI | ≈1.6k 줄 | `newTrailUI`(1.0k), `rainUIUpdateProfile` 일부, 도움말 표(`uiHelp`의 RAIN_DYNAMIC_*) |
-| P0 / 오버레이 프로브 | ≈1.5k 줄 + docs 트리 | `probeCapture`(1.0k), `rainOverlayHud`, `s282ProductUI`, `docs/runtime/s282`, `docs/probes/s151`, `docs/prototypes/*`(실행 코드 일부) |
+| P0 / 오버레이 프로브 | ≈1.5k 줄 + docs 트리 | `probeCapture`(1.0k), `rainOverlayHud`, `s282ProductUI`, `docs/archive/p0/runtime/s282`, `docs/archive/p0/probes/s151`, `docs/prototypes/*`(실행 코드 일부) |
 | 인라인 HLSL | 45 블록 중 v1 몫 | `RAINFXDYNAMICDROP` 등 |
 | RUNTIME 키 | ≈835개 중 ≈350개 | `RAIN_DYNAMIC_WATER/SMEAR/TRAIL/MICRO/DROP/HAZE/BIRTH/IMPACT/MESH/STATE`, `RAIN_GPU_*`, `RAIN_NEW_TRAIL_*`, `RAIN_FILM_*`, `RAIN_PHYSICS_*`, `RAIN_FORCE_*`, `RAIN_SURFACE_COAT_*` |
 | Lua 모듈 | 6개 | `rain_birth_gpu`, `rain_birth_model`, `rain_environment`, `rain_film`, `rain_physics_units`, `rain_trails`(`rain_surface`는 1번 표 참고) |
@@ -83,12 +83,13 @@ RainFX2가 자리를 잡았으므로 옛 RainFX(v1) 경로를 깨끗하게 걷�
 - `newTrailUI`와 v1 탭을 지운다. P0(`probeCapture`, `rainOverlayHud`, `s282ProductUI`)를 지우고, `docs/runtime` / `docs/probes` / `docs/prototypes`에서 실행 코드 의존을 끊는다.
 - `r2GlassProbe`(D2)는 진단 가치가 남았는지 사용자 판단으로 정한다.
 - README의 "docs 일부는 실행 코드" 주의를 지운다.
-- **구현(2026-12-10, TRAIL_REVIEW3 §265d):** stage probe, s49 그림자 프로브(셰이더 포함), `RAIN_VISOR_OVERLAY` 제거. `runtime_dependencies.json` / `check_project.py` / `check_installation.py`를 실제 실행 파일 기준으로 다시 썼다. `r2GlassProbe`(D2)는 남김(사용자 판단 대기).
+- **구현(2026-12-10, TRAIL_REVIEW3 §265d):** stage probe, s49 그림자 프로브(셰이더 포함), `RAIN_VISOR_OVERLAY` 제거. `runtime_dependencies.json` / `check_project.py` / `check_installation.py`를 실제 실행 파일 기준으로 다시 썼다. `r2GlassProbe`(D2)는 사용자 결정으로 단계 5 커밋에서 지웠다(§265e).
 
 ### 단계 5: 설정 / 문서 마무리
 
 - 설정 정리 도구: `settings_mats.ini`에서 코드에 없는 키를 백업 뒤 지운다(지금 84개 + 단계 2–4에서 생기는 것).
 - 문서: v1 설계 문서는 `archive/`로 옮기고, docs 색인과 README를 갱신한다.
+- **구현(2026-12-10, TRAIL_REVIEW3 §265e):** `docs/tools/prune_settings_mats.py`(dry run / `--apply` + 백업), 저장소 ini에서 읽히지 않는 키 236개 제거. v1 문서 276개를 `docs/archive/rainfx_v1/`, P0 코드 트리를 `docs/archive/p0/`로 옮기고 링크를 고쳤다. D2 유리 프로브도 지웠다. 정리 계획은 여기서 끝난다.
 
 ## 5. 위험과 대응
 

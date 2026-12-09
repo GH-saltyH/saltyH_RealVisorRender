@@ -6864,74 +6864,6 @@ render.onSceneReady(function()
         rainDynamicSceneCopyState.r2HousingMask.status='H-mask error: '..tostring(err)
     end
 end)
--- D2 GLASS PROBE (docs/RAINFX_V2_TRAIL_REVIEW3.md section 88; road map 6, section 87): the car glass is drawn by CSP after
--- every stage we can hook, so the visor optics (no depth) lie under the windscreen water. 'Reconstruct then reserve' (87a)
--- needs the glass WITH CSP's water in a shot of our own. Diagnostic only: the focused car's transparent meshes (minus the
--- visor KN5) at the main camera, transparent pass + main shaders, over a grey clear colour, shown in the RainFX2 UI. Runs
--- only while the RainFX2 'D2 probe' box is on (half resolution, every frame).
-rainDynamicSceneCopyState.r2GlassProbe = {}
-rainDynamicSceneCopyState.r2GlassProbeUpdate = function()
-    local st=rainDynamicSceneCopyState.r2GlassProbe
-    local core=rainDynamicSceneCopyState.rainfx2Active and rainDynamicSceneCopyState.rainfx2Active()
-    if not core or not (core.p and core.p.glassProbe) then
-        if st.shot then st.shot:dispose();st.shot=nil end
-        st.ready=false;st.status='off';return
-    end
-    local sim=ac.getSim();if not sim then return end
-    local car=sim.focusedCar or 0
-    -- D2b (section 88): mode 0 = transparent car meshes only, 1 = the whole car (checks that the shot draws at all), 2 = the
-    -- transparent meshes over a WHITE clear colour (clean glass on grey can look grey; tint / water show against white)
-    local mode=math.floor((core.p.glassProbeMode or 0)+0.5)
-    if not st.glass or st.car~=car or (st.visorRef~=visor) or st.mode~=mode then
-        local root=ac.findNodes('carRoot:'..car)
-        local all=root:findMeshes('*')
-        local glass=ac.emptySceneReference()
-        local n=0
-        st.names={}
-        for i=1,#all do
-            if all:isTransparent(i) then
-                n=n+1
-                if #st.names<6 then st.names[#st.names+1]=all:name(i) end
-                if mode~=1 then glass:append(all:at(i)) end
-            end
-        end
-        if mode==1 then glass=all end
-        -- D2c (section 88: modes 0 / 1 drew nothing -- a mesh subset of the car is not drawn by a shot, cf. the H-mask KN5 copy,
-        -- section 59): node references like the v1 refraction shot (sceneRoot, transparent pass: it did show the car glass tint)
-        if mode==3 then glass=ac.findNodes('carsRoot:yes') end
-        if mode==4 then glass=ac.findNodes('sceneRoot:yes') end
-        if visor and mode<3 then glass:subtract(visor:findMeshes('*')) end   -- our own KN5 (it may hang under the car's driver)
-        st.glass=glass;st.car=car;st.visorRef=visor;st.nAll=#all;st.nGlass=n;st.nKept=#glass;st.mode=mode
-        st.nRoot=#root
-        if st.shot then st.shot:dispose();st.shot=nil end
-    end
-    local w=math.max(64,math.floor((rainDynamicSceneCopyState.mainTargetWidth or 1280)*0.5))
-    local h=math.max(64,math.floor((rainDynamicSceneCopyState.mainTargetHeight or 720)*0.5))
-    if st.shot and (st.w~=w or st.h~=h) then st.shot:dispose();st.shot=nil end
-    if not st.shot then
-        st.shot=ac.GeometryShot(st.glass,vec2(w,h),1,true,render.AntialiasingMode.None,render.TextureFormat.R8G8B8A8.UNorm)
-        st.shot:setName('RainFX2 D2 car glass probe')
-        st.shot:setShadersType(render.ShadersType.Main)
-        st.shot:setTransparentPass(true)
-        st.shot:setSky(false);st.shot:setParticles(false);st.shot:setGrass(false)
-        st.shot:setClearColor(mode==2 and rgbm(1,1,1,1) or rgbm(0.25,0.25,0.25,1))
-        st.shot:setClippingPlanes(mode>=3 and 0.05 or 0.02,mode==4 and 2000.0 or 20.0)   -- 0.05: past the visor KN5
-        st.w=w;st.h=h
-    end
-    if rainDynamicSceneCopyState.captureUpdate(st.shot,sim.cameraPosition,sim.cameraLook,sim.cameraUp,sim.cameraFOV)==false then
-        st.ready=false;st.status='shot pending';return
-    end
-    st.ready=true;st.frames=(st.frames or 0)+1
-    st.status=string.format('mode %d, car %d (root %d): meshes %d, transparent %d, drawn refs %d | %dx%d, frames %d | %s',mode,car,st.nRoot or 0,
-        st.nAll or 0,st.nGlass or 0,st.nKept or 0,w,h,st.frames,table.concat(st.names or {},', '))
-end
-render.onSceneReady(function()
-    local ok,err=pcall(rainDynamicSceneCopyState.r2GlassProbeUpdate)
-    if not ok then
-        rainDynamicSceneCopyState.r2GlassProbe.ready=false
-        rainDynamicSceneCopyState.r2GlassProbe.status='D2 probe error: '..tostring(err)
-    end
-end)
 rainDynamicSceneCopyState.nativeHousingSceneDraw = function(item)
     local st=rainDynamicSceneCopyState.nativeHousingScene
     local ed=rainDynamicSceneCopyState.visorLayerEditor(item.mesh)
@@ -7977,10 +7909,6 @@ rainDynamicSceneCopyState.rainfx2Get=function()
                     return hm.shot,hm.status,vec2(hm.w,hm.h)   -- H-mask3: colour alpha = covered
                 end,
                 eyeOutside=function() return rainDynamicSceneCopyState.eyeOutside==true end,   -- 263e
-                glassProbe=function()   -- D2 (section 88): car glass shot of our own (diagnostic preview), or nil + status
-                    local gp=rainDynamicSceneCopyState.r2GlassProbe
-                    return gp and gp.ready and gp.shot or nil,gp and gp.status
-                end,
                 surfaceOffset=cfg.RUNTIME.RAIN_GLASS_SURFACE_OFFSET_M or 0})
         end
         if ok and type(core)=='table' then st.rainfx2=core

@@ -432,7 +432,7 @@ are diagnostic snapshots rather than controlled paired measurements:
 | 2 | 56 | 131* | 10* | 4.26 ms | 0.74 ms | 1.68 ms | 0.00 ms | 2.52 ms | 284 km/h |
 | 3 | 56 | 131* | 10* | 4.48 ms | 0.83 ms | 1.98 ms | 0.00 ms | 2.45 ms | 287 km/h |
 
-The 0 capture is [sample 1](images/gpu_prelaid_perftest_sample1.png).
+The 0 capture is [sample 1](../../images/gpu_prelaid_perftest_sample1.png).
 `*` The debug 2/3 kernel and head counters were stale because the CPU
 overlay was skipped; they are now reset to zero when that pass is skipped.
 The 9.09 ms CPU head overlay and 666 simultaneous splash heads in debug 0

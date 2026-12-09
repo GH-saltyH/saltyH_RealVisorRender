@@ -1,5 +1,7 @@
 # 설치·업데이트
 
+> **2026-12-10 (옛 RainFX 정리, TRAIL_REVIEW3 §265d–265e):** P0 경로(`docs/runtime`, `docs/probes`, `docs/prototypes/s*`)는 실행에서 빠졌고 `docs/archive/p0/`로 옮겼다. v1 문서는 `docs/archive/rainfx_v1/`에 있다. 아래의 P0 / 설치 설명은 작성 당시의 기록이다. 지금 실행 파일은 `docs/development/runtime_dependencies.json`(13개)이다.
+
 2026-10-25 정리 이후에는 보존된 `docs/runtime/prototypes/probes` 트리와
 `runtime_dependencies.json` 목록을 기준으로 설치한다. 과거 독립 probe 앱은 설치하지 않는다.
 복구용 `archive/`는 앱 실행 필수가 아니며 Git에서 제외했다. 새 구현안은 아직 미구현이다.
@@ -10,7 +12,7 @@
 
 - Windows의 Assetto Corsa와 CSP Lua 앱 환경이 필요하다.
 - 최근 실제 엔진 조사·실행 기준은 **CSP0.3.0-preview728**이다.
-  이전649와의 비교는 [CSP 대응 기록](../RAINFX_S276_CSP728_AND_ZERO_DEBIT.md)에 있다.
+  이전649와의 비교는 [CSP 대응 기록](../archive/rainfx_v1/RAINFX_S276_CSP728_AND_ZERO_DEBIT.md)에 있다.
   소스 머리말의477+/542 표기는 과거 기준이며 새 물리 경로의 최소 버전 보증이 아니다.
 - 다른 CSP 버전·VR·특정 업스케일러 조합의 전체 검증표는 없다. 버전을 기록하고 평가한다.
 - Python·Blender·Visual Studio는 개발/자산 생성용이며 앱을 게임에서 실행하는 필수 설치는 아니다.

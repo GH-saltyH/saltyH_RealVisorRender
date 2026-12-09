@@ -1,5 +1,7 @@
 # 유지보수·백업·자산 변경·인계
 
+> **2026-12-10 (옛 RainFX 정리, TRAIL_REVIEW3 §265d–265e):** P0 경로(`docs/runtime`, `docs/probes`, `docs/prototypes/s*`)는 실행에서 빠졌고 `docs/archive/p0/`로 옮겼다. v1 문서는 `docs/archive/rainfx_v1/`에 있다. 아래의 P0 / 설치 설명은 작성 당시의 기록이다. 지금 실행 파일은 `docs/development/runtime_dependencies.json`(13개)이다.
+
 ## 테스트 도구 정리 이후
 
 원본 실험 도구·소스/작은 보고서와 정리 전 안내서는
@@ -59,7 +61,7 @@ CSP script settings의 실제 파일 위치는 관리 환경에 따라 확인한
 | UV 표면 Jacobian 등 | `docs/tools/bake_rain_surface.py` — Blender background,2048×512 |
 | DSD·impact 추정 LUT·birth sites | `docs/tools/build_s79_birth_assets.py` —128bin DSD 등 |
 | field 면적·coverage·coat | `docs/tools/build_s81_film_cells.py` —1024×256 |
-| 시작 시 검증 manifest | `docs/prototypes/s152/s152_assets.lua`와 관련 surface/spawn/atlas verify |
+| 시작 시 검증 manifest | `docs/archive/p0/prototypes/s152/s152_assets.lua`와 관련 surface/spawn/atlas verify |
 
 모델·mask→geometry/광학→birth/field→manifest 순의 영향을 확인하고 실제 도구 구현을
 읽어 누락 산출물을 찾는다. 오래된 문서의 모델 이름·크기·shape를 그대로 믿지 않는다.

@@ -15,7 +15,7 @@
 
 ## 2. 기존 구현에서 재사용할 계약
 
-### 2.1 메쉬·UV·마스크 (s61, [KN5 4:1 migration](RAINFX_KN5_4_TO_1_MIGRATION.md))
+### 2.1 메쉬·UV·마스크 (s61, [KN5 4:1 migration](archive/rainfx_v1/RAINFX_KN5_4_TO_1_MIGRATION.md))
 
 - 대상 메쉬는 `GLASS_RAINFX`(dummy 원본은 native 패스에서 숨김, 커스텀 패스는 editor Visible이 제어).
 - raw UV는 U∈[0,1], V∈[−1,0]. 샘플링은 `(U, V+1)`. 4:1 아틀라스. **wrap 없음**.
@@ -93,7 +93,7 @@ v2는 m/UV = du·profileScale을 직접 쓰는 **순수 SI**로 간다. `rainSur
 
 ### 4.A 즉시 제거 가능 — 참조 0 확인
 
-루트의 오래된 P0 사본 18개. `realvisor.lua`와 `docs/runtime/s282/*`가 참조하지 않는다.
+루트의 오래된 P0 사본 18개. `realvisor.lua`와 `docs/archive/p0/runtime/s282*`가 참조하지 않는다.
 s282는 자기 폴더의 사본을 `dofile`로 직접 불러온다.
 
 ```
@@ -113,7 +113,7 @@ rain_rigid_pose.lua  rain_time_queue.lua
 |---|---|---|
 |legacy rain 준비|`render.onSceneReady`(물리·birth mask·wipe mask·smear·micro rebake)|`RAIN_ENABLED=false` 강제|
 |legacy rain 그리기|manual draw callback + `main.track.transparent` 블록|같은 스위치로 off. glassFallback이 유리 스택을 계속 그림|
-|P0 연속 프리뷰|`docs/runtime/s282/rain_product_host.lua`|로드하지 않음|
+|P0 연속 프리뷰|`docs/archive/p0/runtime/s282/rain_product_host.lua`|로드하지 않음|
 |미러 water pass|`mirror.track.transparent`(legacy water 필드를 읽음)|off. v2 water-only 미러는 나중에 결정|
 |archived overlay / probe|`RAIN_VISOR_OVERLAY*`, `RAIN_DYNAMIC_STAGE_PROBE`|기본 off 유지|
 |CSP 화면 방울 / Neck FX helmet|CSP 설정|3장의 opt-in 토글 / UI 안내|
@@ -129,7 +129,7 @@ rain_rigid_pose.lua  rain_time_queue.lua
 ### 4.D v2가 C/B/A를 통과한 뒤 일괄 삭제 (R2)
 
 - `realvisor.lua`의 legacy rain 구간과 v2가 쓰지 않는 `RAIN_*` 키(설정 ini 포함).
-- `docs/runtime/s282/` 전체, `runtime_dependencies.json`의 prototypes 37 + probes 2.
+- `docs/archive/p0/runtime/s282` 전체, `runtime_dependencies.json`의 prototypes 37 + probes 2.
 - 루트 `rain_birth_gpu.lua`, `rain_birth_model.lua`, `rain_film.lua`, `rain_trails.lua`, (재사용하지 않으면) `rain_physics_units.lua`.
 - `shaders/` legacy: `rainBirth*`, `rainFilm*`, `rainTrail*`, `rainMetaEntry`, `rainStateEntry`,
   `rainPhysicsSI`, `rainVisorDynamicDrop`, `rainVisorScreen`, `rainMirrorWater`. `rainVisorOptics`는 소비처를 확인한 뒤 결정.

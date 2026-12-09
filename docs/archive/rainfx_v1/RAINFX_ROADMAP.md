@@ -135,7 +135,7 @@ work follows once the existing product run continues. No new probe app.
 
 ## s282: continuous physical RainFX optical preview connected
 
-[Visible product candidate](RAINFX_S282_COMMITTED_OPTICAL_PREVIEW.md) / [effort ledger](development/work_ledger.json).
+[Visible product candidate](RAINFX_S282_COMMITTED_OPTICAL_PREVIEW.md) / [effort ledger](../../development/work_ledger.json).
 The main P0 panel now offers a default-OFF continuous physical preview. Fixed32Hz
 birth/head/source/film state feeds existing head and film optics through GPU
 receipt-selected read-only snapshots. No extra readback or three-second run cap.
@@ -148,7 +148,7 @@ invisible probe. Read the stage document for activation and remaining limits.
 
 ## s281: actual input adapter and fixed32Hz owner implemented
 
-[Product input/runtime](RAINFX_S281_FIXED_INPUT_RUNTIME.md) / [effort ledger](development/work_ledger.json).
+[Product input/runtime](RAINFX_S281_FIXED_INPUT_RUNTIME.md) / [effort ledger](../../development/work_ledger.json).
 Actual engine capture, typed fixed-step headers and existing executor are wired
 through a product factory. Linear coefficients integrate; density-time weighted
 source sampling and midpoint air retain explicit approximation limits. Local

@@ -2,7 +2,7 @@
 
 ## 현재 설치·운용·개발의 진입점 — 2026-10-25
 
-새 개발 방향: [CSP 기반 새 구현안](RAINFX_CSP_REDESIGN.md).
+새 개발 방향: [CSP 기반 새 구현안](archive/rainfx_v1/RAINFX_CSP_REDESIGN.md).
 테스트 도구 정리 후 활성 도구·의존성은 [개발 안내](guide/DEVELOPMENT.md)를 따른다.
 아래 옛 단계별 테스트·산출물 경로 상당수는 `archive/2026-10-25_legacy_research.zip`
 안의 동일 상대 경로로 보관됐다. 이 파일의 역사적 실행 명령을 현재 도구로 간주하지 않는다.
@@ -16,8 +16,8 @@
 - [개발 구조와 검사](guide/DEVELOPMENT.md)
 - [유지보수·자산 변경·인계](guide/MAINTENANCE.md)
 
-`docs/runtime`, `docs/prototypes`, `docs/probes`에는 실제 앱이 사용하는 실행 코드가 있다.
-이 폴더를 문서/옛 실험이라고 보고 설치에서 통째 제외하면 안 된다.
+2026-12-10(옛 RainFX 정리, TRAIL_REVIEW3 §265e): v1 문서는 `archive/rainfx_v1/`, P0 코드 트리는 `archive/p0/`로 옮겼다. 앱은 docs 아래를 실행하지 않는다.
+아래 링크는 옮긴 위치로 고쳐 두었다.
 최신 P0에는 표시 보간과 regional pool return이 연결됐지만 전체 게임 품질은 미합격이다.
 아래의 오래된128개 자원·14개 texture·미연결 등의 수치는 현재 값으로 재사용하지 않는다.
 
@@ -25,7 +25,7 @@
 
 ## s282: six-minute visible follow-up and bounded input recovery
 
-[Input recovery and actual milestone](RAINFX_S282_BOUNDED_INPUT_RECOVERY.md).
+[Input recovery and actual milestone](archive/rainfx_v1/RAINFX_S282_BOUNDED_INPUT_RECOVERY.md).
 The user observed drops/film and11618 accepted intervals before an atomic input
 capacity stop. A focused baseline reproduces that stop after a200ms frame; the
 product now stages bounded captured input and retries in order while keeping
@@ -36,7 +36,7 @@ ordinary use; no new long-run probe requested. Essential interactions remain nex
 
 ## s282 follow-up: signed-momentum inventory comparison repaired
 
-[Actual refusal and focused repair](RAINFX_S282_INVENTORY_ROUNDOFF_REPAIR.md).
+[Actual refusal and focused repair](archive/rainfx_v1/RAINFX_S282_INVENTORY_ROUNDOFF_REPAIR.md).
 The actual serial326 refusal was source mask32: water matched exactly, while a
 7.45e-9 signed-momentum reduction difference exceeded a bound scaled only by its
 near-zero resultant. Product-only comparison now uses the existing absolute
@@ -47,7 +47,7 @@ retained independently of the game log quota.
 
 ## s282: continuous physical RainFX optical preview connected
 
-[Visible product candidate](RAINFX_S282_COMMITTED_OPTICAL_PREVIEW.md) / [effort ledger](development/work_ledger.json).
+[Visible product candidate](archive/rainfx_v1/RAINFX_S282_COMMITTED_OPTICAL_PREVIEW.md) / [effort ledger](development/work_ledger.json).
 The main P0 panel now offers a default-OFF continuous physical preview. Fixed32Hz
 birth/head/source/film state feeds existing head and film optics through GPU
 receipt-selected read-only snapshots. No extra readback or three-second run cap.
@@ -60,7 +60,7 @@ invisible probe. Read the stage document for activation and remaining limits.
 
 ## s281: actual input adapter and fixed32Hz owner implemented
 
-[Product input/runtime](RAINFX_S281_FIXED_INPUT_RUNTIME.md) / [effort ledger](development/work_ledger.json).
+[Product input/runtime](archive/rainfx_v1/RAINFX_S281_FIXED_INPUT_RUNTIME.md) / [effort ledger](development/work_ledger.json).
 Actual engine capture, typed fixed-step headers and existing executor are wired
 through a product factory. Linear coefficients integrate; density-time weighted
 source sampling and midpoint air retain explicit approximation limits. Local
@@ -70,7 +70,7 @@ optical preview with safe latest-commit selection, not CPU-stale bank handles.
 
 ## s280: fixed-cadence foundation and development-effort tracking
 
-[Scheduler foundation](RAINFX_S280_FIXED_CADENCE_FOUNDATION.md) / [effort and benefit tracking](RAINFX_DEVELOPMENT_EFFICIENCY.md).
+[Scheduler foundation](archive/rainfx_v1/RAINFX_S280_FIXED_CADENCE_FOUNDATION.md) / [effort and benefit tracking](archive/rainfx_v1/RAINFX_DEVELOPMENT_EFFICIENCY.md).
 Default32Hz avoids the old30Hz quantized transport-cost boundary. Declared linear
 input/time integration, bounded work tickets and ownership are locally verified;
 actual engine/GPU/optics integration is still outstanding. No new user test.
@@ -81,7 +81,7 @@ waiting as implementation time or invent missing historical durations.
 
 ## Current priority: product execution and optics, not repeated probes (s279)
 
-[Product delivery priorities](RAINFX_S279_PRODUCT_DELIVERY_PRIORITIES.md).
+[Product delivery priorities](archive/rainfx_v1/RAINFX_S279_PRODUCT_DELIVERY_PRIORITIES.md).
 User-directed policy: stop the repeated invisible3-second gate. s278 accepted148
 nonzero-water intervals with small closure residual, then overloaded; realtime
 adoption remains unqualified. Next: bounded fixed-cadence product execution,
@@ -91,7 +91,7 @@ criteria; do not enlarge the queue or mark stopped runs passed.
 
 ## s278: canonical inventory and bounded recipe reuse (2026-10-24)
 
-[s278 handoff and reuse](RAINFX_S278_CANONICAL_HANDOFF_AND_REUSE.md).
+[s278 handoff and reuse](archive/rainfx_v1/RAINFX_S278_CANONICAL_HANDOFF_AND_REUSE.md).
 Actual s277 first session reaches source head contract1 at slot1538/serial37;
 second session hits entry_capacity earlier with zero live compilation retries.
 Reuse accepted physical old packets and fixed recipe topology; keep all limits.
@@ -100,7 +100,7 @@ pass. The existing actual3-second combined gate remains pending.
 
 ## s277: queue retirement and dispatch preparation (2026-10-24)
 
-[s277 scheduling and allocation repair](RAINFX_S277_RETIREMENT_AND_DISPATCH.md).
+[s277 scheduling and allocation repair](archive/rainfx_v1/RAINFX_S277_RETIREMENT_AND_DISPATCH.md).
 Actual s276 accepted23 receipts, then hit entry_capacity before nonzero water;
 the physical fix remains unqualified. Retire completed inputs before intake,
 build dispatch packets lazily, release submitted CPU recipes and cache rewrites.
@@ -109,7 +109,7 @@ Capacity/physics/GPU calls are unchanged. Controlled capacity boundary now drain
 
 ## s276: CSP728 review and source-cell fix candidate (2026-10-24)
 
-[s276 compatibility and zero debit](RAINFX_S276_CSP728_AND_ZERO_DEBIT.md).
+[s276 compatibility and zero debit](archive/rainfx_v1/RAINFX_S276_CSP728_AND_ZERO_DEBIT.md).
 Full649/728 package diff and23 critical API blocks reviewed; no API rename needed.
 Actual728 s275 again refuses serial37, now located in source cells (mask330).
 Zero pool debit now preserves the old packet exactly across all8 source passes;
@@ -117,7 +117,7 @@ physical thresholds remain unchanged. Local controls pass; actual gate pending.
 
 ## s275: current integration gate (2026-10-24)
 
-[s275 source approval and cold startup](RAINFX_S275_SOURCE_APPROVAL.md).
+[s275 source approval and cold startup](archive/rainfx_v1/RAINFX_S275_SOURCE_APPROVAL.md).
 Actual s274 produced nonzero water but stopped at serial37 (reason7);
 the three-second gate remains unpassed. s275 retains approval criteria and adds
 source-specific reasons to the existing audit, with seven snapshot bindings and
@@ -130,8 +130,8 @@ project.
 
 ## 1. Current architecture (one screen)
 
-Current policy: [s229 game acceptance v1](RAINFX_GAME_ACCEPTANCE_POLICY.md).
-Latest compatibility change: [s274 CSP integration simplification](RAINFX_S274_CSP_INTEGRATION_SIMPLIFICATION.md).
+Current policy: [s229 game acceptance v1](archive/rainfx_v1/RAINFX_GAME_ACCEPTANCE_POLICY.md).
+Latest compatibility change: [s274 CSP integration simplification](archive/rainfx_v1/RAINFX_S274_CSP_INTEGRATION_SIMPLIFICATION.md).
 Actual s273 code1/slot0 points to the decoder's entry/context/shape gate before
 physical calculations. Its16-input shader now consumes proven owned packets/copies
 with14 inputs; all runtime passes stay within14. Stable CSP submission tables
@@ -139,32 +139,32 @@ replace fresh binding tables. Numerical gates/model/queues remain unchanged.
 11 native parity/negative draws,15 owner and seven panel cases pass. Actual
 compatibility fix is unconfirmed until the same combined gate is rerun; no new
 standalone probe or precision study is planned.
-Previous diagnosis: [s273 first failed head snapshot](RAINFX_S273_FIRST_HEAD_FAILURE_SNAPSHOT.md).
+Previous diagnosis: [s273 first failed head snapshot](archive/rainfx_v1/RAINFX_S273_FIRST_HEAD_FAILURE_SNAPSHOT.md).
 Actual s272 context8 means its head producer receipt is zero. Captured CPU input
 and prior pose replay locally without failure, so actual GPU intermediates are
 still needed. s273 retains the first head code/slot and its full snapshot in the
 existing audit (64→640B; +18KiB, same128 canvases). Numerical gates remain intact.
 Native snapshot parity and owner/panel/strict shader checks pass; actual fix is
 pending this focused capture. Remove the larger audit after resolving the bug.
-Previous diagnosis: [s272 source context replay](RAINFX_S272_SOURCE_CONTEXT_REPLAY.md).
+Previous diagnosis: [s272 source context replay](archive/rainfx_v1/RAINFX_S272_SOURCE_CONTEXT_REPLAY.md).
 Actual s271 first refusal15/mask517 narrows failure to the source context gate;
 transport/conservation bits were clear. s272 preserves the same acceptance bit
 and records the internal comparison, exact admitted input and prior pose on
 failure. No additional GPU target/readback.22 native guard parity draws,15 owner
 and seven panel/replay-log cases pass. Actual cause/fix remains pending capture.
-Previous correction/diagnosis: [s271 warmup and first refusal](RAINFX_S271_WARMUP_AND_FIRST_REFUSAL.md).
+Previous correction/diagnosis: [s271 warmup and first refusal](archive/rainfx_v1/RAINFX_S271_WARMUP_AND_FIRST_REFUSAL.md).
 Actual s270 had one pending-count warmup fault and one stopped source run.
 s271 uses bounded elapsed compilation waits and preserves the earliest refusal
 with a condition bitmask, in the existing16-float receipt. Actual rejection
 cause remains unresolved. Dry-start nonzero source passes293 native draws;
 18 receipt parity draws,15 owner cases and six panel cases pass. Same128 resources.
-Previous correction: [s270 CSP sampler compatibility](RAINFX_S270_CSP_SAMPLER_COMPATIBILITY.md).
+Previous correction: [s270 CSP sampler compatibility](archive/rainfx_v1/RAINFX_S270_CSP_SAMPLER_COMPATIBILITY.md).
 Actual s269 warmup failed because its birth shader redeclared CSP's built-in
 samLinearClamp. The s270 submission adapter removes only that duplicate and
 retains the same physical graph/owner. All55 distinct combined shaders compile
 with the observed CSP sampler prelude; six panel/menu cases pass. Actual retry
 is pending. Same128 resources; no new numerical or FPS qualification.
-Previous implementation: [s269 joint live rain transport](RAINFX_S269_JOINT_LIVE_RAIN_TRANSPORT.md).
+Previous implementation: [s269 joint live rain transport](archive/rainfx_v1/RAINFX_S269_JOINT_LIVE_RAIN_TRANSPORT.md).
 Default-off main-app runtime now combines physical births/heads, conserved source,
 compact film transport and the retained source-time owner. Eight stock/pose roots
 select together; refusal propagates to queued suffixes. 293 native draws / full
@@ -172,7 +172,7 @@ select together; refusal propagates to queued suffixes. 293 native draws / full
 128 private canvases use132.69MiB, plus40.13MiB verified read-only files.
 One combined actual three-second gate is pending; optics/public adoption and
 2048/4096 populated-rain frame time remain unqualified. Runtime starts dry.
-Previous implementation: [s268 actual-context physical producer binding](RAINFX_S268_ACTUAL_CONTEXT_PRODUCER_BINDING.md).
+Previous implementation: [s268 actual-context physical producer binding](archive/rainfx_v1/RAINFX_S268_ACTUAL_CONTEXT_PRODUCER_BINDING.md).
 Admitted engine rows now bind matching birth/SI/head/pose/material cohorts,
 including same-engine-frame slices and physical film/micro wet feedback.
 Hoisted immutable frame checks plus compiler-reflected bindings keep every
@@ -180,14 +180,14 @@ producer pass within16 textures. Recorded actual input/current bake/4096 slots
 pass53 native draws, including one declared retained head and unchanged-shader
 reference (maximum error0). The short recorded slice has zero new incidents.
 Live source/joint owner and optics remain disconnected; no new user probe.
-Previous implementation: [s267 joint supply and compact transport](RAINFX_S267_JOINT_SOURCE_COMPACT_TRANSPORT.md).
+Previous implementation: [s267 joint supply and compact transport](archive/rainfx_v1/RAINFX_S267_JOINT_SOURCE_COMPACT_TRANSPORT.md).
 Native physical birth/head/source feeds compact film transport with a joint
 seven-root stock/raw-state/meta decision. Source ON/OFF/ON, source replay,
 transport/identity/metadata failures and retained plan reuse pass locally.
 726 native draws /15 cases; three recurrent physical producer intervals.
 Actual source runtime/whole-pipeline optics and performance remain unqualified;
 no new game diagnostic or change to the observed s266 main-app path.
-Previous implementation: [s266 actual-input compact film integration](RAINFX_S266_ACTUAL_INPUT_COMPACT_TRANSPORT.md).
+Previous implementation: [s266 actual-input compact film integration](archive/rainfx_v1/RAINFX_S266_ACTUAL_INPUT_COMPACT_TRANSPORT.md).
 Default-OFF main-app path connects verified actual visor headers, private world
 cache/material, compact transactional transport and the retained source-time FIFO.
 78 native draws,13 controlled owner cases and6 real-adapter panel fixtures pass;
@@ -198,8 +198,8 @@ connection. Actual CSP controlled-film gate passes:171/171 inputs,3.012811s,zero
 172/172 readbacks disposed. Source-time residual closes with0.407us quantization
 remainder. Peak owner CPU7.2193ms;10-frame callbacks overlap submission.
 This qualifies this controlled run, not full-app FPS or optical adoption.
-See [actual results](RAINFX_S266_ACTUAL_RESULT.md).
-Previous implementation: [s265 private transactional execution](RAINFX_S265_PRIVATE_TRANSACTIONAL_EXECUTION.md).
+See [actual results](archive/rainfx_v1/RAINFX_S266_ACTUAL_RESULT.md).
+Previous implementation: [s265 private transactional execution](archive/rainfx_v1/RAINFX_S265_PRIVATE_TRANSACTIONAL_EXECUTION.md).
 Private GPU selectors commit validated stock/time receipts or retain all last-good
 state bands;blocked suffixes cannot advance.92 native draws verify commit/rollback,
 momentum/diagnostic refusal and exact small snapshots.12 controlled executor cases
@@ -207,7 +207,7 @@ verify64-input delayed audits,reuse,ordered settlement,lease retention,cancel an
 quarantine. One full-grid workspace/committed roots/audits reserves80.096MiB,
 excluding external inputs/cache/app. Main/game unchanged;next admitted engine
 input/cache leases plus source-time queue connection,then one actual integrated gate.
-Previous implementation: [s264 compact SI-force/advection/ledger](RAINFX_S264_COUPLED_FORCE_LEDGER.md).
+Previous implementation: [s264 compact SI-force/advection/ledger](archive/rainfx_v1/RAINFX_S264_COUPLED_FORCE_LEDGER.md).
 Each substep now updates inherited SI relaxation from evolved local depth/momentum,
 projects Mean velocity,and conservatively transports End. Cumulative runoff,
 force impulse,wall exchange and a small GPU time/identity receipt are connected.
@@ -216,7 +216,7 @@ force impulse,wall exchange and a small GPU time/identity receipt are connected.
 use20/36/68 numeric draws,not the old graph builder.48.094MiB excludes external
 inputs/cache and transaction roots. Main/game unchanged;next owned input/commit
 and retained executor integration,then one actual continuous/startup gate.
-Previous implementation: [s263 bounded donor-cell advection](RAINFX_S263_BOUNDED_FLUX_TRANSPORT.md).
+Previous implementation: [s263 bounded donor-cell advection](archive/rainfx_v1/RAINFX_S263_BOUNDED_FLUX_TRANSPORT.md).
 Two fixed shader bodies and a4/8/16-substep GPU plan replace CPU retry in the new
 advection core candidate.118 native draws verify positivity,End/Mean packet
 conservation and accumulated runoff. On one actual-grid interval,the4-step plan
@@ -224,7 +224,7 @@ limits at most0.015533% of water and differs0.096893% in volume L1 from16 steps.
 Single-step clipping affects about42% and is rejected.40MiB describes the plan's
 three textures only. Force/ledger/owned execution integration is next;main/game
 unchanged,no continuous/FPS/startup success claimed. No new user probe required.
-Previous implementation: [s262 bounded recovery](RAINFX_S262_BOUNDED_RECOVERY.md).
+Previous implementation: [s262 bounded recovery](archive/rainfx_v1/RAINFX_S262_BOUNDED_RECOVERY.md).
 The installed default-OFF path drains failed suffixes,retries original inputs
 with bounded dyadic subdivision,and replays blocked inputs without a stock reset.
 Native refusal/recovery and10 owner/6 panel controls pass.99 GPU textures remain;
@@ -237,9 +237,9 @@ as a safety/reference path,not normal transport. Graph construction80.7245ms and
 live pump peak6.0575ms remain costs. Next bounded-cost GPU stability/transport
 without a CPU audit per retry,and cached/staged graph preparation. No larger queue
 or repeated latency probe. Public effects remain s87;no FPS claim.
-Previous implementation: [s261 refusal provenance](RAINFX_S261_REFUSAL_PROVENANCE.md).
+Previous implementation: [s261 refusal provenance](archive/rainfx_v1/RAINFX_S261_REFUSAL_PROVENANCE.md).
 21 native draws verify rejection conditions in existing receipt words.
-Previous implementation: [s260 resident live transport](RAINFX_S260_RESIDENT_LIVE_TRANSPORT.md).
+Previous implementation: [s260 resident live transport](archive/rainfx_v1/RAINFX_S260_RESIDENT_LIVE_TRANSPORT.md).
 Main default-OFF integrated path now submits real successive input slices without
 the normal CPU callback barrier. One pooled workspace/pinned constants and32
 immutable64-byte audit copies reserve about71.1MiB/99 canvases. GPU predecessor
@@ -254,7 +254,7 @@ refusal predicate. Initialization93.95ms and live owner peak5.03ms need work.
 Next inspect existing refusal conditions and implement bounded stable/cheaper
 transport plus staged/cached startup;avoid another isolated latency probe.
 Controlled20um film only;no head/source/optics or public state adoption/FPS claim.
-Previous implementation: [s259 bounded live intake](RAINFX_S259_BOUNDED_LIVE_INTAKE.md).
+Previous implementation: [s259 bounded live intake](archive/rainfx_v1/RAINFX_S259_BOUNDED_LIVE_INTAKE.md).
 Reusable CPU controller composes the observed s239 capture and existing time FIFO:
 finite context/time/age limits,one leased slice,explicit overload/reset/cancel,
 and exact late settlement without discarding queued time.12 integration cases
@@ -263,7 +263,7 @@ The recorded s258 service-rate envelope overloads under60Hz intake;this is not a
 new GPU measurement. No new probe/UI or main runtime connection. Next is one
 integrated GPU-resident transport path with async audit separated from normal
 progress,then one focused continuous CSP gate;avoid further isolated probe growth.
-Previous implementation: [s258 selective CPU preparation](RAINFX_S258_SELECTIVE_CPU_PREPARATION.md).
+Previous implementation: [s258 selective CPU preparation](archive/rainfx_v1/RAINFX_S258_SELECTIVE_CPU_PREPARATION.md).
 Selected fresh packet construction replaces eight full85-pass packet builds and
 the second batch copy. Only533 base-pass packets plus8 summaries are generated;
 dynamic rows/ids/tickets are filled once from validated input. Executor snapshots,
@@ -278,7 +278,7 @@ bind+submit2.1607ms/max pump3.0073ms is encouraging but cross-session. Whole
 cycle262.22ms still includes174.78ms/10-frame readback. Continuous/FPS/public
 adoption remains open. Next:remaining executor preparation spikes,bounded live
 intake and response age;do not require microsecond-perfect soft-budget pacing.
-Previous implementation: [s257 recurrent copy elision](RAINFX_S257_RECURRENT_COPY_ELISION.md).
+Previous implementation: [s257 recurrent copy elision](archive/rainfx_v1/RAINFX_S257_RECURRENT_COPY_ELISION.md).
 Preferred single-arena eight-input execution now aliases prior film/history at
 stages2..8 and prunes their unused initial-inventory subgraphs.35 passes/window
 are removed:normal16 inputs1082 draws versus1152,still2 receipts/65 canvases/
@@ -294,7 +294,7 @@ sample prevent causal regression/speedup claims. Warm preparation4.803ms and
 whole-pump peak5.349ms remain targets. Retain s257 as the lean private development
 base;optimization timing,continuous/FPS/public adoption remain unqualified.
 Next:reduce repeated CPU packet construction/preparation and indivisible spikes.
-Previous implementation: [s256 two-arena continuation](RAINFX_S256_TWO_ARENA_CONTINUATION.md).
+Previous implementation: [s256 two-arena continuation](archive/rainfx_v1/RAINFX_S256_TWO_ARENA_CONTINUATION.md).
 Two protected four-input GPU windows can progress while the first CPU receipt is
 pending. The second checks the owned prior GPU receipt;refused/partial/invalid
 prefixes block its motion and preserve inventory/checkpoint. Both CPU receipts
@@ -311,7 +311,7 @@ time/elapsed ratio0.647 misses framewise catch-up. Execution gate passes;
 optimization adoption is deferred and s255 remains the lower-memory candidate.
 Next:reduce per-interval repeated work/static duplication and account for live
 input/response age. No dt/source changes,continuous/FPS or public adoption.
-Previous implementation: [s255 eight-input GPU window](RAINFX_S255_EIGHT_INPUT_GPU_WINDOW.md).
+Previous implementation: [s255 eight-input GPU window](archive/rainfx_v1/RAINFX_S255_EIGHT_INPUT_GPU_WINDOW.md).
 Up to8 ordered intervals share one CPU receipt at fixed3ms/256-call pacing.
 Sixteen normal inputs plan1152 draws/two receipts,versus1184/four. Two vec4 time
 banks and8-bit prefix preserve partial/refused time. Logical576 resources still
@@ -329,7 +329,7 @@ frame stall is inferred. Warm whole-pump peak4.085ms exceeds the soft3ms budget.
 make displayed state old. Next:bounded GPU continuation/reduced interval work
 and explicit response-age/time/source integration,not a larger window by default.
 No dt/source resampling;continuous capacity,FPS and public adoption remain open.
-Previous implementation: [s254 whole-pump capacity](RAINFX_S254_WHOLE_PUMP_CAPACITY.md).
+Previous implementation: [s254 whole-pump capacity](archive/rainfx_v1/RAINFX_S254_WHOLE_PUMP_CAPACITY.md).
 Warm preparation and drawing share a soft1..3ms pump budget. Bounded profiles
 up to256 calls alternate32/1ms and256/3ms across16 frozen inputs. Callback-to-
 callback wall time,accepted physical time and provisional capacity are logged;
@@ -341,7 +341,7 @@ baseline,with2 pumps versus10;whole owner peaks3.004/3.013ms. Qualify faster
 private execution,but not continuous intake/FPS adoption. Reserved capacity
 14.27–16.71 inputs/s misses20Hz;all readbacks still take10 frames. Next:less
 frequent CPU confirmation or solver-work reduction. Visible s87.
-Previous implementation: [s253 four-input GPU window](RAINFX_S253_FOUR_INPUT_GPU_WINDOW.md).
+Previous implementation: [s253 four-input GPU window](archive/rainfx_v1/RAINFX_S253_FOUR_INPUT_GPU_WINDOW.md).
 Four ordered intervals share one GPU receipt. Intermediate summaries gate the
 accepted prefix;partial retries block later inputs and retain all time debt.
 Eight inputs now plan592 draws/two receipts,versus620/four. Lifetime storage
@@ -354,7 +354,7 @@ Warm submission takes10 pumps;receipt still takes10 frames. Four inputs use
 Warm dispatch peaks0.6948ms but whole pump2.7044ms;cold SDK peaks6.8391ms.
 Qualify bounded four-input execution;continuous throughput/FPS/live adoption
 remain unqualified. Next:an explicit intake-time/pacing/update-frequency policy.
-Previous implementation: [s252 last-use storage](RAINFX_S252_LAST_USE_STORAGE.md).
+Previous implementation: [s252 last-use storage](archive/rainfx_v1/RAINFX_S252_LAST_USE_STORAGE.md).
 Verified logical lifetimes map155 textures to64 owned allocations,70.986MiB
 instead of162.104MiB. Retained film/history/checkpoint,dummy and receipt stay
 exclusive. Eight command/lifecycle modes,eight unsafe controls and1455 native
@@ -366,7 +366,7 @@ reuse path;full-field CSP equivalence and general completion remain unclaimed.
 Readbacks still take10 frames (155.6204/164.1538ms). Next:longer GPU-gated
 continuation and bounded continuous intake. No CPU/GPU/FPS speedup or live
 adoption claimed.
-Previous implementation: [s251 preparation reuse](RAINFX_S251_PREPARATION_REUSE.md).
+Previous implementation: [s251 preparation reuse](archive/rainfx_v1/RAINFX_S251_PREPARATION_REUSE.md).
 Single-copy payload refresh and slot-local typed-uniform reuse reduce repeated
 preparation;receipt conversion is once per reused job. Signed-zero words and
 busy/caller isolation are preserved. Thirty packet cases,complete command
@@ -377,7 +377,7 @@ original bind+submit2.5139ms versus reused1.1157/0.8773ms;typed conversions
 918 versus39/33. Preparation reuse qualifies within these limited samples.
 Whole pump peaks1.7149/1.2894ms and readback remains10 frames;continuous
 throughput/FPS adoption stays open. Physical graph/queue unchanged. Visible s87.
-Previous implementation: [s250 bounded dispatch pacing](RAINFX_S250_BOUNDED_DISPATCH_PACING.md).
+Previous implementation: [s250 bounded dispatch pacing](archive/rainfx_v1/RAINFX_S250_BOUNDED_DISPATCH_PACING.md).
 Versioned owner raises the configurable call ceiling to32 while retaining the
 1ms pre-call soft deadline. Nine command-parity/pending/retry/slow-call controls
 and seven panel/five host cases pass;physical graph and resource count stay.
@@ -388,7 +388,7 @@ zero debt. Warm32 submits in5 frames versus20 at8;dispatch maxima0.8645/
 0.6431ms stay below1ms. Full owner pump reaches2.0326ms;readback remains10
 frames. Qualify32 for private warmed dispatch,not whole-frame/FPS adoption.
 Cold non-preemptible6.1715ms backend call remains a startup/tail observation.
-Previous implementation: [s249 retained batches and recovery](RAINFX_S249_RETAINED_BATCH_RECOVERY.md).
+Previous implementation: [s249 retained batches and recovery](archive/rainfx_v1/RAINFX_S249_RETAINED_BATCH_RECOVERY.md).
 One155-canvas set retains validated film/checkpoint/ledger across batches.
 Normalized per-input progress retries refused steps at half size,without
 reapplying accepted inputs;single tail blocks the unused lane. 1455 native
@@ -399,7 +399,7 @@ resources,2 readbacks/disposals and zero debt;inventory and cumulative ledger
 continue. Batch2 takes20 frames to submit plus10-frame readback under the
 8-call ceiling;next assess higher bounded dispatch within the1ms CPU budget
 before continuous intake. About162.1MiB fixed;throughput/optics open. Visible s87.
-Previous implementation: [s248 two-interval GPU batch](RAINFX_S248_TWO_INTERVAL_GPU_BATCH.md).
+Previous implementation: [s248 two-interval GPU batch](archive/rainfx_v1/RAINFX_S248_TWO_INTERVAL_GPU_BATCH.md).
 Two private intervals now form one GPU-dependent DAG with a single CPU receipt.
 First refusal blocks stage2;GPU audit failure propagates;prefix/time debt stays.
 Native changed-pose/force/dt/air results match all six sequential roots,with
@@ -409,7 +409,7 @@ readback/disposal. Advanced0.0434837341s,debt0. Final callback remains10 frames
 /146.8544ms,paid once for the pair;total throughput/FPS gain is unmeasured.
 About162.1MiB is retained under an explicit192MiB cap. Next retain inventory
 across batches and recover refused/deferred input time. Visible s87.
-Previous implementation: [s247 paired completion latency](RAINFX_S247_PAIRED_COMPLETION_LATENCY.md).
+Previous implementation: [s247 paired completion latency](archive/rainfx_v1/RAINFX_S247_PAIRED_COMPLETION_LATENCY.md).
 Default-OFF diagnostic interleaves eight minimal16-word readbacks with the
 s246 physical intervals to separate callback-path latency from workload.
 Seven panel/eight control/five host cases pass;actual CSP completes8/8 with
@@ -419,7 +419,7 @@ repeat means148.2389/150.6607ms. This supports reducing serial CPU barriers
 via bounded GPU-dependent continuation with propagated refusal/audit state.
 Adds one64-byte canvas/eight control draws,keeps all water/ownership checks.
 This is attribution,not a measured throughput optimization.
-Previous implementation: [s246 retained graph template](RAINFX_S246_RETAINED_GRAPH_TEMPLATE.md).
+Previous implementation: [s246 retained graph template](archive/rainfx_v1/RAINFX_S246_RETAINED_GRAPH_TEMPLATE.md).
 The private candidate compiles s243 once and refreshes each input's values and
 validation state. All recipe/packet fields match the reference across5 changed
 contexts/15 tickets;210 validator comparisons,six refusals,seven panel cases
@@ -428,7 +428,7 @@ debt. Repeated bind averages0.1568ms;admission66.8287→0.5391ms. Initial build
 remains73.9595ms once. Status latency156.6886ms remains a separate throughput
 issue;next review completion/readback policy. Draws/resources stay unchanged;
 FPS/GPU time and continuous throughput remain unqualified.
-Previous implementation: [s245 callable clock adapter](RAINFX_S245_CLOCK_ADAPTER.md).
+Previous implementation: [s245 callable clock adapter](archive/rainfx_v1/RAINFX_S245_CLOCK_ADAPTER.md).
 Actual s245 passes8/8,568 draws,85 resources and zero retained debt. The engine
 clock is confirmed as callable cdata;the Lua wrapper fixes the strict clock
 boundary. Seven repeats expose graph reconstruction at66.4969ms mean per
@@ -436,7 +436,7 @@ interval (admission66.8287ms);retain a graph template and refresh input values
 next. Status request-to-callback latency averages144.5055ms and requires a
 separate completion-policy review;it is not GPU execution time. No GPU/FPS or
 continuous throughput qualification. Visible physics/optics remains s87.
-Previous implementation: [s244 CSP dispatch profile](RAINFX_S244_CSP_DISPATCH_PROFILE.md).
+Previous implementation: [s244 CSP dispatch profile](archive/rainfx_v1/RAINFX_S244_CSP_DISPATCH_PROFILE.md).
 Default-OFF main panel captures one actual context and repeats eight private
 benchmark intervals on the s243 graph. It records CPU allocation/graph/uniform/
 SDK group costs,not-ready attempts and callback latency;no GPU timestamps,FPS
@@ -444,7 +444,7 @@ or continuous-time claim. Seven real-adapter/executor mocked cases,six benchmark
 controls,five decoder refusals and five host guards pass;linked dependencies
 are audited. Original s244 clock-guard failure is preserved;actual successful
 profiling is recorded in s245. ~91.193MiB is retained in the session.
-Previous implementation: [s243 exact small-header audit](RAINFX_S243_EXACT_HEADER_AUDIT.md).
+Previous implementation: [s243 exact small-header audit](archive/rainfx_v1/RAINFX_S243_EXACT_HEADER_AUDIT.md).
 The seed audit compares208 uploaded FP32 words directly,removing two dynamic
 header digest passes while retaining all geometry proofs. Native full-field
 continuation matches all six s242 End/Mean/ledger arrays bit-for-bit;five input
@@ -452,7 +452,7 @@ corruptions refuse and10 scheduling cases pass. Three-input-generation draws
 fall229→223/resources87→85,status reads stay3;800 extra logical uniform bytes
 make actual CPU/GPU benefit unqualified. Sustainable throughput remains open.
 No main/game change. Next actual warm dispatch/constant/completion profiling.
-Previous implementation: [s242 budgeted private stream](RAINFX_S242_BUDGETED_STREAM.md).
+Previous implementation: [s242 budgeted private stream](archive/rainfx_v1/RAINFX_S242_BUDGETED_STREAM.md).
 The adaptive owner now drives the real private executor with up to8 SDK calls
 per pump and a soft deadline;queue/admission consume only validated normalized
 progress. Ten scheduling/fault/callback cases pass. A real native full-grid run
@@ -461,7 +461,7 @@ submissions,three reads,87 fixed resources and zero debt. This is local,not a
 live engine connection or throughput/FPS pass;at8 calls a cold87-draw interval
 still needs at least11 pumps. Next economical dispatch/completion and actual CSP
 throughput before source/renderer adoption. No main/game changes.
-Previous implementation: [s241 bounded retry and rollback repair](RAINFX_S241_BOUNDED_RETRY.md).
+Previous implementation: [s241 bounded retry and rollback repair](archive/rainfx_v1/RAINFX_S241_BOUNDED_RETRY.md).
 Private attempt tickets halve refused steps,advance time only on acceptance and
 retain explicit debt on budget/one-tick failure. Stress validation found the old
 packed export replaced Mean with End on refusal after progress; the versioned
@@ -471,7 +471,7 @@ submissions and zero debt;all refusals preserve both bands/ledger/checkpoint.
 Six owner controls pass;
 no game installation,actual CSP cost or continuous solver claim. Next bounded
 batch/completion integration and economic step selection before sources/optics.
-Previous implementation: [s240 whole-interval candidate](RAINFX_S240_WHOLE_INTERVAL_CANDIDATE.md).
+Previous implementation: [s240 whole-interval candidate](archive/rainfx_v1/RAINFX_S240_WHOLE_INTERVAL_CANDIDATE.md).
 The private graph supports1/2/4/8 dyadic steps. Full-grid equal-time local WARP
 comparison accepts1/4/8 steps; one step consumes the full16.6664ms interval with
 87 submissions/one completion versus267/four,using the same91.193MiB graph.
@@ -479,7 +479,7 @@ One-step spatial volume/momentum differences versus8 steps are0.0103%/0.0346%;
 four-step End is bit-identical to old s233. This controlled20um fixture is not
 natural rain,actual CSP cost or continuous solver qualification. Next bounded
 retry/subdivision and batched execution,then continuous queue/source/optics.
-Previous implementation and latest actual CPU comparison: [s239 cached CPU identities](RAINFX_S239_CACHED_CPU_IDENTITIES.md).
+Previous implementation and latest actual CPU comparison: [s239 cached CPU identities](archive/rainfx_v1/RAINFX_S239_CACHED_CPU_IDENTITIES.md).
 The versioned composer keeps52 private row strings,uses bit.tohex and reuses pose
 encoding without changing canonical bytes or either SHA call.487 identity
 comparisons,4096 independent IEEE words,25 capture controls and120-frame
@@ -492,7 +492,7 @@ max1.4803→2.5821ms leaves a tail warning and the final performance gate open.
 Encoding is the largest remaining attributed mean component; standalone capture
 and FPS are unqualified. Next compare whole-interval/adaptive execution before
 live queue/solver integration. No solver/GPU or visible water change.
-Previous actual CPU qualification: [s238 persistent CPU intake](RAINFX_S238_PERSISTENT_CPU_INTAKE.md).
+Previous actual CPU qualification: [s238 persistent CPU intake](archive/rainfx_v1/RAINFX_S238_PERSISTENT_CPU_INTAKE.md).
 One verified bootstrap now feeds coherent consecutive CPU inputs with zero
 per-frame file checks. Local25-case physical-context/dynamic/pause/replay parity,
 120-frame time admission and zero-GPU panel/log tests pass. A default-OFF
@@ -502,7 +502,7 @@ mean0.7603675ms/p95 2.0361ms/max3.5412ms is material; production cost remains
 unqualified. Next reduce/profile packing and identity work, then compare
 whole-interval/adaptive execution. Raising the proof draw limit alone cannot
 fix its four sequential receipt boundaries. No solver/GPU is connected here.
-Previous local implementation: [s237 bounded time stream](RAINFX_S237_BOUNDED_TIME_STREAM.md).
+Previous local implementation: [s237 bounded time stream](archive/rainfx_v1/RAINFX_S237_BOUNDED_TIME_STREAM.md).
 An owned contiguous-frame FIFO preserves raw time/debt/remainder and splits long
 frames into exact-tick intervals of at most31.25ms. It drives the unchanged
 private solver locally, retaining stock through two slices of a declared60ms
@@ -510,7 +510,7 @@ frame on87 fixed canvases. Pause/duplicate/overflow/reset/receipt guards pass.
 This stream owner is local, uninstalled; s238 separately observes actual CPU
 intake. A bounded execution budget must still drain real-time input. Current one-draw-per-callback
 proof pacing cannot sustain it; capacity overflow is explicit, not dropped time.
-Latest actual private-water qualification: [s236 measured-scale provenance repair](RAINFX_S236_SCALE_PROVENANCE_REPAIR.md).
+Latest actual private-water qualification: [s236 measured-scale provenance repair](archive/rainfx_v1/RAINFX_S236_SCALE_PROVENANCE_REPAIR.md).
 Actual s235 completes its first interval but refuses the second: rotating FP32
 pose changes measured scale squared by0.119ppm, tripping exact derived-unit
 equality. Failure is archived. The versioned repair keeps configured/applied
@@ -520,32 +520,32 @@ first physical reference. Actual s236 now passes two fresh inputs/eight quarters
 All88 log lines, context/pose/settings, water budgets and time closure pass;
 0.00745058us signed remainder is retained. Complete elapsed-time coverage remains
 open; this qualifies two sampled frames.
-Previous main integration: [s235 main-app two-input intervals](RAINFX_S235_MAIN_TWO_INPUT_INTERVALS.md).
+Previous main integration: [s235 main-app two-input intervals](archive/rainfx_v1/RAINFX_S235_MAIN_TWO_INPUT_INTERVALS.md).
 The default-OFF main panel now captures a fresh second context after the first
 interval completes, then retains water/time in the same87-canvas pool. Host,
 88-line report/parser and deployment checks pass. Its actual scale-unit refusal
 is archived; the s236 repair above qualifies the two-input continuation.
-Previous local implementation: [s234 new interval admission](RAINFX_S234_NEW_INTERVAL_ADMISSION.md).
+Previous local implementation: [s234 new interval admission](archive/rainfx_v1/RAINFX_S234_NEW_INTERVAL_ADMISSION.md).
 Two immutable input generations now carry private water/time locally:518 draws,
 178 cache hits and87 fixed canvases, with no water reseeding or GPU allocation
 on the second input. Changed pose/forces refresh input-dependent caches; signed
 raw-time remainder persists. Eight lifecycle controls and1024 time carries pass.
 Its unchanged owner is installed through s235 and actual two-input execution
 passes through s236; complete elapsed-time admission remains open.
-Earlier actual CSP qualification: [s233 retained private interval](RAINFX_S233_RETAINED_PRIVATE_INTERVAL.md).
+Earlier actual CSP qualification: [s233 retained private interval](archive/rainfx_v1/RAINFX_S233_RETAINED_PRIVATE_INTERVAL.md).
 Four retained quarters finish one captured represented dt locally. End/Mean,
 checkpoint and ledger copies are exact; one fixed87-canvas slot accepts267
 actual draws and81 immutable-cache hits, with no per-quarter GPU allocations.
 Protocol/panel guards pass. Actual CSP completes4/4 with267 accepted draws,
 81 cache hits, three reuses and zero remaining represented-time debt; all four
 water/time receipts and context/pose identities pass.
-The [s232 private physical interval](RAINFX_S232_PRIVATE_PHYSICAL_INTERVAL.md)
+The [s232 private physical interval](archive/rainfx_v1/RAINFX_S232_PRIVATE_PHYSICAL_INTERVAL.md)
 already passed actual one-quarter execution. Initial water is controlled20µm.
 Next complete elapsed-time/subdivision/backlog ownership, conserved incident/head source and renderer
 leases/common optics. Visible game water physics remains s87; no FPS claim.
-The [s231 private execution boundary](RAINFX_S231_PRIVATE_EXECUTION_BOUNDARY.md)
+The [s231 private execution boundary](archive/rainfx_v1/RAINFX_S231_PRIVATE_EXECUTION_BOUNDARY.md)
 already passed actual packet-echo completion/reuse observation.
-The [s230 CPU partition review](RAINFX_S230_CPU_PARTITION_REVIEW.md) supports
+The [s230 CPU partition review](archive/rainfx_v1/RAINFX_S230_CPU_PARTITION_REVIEW.md) supports
 separating deep diagnostics from the runtime path.
 
 - **App.** `realvisor.lua` is a CSP Lua app (CSP 0.3.0-preview; reference

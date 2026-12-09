@@ -8278,3 +8278,36 @@ change, an anchor change (cameraConfigUpdate re-applies once when the anchor fli
   - 좁혀 보니 하우징 분기 안의 텍스처 샘플(`rainLayerSample` / `rainLayerTextureRepeat`)과 조기 return이 함께 있을 때 나는 FXC 허위 경고다. 초기화되지 않은 변수는 없다. `float3 c` 초기화, GetDimensions 출력 초기화, `[branch]`, 참조 하우징 조기 탈출 이동, 함수 분리로는 사라지지 않았다.
   - 조치: `rvLayerMain`에만 `#pragma warning(push)` / `disable : 4000` / `pop`을 둔다. 다른 함수의 경고는 그대로 보인다.
   - 기본, `LAYER_DEPTH_CLAIM`, `LAYER_VD_COVER` 세 변형 모두 경고 없이 컴파일된다(오프라인). 게임 확인 2차(사용자): 경고가 사라졌다.
+
+## 265e. 단계 5: 설정 / 문서 마무리 (2026-12-10)
+
+- **설정 정리 도구 `docs/tools/prune_settings_mats.py`:**
+  - `material_settings.lua`는 `[CUSTOM_SHADER]` 키를 읽을 때 두 조건을 본다. realvisor.lua `RUNTIME` 기본값 표에 있어야 하고, 이름이 `RAIN_VISOR_LAYER_` / `RAIN_VISOR_OPTICS_`로 시작해야 한다. `save()`는 키를 더하기만 해서 읽히지 않는 키가 계속 남는다. 도구는 이 조건에 맞지 않는 키만 지운다. `[MESH:*]` 재질 값과 `[META]`는 건드리지 않는다.
+  - 기본은 dry run이다. `--apply`는 `settings_mats.ini.bak-<시각>` 백업을 먼저 만든다(`.gitignore`에 추가).
+  - 기본값 키 추출(424개)은 같은 표를 lupa로 평가한 결과와 정확히 같다. 한 줄에 키가 둘인 경우(`RIM_CENTRE_U = …, RIM_CENTRE_V = …`)도 잡는다.
+  - 읽히지 않는 키 236개(계획 당시 84개 + 단계 2–4):
+    - v1 키: `RAIN_DYNAMIC_SMEAR_*`, `_TRAIL_*`, `_WATER_FIELD_*`, `RAIN_NEW_TRAIL_*`, `RAIN_MIRROR_WATER`, `RAIN_SURFACE_*`.
+    - 단계 4 프로브 키: `RAIN_VISOR_LAYER_SHADOW_PROBE`, `_PROBE_*`.
+    - 예전 실험 키: `RAIN_VISOR_LAYER_OPTICS_*`, `_SCRATCH_*` 일부, `RAIN_VISOR_OPTICS_*` 일부.
+  - 코드가 아직 읽는 키는 `RAIN_VISOR_LAYER_EXT_LAST`(A/B 비교 체크박스) 하나다. 기본값 표에 없어서 원래 로드되지 않으므로, 지워도 동작이 같다.
+  - 저장소의 `settings_mats.ini`: 236줄 삭제(`RAIN_*` 줄만), 다시 돌리면 0개.
+  - 게임 설치본은 게임을 끈 상태에서 사용자가 돌린다. 게임 폴더 dry run 결과도 236개다.
+- **문서 보관:**
+  - `docs/archive/rainfx_v1/`: v1 RainFX 문서 276개.
+    - 고른 기준: `RAINFX_V2_*`가 아니고 실행 코드(Lua / HLSL, 주석 포함)가 이름으로 가리키지 않는 RainFX 문서.
+    - 실행 코드가 가리키는 5개(`RAINFX_VISOR_LAYER`, `_VISOR_GLASS`, `_SMEAR_MASK`, `_TRAIL_REFRACTION`, `_CSP728_RE2_OPTIMAL_PLAN`)는 `docs/`에 남겼다.
+  - `docs/archive/p0/`: P0 코드 트리(`runtime/s282`, `probes/s151`, `prototypes/s144–s278`, 61개 파일). 다른 `docs/prototypes/` 자료(cellrain, h2_housing, rainfx2_* 프로토타입)는 v2 / 하우징 작업이라 남겼다.
+  - 모두 `git mv`(330개 이름 변경)로 옮겼다. Markdown 링크와 `docs/…` 경로 표기는 17개 파일에서 새 위치로 고쳤다. 깨진 상대 링크는 옮기기 전후 같은 4개(원래 있던 것)다.
+  - `docs/guide/*` 4개와 `docs/README.md` 머리에 "P0 / v1은 archive로 옮겼고 아래는 당시 기록"이라는 안내를 넣었다. 보관 폴더 안내는 `docs/archive/README.md`에 있다.
+  - README: 문서 표에 archive와 정리 계획을 넣고, 설정 정리 명령을 적었다.
+- **D2 유리 프로브 제거(사용자 결정, §265d에서 판단을 미뤘던 것):**
+  - realvisor.lua: `r2GlassProbe`, `r2GlassProbeUpdate`, 그 `render.onSceneReady` 콜백, RainFX2 ctx의 `glassProbe`.
+  - `rainfx2/init.lua`: 'D2 probe' 체크박스 / 모드 슬라이더 / 미리보기, 파라미터 `glassProbe`, `glassProbeMode`.
+  - 체크를 켰을 때만 샷을 찍던 진단이라 기본 화면은 같다. 꺼져 있어도 매 프레임 돌던 장면 준비 콜백 하나가 빠진다.
+- **검증:** lupa 컴파일 OK(realvisor.lua, rainfx2/init.lua). `check_project.py --syntax` 통과(13개). `check_installation.py`는 게임 폴더 기준 통과. 셰이더와 설정 기본값은 바뀌지 않았다.
+- **정리 결과(단계 0–5):**
+  - realvisor.lua 22.5k → 10.87k 줄.
+  - Lua 모듈 6개, 셰이더 31개, v1 텍스처 3개 제거.
+  - RUNTIME 키 446 + 12개 제거.
+  - 유리 스택 구동 경로 1개.
+  - docs 실행 의존 없음.

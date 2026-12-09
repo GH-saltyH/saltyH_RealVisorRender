@@ -1,6 +1,8 @@
 # 개발 구조와 검증
 
-2026-10-25: 새 개발 방향은 [CSP 새 구현안](../RAINFX_CSP_REDESIGN.md)이다. 아래 기존
+> **2026-12-10 (옛 RainFX 정리, TRAIL_REVIEW3 §265d–265e):** P0 경로(`docs/runtime`, `docs/probes`, `docs/prototypes/s*`)는 실행에서 빠졌고 `docs/archive/p0/`로 옮겼다. v1 문서는 `docs/archive/rainfx_v1/`에 있다. 아래의 P0 / 설치 설명은 작성 당시의 기록이다. 지금 실행 파일은 `docs/development/runtime_dependencies.json`(13개)이다.
+
+2026-10-25: 새 개발 방향은 [CSP 새 구현안](../archive/rainfx_v1/RAINFX_CSP_REDESIGN.md)이다. 아래 기존
 P0 구조 지도는 보존한 앱을 이해하기 위한 것이다. 그 모델·연구 승인 절차를 새 구현의
 전제 조건으로 삼지 않는다. 기존 실험 도구는 보관본으로 정리됐다.
 
@@ -17,7 +19,7 @@ P0 구조 지도는 보존한 앱을 이해하기 위한 것이다. 그 모델·
 | `shaders/` | 파일 HLSL. Lua 문자열에도 상당수 GPU 셰이더가 있으므로 여기만 수정하면 안 됨 |
 | `texture/RAIN_GEOMETRY`, `RAIN_BIRTH`, `RAIN_FILM` | 오프라인 생성한 표면·입사·면적 데이터 |
 | `texture/GLASS` | 유리·광학 매핑과 E1 geometry 자료 |
-| `docs/runtime/s282/` | 현재 연속 제품 프리뷰의 host·owner·source 후처리·광학 소비자 |
+| `docs/archive/p0/runtime/s282` | 현재 연속 제품 프리뷰의 host·owner·source 후처리·광학 소비자 |
 | `docs/prototypes/`, `docs/probes/` | 연구 이력과 여전히 실행에 필요한 모듈이 혼재 |
 | `docs/tools/` | 검사·자산 생성·native readback·Python 장면 비교. 다수 경로가 개발 PC에 묶임 |
 | `docs/diagnostics/`, `docs/development/` | 증거 스냅샷·판정·노력 원장. 실행 구현과 구분 |
@@ -102,7 +104,7 @@ Python 구문·Lua 구문을 확인한다. 실제 CSP 실행·셰이더·외관�
 
 ## 새 개발의 구현·평가 순서
 
-[새 구현안](../RAINFX_CSP_REDESIGN.md)의 C→B→A 순서로 같은 앱의 실제 장면을 만든다.
+[새 구현안](../archive/rainfx_v1/RAINFX_CSP_REDESIGN.md)의 C→B→A 순서로 같은 앱의 실제 장면을 만든다.
 첫 수직 단면부터 화면 출력·연속 이동·배치 비용을 확인한다. 모델/field/source 승인
 체계만 장기간 따로 개발하지 않는다. 상수·mask·표시 크기와 물리 크기의 의미를 명시한다.
 

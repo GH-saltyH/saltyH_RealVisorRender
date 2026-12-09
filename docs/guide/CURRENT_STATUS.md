@@ -1,5 +1,7 @@
 # 현재 구현 상태와 문서 우선순위
 
+> **2026-12-10 (옛 RainFX 정리, TRAIL_REVIEW3 §265d–265e):** P0 경로(`docs/runtime`, `docs/probes`, `docs/prototypes/s*`)는 실행에서 빠졌고 `docs/archive/p0/`로 옮겼다. v1 문서는 `docs/archive/rainfx_v1/`에 있다. 아래의 P0 / 설치 설명은 작성 당시의 기록이다. 지금 실행 파일은 `docs/development/runtime_dependencies.json`(13개)이다.
+
 ## 2026-10-25 `Refactor/rainfx-core`: RainFX v2 M1
 
 [RainFX v2 core](../RAINFX_V2_CORE.md)(GPU 셀-gather)가 이 브랜치의 기본 경로다. v2가 켜져 있으면
@@ -10,19 +12,19 @@ legacy `RAIN_ENABLED`와 P0 프리뷰는 실행되지 않는다(끄면 원래 �
 
 ## 2026-10-25 정리와 새 설계 방향
 
-[새 CSP 구현안](../RAINFX_CSP_REDESIGN.md)은 기존 P0 모델의 연장이 아닌 별도 설계다.
+[새 CSP 구현안](../archive/rainfx_v1/RAINFX_CSP_REDESIGN.md)은 기존 P0 모델의 연장이 아닌 별도 설계다.
 아직 구현되지 않았다. 현재 앱/P0는 비교·복구용으로 보존하되, 기존 P0 fault 해결을
 새 설계의 선행 조건으로 강제하지 않는다. 아래 P0 구현·결함 설명은 보존 경로의 상태다.
 
 구형 진단 UI38개와 독립 앱13개, 불필요한 실험 스크립트·산출물은 정리됐다.
 현재 남긴 실행 코드 목록은 `docs/development/runtime_dependencies.json`의73개다.
-중복 루트 product/preview 사본은 보관본으로 이동했고 현재 P0는 `docs/runtime/s282/`를 사용한다.
+중복 루트 product/preview 사본은 보관본으로 이동했고 현재 P0는 `docs/archive/p0/runtime/s282`를 사용한다.
 
 기준:2026-10-25, `rain_product_pool.lua` 연결 이후. 앱 버전0.6.0과 단계 s282는
 서로 다른 식별자다. s282 폴더 안에서도 구현이 계속 변했으므로 커밋을 함께 기록한다.
 
 최신 실행 결함: P0 시작4.84초 후 serial156/reason64로 중단됐다.
-[재고 확정 입력 수정](../RAINFX_JOINT156_COMMIT_FIX.md)은 로컬 재현·회귀를 통과했지만
+[재고 확정 입력 수정](../archive/rainfx_v1/RAINFX_JOINT156_COMMIT_FIX.md)은 로컬 재현·회귀를 통과했지만
 실제 CSP에서의 해결은 미확인이다. 이는 보존 P0 경로의 미해결 항목이다.
 
 ## 실행 경로
@@ -30,12 +32,12 @@ legacy `RAIN_ENABLED`와 P0 프리뷰는 실행되지 않는다(끄면 원래 �
 | 경로 | 상태와 용도 |
 | --- | --- |
 | 일반 앱·기존 RainFX | `realvisor.lua`의 기존 렌더링. 연속 물리 프리뷰 OFF 또는 실패 시 사용하는 경로 |
-| P0 연속 물리 프리뷰 | 메인 앱→`docs/runtime/s282/rain_product_host.lua`→동일 폴더 pipeline/runtime/executor |
+| P0 연속 물리 프리뷰 | 메인 앱→`docs/archive/p0/runtime/s282/rain_product_host.lua`→동일 폴더 pipeline/runtime/executor |
 | P1/P2/P3/P4 등 옛 토글 | 개별 단계 검증·기존 경로용. 현재 제품 프리뷰의 필수 토글 목록이 아님 |
 | s126–s278 독립/내장 진단 | 활성 프로젝트/설치 앱에서 정리됨. 복구 ZIP 내 역사적 도구 |
 
 루트의 중복 `rain_product_pipeline.lua`, `rain_product_runtime.lua` 등은 정리됐다.
-**현재 보존 P0는 `docs/runtime/s282/`를 사용한다.**
+**현재 보존 P0는 `docs/archive/p0/runtime/s282`를 사용한다.**
 반대로 `docs/prototypes`의 이전 번호 모듈 상당수는 여전히 실제 P0에서 가져온다.
 낡은 번호만 보고 삭제하거나, 루트 복사본만 수정하면 안 된다.
 
@@ -75,11 +77,11 @@ P0는 게임에서 오래 `running`한 사례가 있으나 과거 `fault/overloa
 
 현재 핵심 근거:
 
-- [표시 보간](../RAINFX_FRAME_DISPLAY_INTERPOLATION.md)
-- [고임 반환·남은 한계](../RAINFX_REGIONAL_POOL_RETURN.md)
-- [게임 화면 리뷰](../RAINFX_FINE_TRAIL_GAME_REVIEW.md)
-- [날씨 입력과 진단](../RAINFX_WEATHER_RESPONSE_AND_DIAGNOSTICS.md)
-- [목표 장면](../RAINFX_TARGET_SCENES.md), [평가 정책](../RAINFX_GAME_ACCEPTANCE_POLICY.md)
+- [표시 보간](../archive/rainfx_v1/RAINFX_FRAME_DISPLAY_INTERPOLATION.md)
+- [고임 반환·남은 한계](../archive/rainfx_v1/RAINFX_REGIONAL_POOL_RETURN.md)
+- [게임 화면 리뷰](../archive/rainfx_v1/RAINFX_FINE_TRAIL_GAME_REVIEW.md)
+- [날씨 입력과 진단](../archive/rainfx_v1/RAINFX_WEATHER_RESPONSE_AND_DIAGNOSTICS.md)
+- [목표 장면](../archive/rainfx_v1/RAINFX_TARGET_SCENES.md), [평가 정책](../archive/rainfx_v1/RAINFX_GAME_ACCEPTANCE_POLICY.md)
 
 충돌하는 설명은 현재 호출 코드·현재 커밋의 이 문서·해당 구현의 최신 평가를 우선한다.
 `docs/README.md`와 s번호 보고서는 역사 색인으로 읽는다. `lib.lua.README.md`는

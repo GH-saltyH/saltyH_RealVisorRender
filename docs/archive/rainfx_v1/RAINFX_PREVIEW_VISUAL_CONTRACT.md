@@ -185,10 +185,10 @@ head와 물길의 **표현 배율·시간 계약**을 명시해야 한다. 표�
 ## 코드 근거
 
 - `realvisor.lua`: product 경로 선택, head gain, P3 texture 및 optics uniforms.
-- `docs/runtime/s282/rain_product_visual.lua`: 같은 bank의 state/meta/film 선택,
+- `docs/archive/p0/runtime/s282/rain_product_visual.lua`: 같은 bank의 state/meta/film 선택,
   h=V/area 변환. 위치 보간 없음.
 - `shaders/rainBirthEvent.hlsl`, `shaders/rainFilmDescriptor.hlsl`: 공급 분할과 경로 전달.
 - `rain_film.lua`, `shaders/rainFilmResolve.hlsl`: 예전 P3 필드 증발·micro 전환.
-- `docs/prototypes/s167/s167_sources.lua`, `s264/s264_coupled.lua`, `s267/s267_joint.lua`:
+- `docs/archive/p0/prototypes/s167/s167_sources.lua`, `s264/s264_coupled.lua`, `s267/s267_joint.lua`:
   현재 source/film transport/micro commit. 위 P3 두 과정은 연결되지 않음.
 - `shaders/rainVisorDynamicDrop.hlsl`: rainPhysicalFilm의 높이·gradient·debug·광학.

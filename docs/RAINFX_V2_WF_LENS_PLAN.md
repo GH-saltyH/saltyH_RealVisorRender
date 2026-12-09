@@ -5,7 +5,7 @@ v2 물방울은 rim bevel을 1.5 mm 아래로 내리면 중앙이 흐릿한 반�
 WF의 외형 결정 요인과 `settings_mats.ini` 튜닝을 해석하고, v2에 이식하는 안과 비용·표현 예비 분석을 만든다.
 
 근거 자료: `shaders/rainVisorDynamicDrop.hlsl`(WF 분기 `rainDropMain` 708–1030행, `rainWaterLensColor`),
-`realvisor.lua` cfg(707–860행, `waterKernel` 10002행), `settings_mats.ini`, `docs/RAINFX_WATER_FIELD.md`.
+`realvisor.lua` cfg(707–860행, `waterKernel` 10002행), `settings_mats.ini`, `docs/archive/rainfx_v1/RAINFX_WATER_FIELD.md`.
 오프라인 비교: `docs/prototypes/rainfx2_wf_lens_compare.py` → `docs/rainfx2_wf_vs_v2_lens.jpg`, `_zoom.jpg`.
 
 ## 1. WF 물방울이 외형을 결정하는 방식

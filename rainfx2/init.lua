@@ -86,7 +86,6 @@ local DEFAULTS = {
   apertureMM = 0.0,        -- entrance pupil A (rev23: 0 until the final whole-visor defocus step)
   focusM = 0.12,           -- focus distance zf (left visor ~ in focus, near-lens right blurred)
   defocusDA = true,        -- rev19: D-A stochastic colour gather (4 taps where CoC > 1 px); off = D-C
-  glassProbe = false, glassProbeMode = 0,   -- D2 (TRAIL_REVIEW3 section 88): preview of our own car glass shot (realvisor.lua r2GlassProbe), diagnostic
   housingMask = true,      -- H-mask (TRAIL_REVIEW3 section 59): remove the housing by its own coverage shot (any depth)
   housingM = 0.02,         -- frame pixels closer than this (linear m) are removed (safety floor; the housing itself goes by the H-mask, section 59 -- user 2026-11-25: 0.02 keeps the car parts touching the visor)
   sourceScale = 0.5,       -- refraction source resolution (fraction of the frame)
@@ -1933,14 +1932,6 @@ function R2:ui()
     self.p.housingM = uiSlider('##rfx2hm', self.p.housingM, 0.00, 0.6, 'Refraction source: remove housing closer than %.2f m')
     if ui.checkbox('Refraction source: remove the housing by its own coverage shot (H-mask; depth rule below stays as a floor)', self.p.housingMask ~= false) then self.p.housingMask = self.p.housingMask == false end
     ui.text('  ' .. tostring(self.housingMaskStatus or '-'))
-    -- D2 (docs/RAINFX_V2_TRAIL_REVIEW3.md section 88): does a GeometryShot of the car glass carry CSP's windscreen water?
-    if ui.checkbox('D2 probe: our own shot of the car glass (transparent pass, main shaders; grey = no glass)', self.p.glassProbe == true) then self.p.glassProbe = self.p.glassProbe ~= true end
-    if self.p.glassProbe and self.ctx.glassProbe then
-      local gs, gst = self.ctx.glassProbe()
-      self.p.glassProbeMode = math.floor(uiSlider('##rfx2gpm', self.p.glassProbeMode or 0, 0, 4, 'mode %.0f  D2: 0 car glass on grey | 1 whole car | 2 car glass on white | 3 carsRoot node | 4 sceneRoot node') + 0.5)
-      ui.textWrapped('  ' .. tostring(gst or '-'))
-      if gs then ui.image(gs, vec2(480, 270)) end
-    end
     if ui.checkbox('Hide water behind the helmet housing (depth test)', self.p.depthTest) then self.p.depthTest = not self.p.depthTest end
     if ui.checkbox('Shape state (off = rev47 seeded ellipse)', self.p.shpOn) then self.p.shpOn = not self.p.shpOn end
     self.p.shpDefShape = uiSlider('##rfx2ds', self.p.shpDefShape or 1.0, 0, 3, 'Birth contour from surface defects (x defect pinning): %.2f')

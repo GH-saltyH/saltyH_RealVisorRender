@@ -98,18 +98,26 @@ python docs/tools/check_installation.py --root 'D:/Games/Assetto Corsa/apps/lua/
 
 이 검사는 실행 Lua 파일과 로드 때 검증하는 자산만 본다. `--check-hashes`는 KN5와 경계 마스크를 `texture/RAIN_GEOMETRY/surface.verify`와 비교한다. 게임 동작, 화면 품질, FPS를 보증하지 않는다.
 
+설치본 `settings_mats.ini` 정리(게임을 끈 상태에서). 앱이 더는 읽지 않는 `[CUSTOM_SHADER]` 키를 보여 주고, `--apply`를 붙이면 백업(`settings_mats.ini.bak-<시각>`)을 만든 뒤 지운다. 재질(`[MESH:*]`) 값은 건드리지 않는다.
+
+```powershell
+python docs/tools/prune_settings_mats.py --ini 'D:/Games/Assetto Corsa/apps/lua/RealVisor/settings_mats.ini'
+```
+
 ## 문서
 
 | 목적 | 문서 |
 |---|---|
 | 버전과 기준 커밋 | [개발 버전 이력](docs/VERSION_HISTORY.md) |
 | 기능 목록, 남은 작업, 점검 사항 | [기능 목록과 남은 작업 검토](docs/RAINFX_V2_FEATURES_AND_PLAN.md) |
-| 0.7.5 이후 전체 작업 기록(§1–265d) | [TRAIL_REVIEW3](docs/RAINFX_V2_TRAIL_REVIEW3.md) |
+| 0.7.5 이후 전체 작업 기록(§1–265e) | [TRAIL_REVIEW3](docs/RAINFX_V2_TRAIL_REVIEW3.md) |
 | 물방울 외형 채택 상태와 빗물 로드맵 | [DROP_LOOK_STATE](docs/RAINFX_V2_DROP_LOOK_STATE.md) |
 | 고스트 모델 조사 | [GHOST_MODEL_STUDY](docs/RAINFX_V2_GHOST_MODEL_STUDY.md) |
 | 성능 측정과 지침 | [PERF](docs/RAINFX_V2_PERF.md), [PERF_GUIDELINES](docs/RAINFX_V2_PERF_GUIDELINES.md) |
 | 설치, 운용, 개발, 유지보수 안내(2026-10-25 기준, 0.7 이전) | [guide](docs/guide/CURRENT_STATUS.md) |
 | 이전 문서 색인 | [docs/README.md](docs/README.md) |
+| 옛 RainFX(v1) 문서와 P0 코드 기록 | [docs/archive](docs/archive/README.md) |
+| 옛 RainFX 정리 계획(단계 0–5) | [LEGACY_REMOVAL_PLAN](docs/RAINFX_LEGACY_REMOVAL_PLAN.md) |
 
 과거 문서의 "current", "next", "pending"은 그 문서를 쓴 시점의 상태다. 지금 상태는 위 두 문서(버전 이력, 기능 목록과 남은 작업 검토)를 기준으로 본다.
 

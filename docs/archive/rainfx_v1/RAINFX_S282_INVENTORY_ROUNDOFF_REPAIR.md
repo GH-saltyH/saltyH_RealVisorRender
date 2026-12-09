@@ -35,7 +35,7 @@ comparison. They do not establish which individual native instruction rounded.
 
 ## Product-only correction and limits
 
-`docs/runtime/s282/rain_product_inventory.lua` wraps the existing graph and changes
+`docs/archive/p0/runtime/s282/rain_product_inventory.lua` wraps the existing graph and changes
 only the inventory-continuity comparison in the source decision, matching
 diagnostic mask and source commit helpers:
 

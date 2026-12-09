@@ -25,7 +25,7 @@ weather comparison, driving sequence or FPS measurement is needed for this gate.
 
 ## Frame, pose and ownership
 
-Enabling loads the optional diagnostic helpers from `docs/prototypes/s152/` and
+Enabling loads the optional diagnostic helpers from `docs/archive/p0/prototypes/s152` and
 the preserved s151 sampler/codec. No helper is loaded while the checkbox has never
 been enabled. One scene-ready callback is registered on first enable; disabled
 or offscreen callbacks return immediately. The capture happens at
