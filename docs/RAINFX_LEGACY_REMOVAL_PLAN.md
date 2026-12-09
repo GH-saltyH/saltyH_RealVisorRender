@@ -76,6 +76,7 @@ RainFX2가 자리를 잡았으므로 옛 RainFX(v1) 경로를 깨끗하게 걷�
 - `rain_surface.lua`: RainFX2만 쓰는 부분을 남기고, `rainfx2/`로 옮길지 판정한다.
 - 톤 / 지오메트리 샷(`shotToneUpdate`, `geometryShot`), `rainOcclusion`: 유리 스택과 V-D가 읽는 것만 남긴다.
 - RUNTIME 키: 남는 공유 키를 새 접두어로 옮기고, 기본값 표와 `uiHelp`를 정리한다.
+- **구현(2026-12-10, TRAIL_REVIEW3 §265c):** `rainfx2/surface.lua`(검증만), 톤 / 지오메트리 샷 분기와 미호출 차폐 / 프로브 함수 제거, 공유 키 2개를 `RAIN_GLASS_*`로 옮김, 읽히지 않는 기본값 키 446개와 `uiHelp` 67개 제거, 저장 접두어에서 v1 몫 제거.
 
 ### 단계 4: UI / 진단 / P0 정리
 

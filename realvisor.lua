@@ -213,7 +213,6 @@ local appFolder =
     }
         
 
-
 local cfg = scriptSettings:mapConfig({
 
     --------------------------------------------------------
@@ -346,9 +345,6 @@ local cfg = scriptSettings:mapConfig({
         ENABLED = true,
         
         MODEL_PATH =
-        --'visors/visor_lando_2025Champion_maxquality.kn5',
-        -- 'visors/visor_lando_2025Champion_maxquality_full.kn5',      -- it contains every version (big size)
-        --'visors/visor_lando_2025Champion_maxquality_diet.kn5',      -- compact version for overlayProbe
         'visors/visor_lando_2025Champion_maxquality_diet_face.kn5',      -- include face mesh
         
 
@@ -381,665 +377,13 @@ local cfg = scriptSettings:mapConfig({
         
 
         --------------------------------------------------------
-        -- Neck / Head Debug Controls
+        -- Glass stack / visor layers
         --------------------------------------------------------
 
-        NECK_FOLLOW_ENABLED = true,
-       
-
-        ------------------------------------------------------------
-        -- v0.6.0 Rain / Visor Water
-        ------------------------------------------------------------
-
-        RAIN_DYNAMIC_BIRTH_MASK_LOG = true,
-
-        ------------------------------------------------------------
-        -- Unified external-force source controls (Phase A)
-        ------------------------------------------------------------
-        RAIN_FORCE_GRAVITY_ENABLED = true,
-        RAIN_FORCE_INERTIA_ENABLED = true,
-        RAIN_FORCE_AIRFLOW_ENABLED = true,
-        -- Add track wind (sim.windVelocityKmh, axes per SMEAR_WIND_MODE) to
-        -- the airflow the drops feel.
-        RAIN_FORCE_AIRFLOW_INCLUDE_WIND = true,
-        -- false: original signed tangent airflow, true: downward visor
-        -- runoff with the original left/right tangent component.
-        RAIN_AIRFLOW_DOWNWARD_MODE = false,
-        RAIN_AIRFLOW_DOWNWARD_GAIN = 0.33,
-
-        -- All external accelerations enter the GPU in SI m/s^2 and
-        -- share this compact surface-force conversion.
-        -- This preserves the previously validated gravity calibration.
-        RAIN_PHYSICS_ACCEL_SCALE = 0.03567788,
-        RAIN_FORCE_GRAVITY_GAIN = 1.0,
-        RAIN_FORCE_INERTIA_GAIN = 1.0,
-        RAIN_FORCE_AIRFLOW_GAIN = 1.0,
-
-        -- Air model constants (SI).
-        RAIN_AIR_DENSITY = 1.20,
-        RAIN_AIR_DRAG_COEFF = 0.47,
-
-        -- Drop dynamics
-        -- Acceleration after surface adhesion is exceeded.
-        RAIN_FLOW_ACCELERATION = 0.1296,    -- Flow acceleration
-
-        -- Post-adhesion flow intensity multiplier. Default 1.0 preserves
-        -- the current physical calibration; later tuning must still respect
-        -- the absolute physical max-speed clamp.
-        RAIN_FLOW_SPEED_SCALE = 1.0,    -- Flow speed scale
-
-        -- Linear air/viscous drag coefficient.
-        RAIN_FLOW_DRAG = 4.84,           -- Flow drag when pinned Default 7.00     *Fine Tuned
-
-        -- Adhesion threshold range. A drop remains attached while the
-        -- effective tangential force is below its own threshold.
-        RAIN_ADHESION_MIN = 0.285,       -- Default 0.65   *Fine Tuned
-        RAIN_ADHESION_MAX = 0.305,       -- Default 2.20   *Fine Tuned
-
-        ------------------------------------------------------------
-        -- v0.6.0 RainFX persistent GPU state
-        ------------------------------------------------------------
-
-        -- Number of persistent droplet state texels.
-        -- One texel represents one persistent droplet.
-        RAIN_GPU_STATE_COUNT = 4096,
-        -- P1/P2 opt-in physics previews. P3 spatial film remains next.
-        RAIN_PHYSICS_SI_PREVIEW = false,
-        RAIN_PHYSICS_DISPLAY_DIAMETER_GAIN = 0.7937005259840998,
-        RAIN_PHYSICS_CONTACT_ANGLE_DEG = 90.0,
-        RAIN_PHYSICS_LOCAL_AIR_FRACTION = 0.15, -- estimated boundary-layer exposure
-        RAIN_PHYSICS_VISCOUS_SHAPE = 80.0,
-        RAIN_PHYSICS_ATTACHED_CD = 1.0,
-        RAIN_PHYSICS_STATIC_SPAN_BARE_DEG = 20.0,
-        RAIN_PHYSICS_STATIC_SPAN_COAT_DEG = 4.0,
-        RAIN_PHYSICS_DYNAMIC_SPAN_BARE_DEG = 6.0,
-        RAIN_PHYSICS_DYNAMIC_SPAN_COAT_DEG = 2.0,
-        -- P2 supply/impact diagnostics only. Rate is a look calibration, not an engine measurement.
-        RAIN_PHYSICS_BIRTH_DIAGNOSTICS = false,
-        RAIN_RATE_AT_INTENSITY_1_MM_H = 20.0,
-        RAIN_RATE_INTENSITY_POWER = 1.0,
-        RAIN_PHYSICS_DSD_SEED_OVERRIDE = 0.0, -- 0 estimated blend, 1..4 explicit seed
-        RAIN_PHYSICS_P2_BIRTH_PREVIEW = false,
-        RAIN_BIRTH_DISPLAY_SCALE = 0.40, -- appearance only; independent of retained volume
-        RAIN_BIRTH_EXPOSURE = 1.0, -- estimated static shielding, not per-drop raycasts
-        RAIN_BIRTH_INCIDENT_AIR_FRACTION = 0.30, -- estimated near-helmet impact flow
-        RAIN_BIRTH_TANGENT_IMPULSE_FRACTION = 0.015,
-        RAIN_BIRTH_MIN_PERSISTENT_MM = 0.25,
-        RAIN_BIRTH_WET_OVERRIDE = 0.0, -- manual material-LUT diagnostic; not track wetness
-        RAIN_BIRTH_NORMAL_REVERSED = false,
-        RAIN_PHYSICS_P3_FILM_PREVIEW = false,
-        RAIN_PHYSICS_P4_TRANSPORT_PREVIEW = false,
-        RAIN_PHYSICS_P4_POOL_PREVIEW = false,
-        RAIN_FILM_FLOW_CF = 0.005, -- estimated local surface air skin-friction coefficient
-        RAIN_FILM_DEPOSIT_BARE = 0.35, -- estimated finite-drop coating coefficient
-        RAIN_FILM_DEPOSIT_COAT = 0.05,
-        RAIN_FILM_MIN_SPEED_MM_S = 1.0,
-        RAIN_FILM_SHEAR_WIDEN = 0.50,
-        RAIN_FILM_EVAP_DRY_UM_S = 0.05, -- estimated at RH=0, 20C, still air
-        RAIN_FILM_MICRO_JOIN_UM = 20.0, -- estimated continuum micro coalescence threshold
-        RAIN_FILM_WET_HEIGHT_UM = 20.0, -- estimated equivalent height for fully wet impact response
-        RAIN_FILM_OPTICAL_GAIN = 1.0, -- appearance only; lever arm uses camera-to-film distance
-        RAIN_FILM_OPTICAL_MAX_PX = 24.0,
-        RAIN_FILM_MICRO_MIP = 2.0,
-        RAIN_FILM_DEBUG = 0,
-
-        -- Persistent state:
-        -- 0 = disabled
-        -- 1 = initialize only
-        -- 3 = canonical persistent RainFX physics + weather-driven lifecycle
-        -- 4 = canonical persistent physics + 3x3 physical-size diagnostic
-        -- 6 = canonical persistent physics + boundary lifecycle
-        -- 7 = single persistent droplet position probe
-        -- 10 = canonical physical 9-drop validation
-        RAIN_GPU_STATE_MODE = 3,
-
-        -- Signed visor-UV position used by the single-drop probe.
-        RAIN_GPU_STATE_SINGLE_DROP_X = 0.500,
-        RAIN_GPU_STATE_SINGLE_DROP_Y = -0.500,
-
-        -- Persistent lifecycle: explicit surface exit/death/respawn. No edge wrapping.
-        RAIN_GPU_STATE_LIFECYCLE = true,
-        RAIN_GPU_STATE_LIFECYCLE_LOG = true,
-        -- -1: live CSP rain intensity. 0..1: deterministic test weather.
-        RAIN_GPU_STATE_RAIN_OVERRIDE = -1.0,
-        -- At r=0.03 / 0.08 / 0.50, approximate eligible fractions are
-        -- 0.21 / 0.30 / 0.69 before the optional density multiplier.
-        RAIN_GPU_STATE_DENSITY_SCALE = 0.5,
-        RAIN_GPU_STATE_FREEZE_DEBUG = false, -- performance diagnosis: keep existing state, skip physics passes
-        RAIN_GPU_PRELAID_SITES = true, -- R1.2: bake valid birth sites once on the GPU
-        RAIN_GPU_PRELAID_DEBUG = false,
-        RAIN_GPU_STATE_CAPACITY_RAMP_POWER = 1.0,
-        -- Live birth-size keyframes in mm; a slot samples these at birth.
-        RAIN_GPU_SIZE_MIN_DRIZZLE = 0.34,                   -- Default 0.35mm
-        RAIN_GPU_SIZE_MAX_DRIZZLE = 0.41,                   -- Default 1.40mm
-        RAIN_GPU_SIZE_MIN_LIGHT = 0.35,                 -- Default 0.35mm
-        RAIN_GPU_SIZE_MAX_LIGHT = 0.45,                 -- Default 2.53mm
-        RAIN_GPU_SIZE_MIN_RAIN = 0.44,                  -- Default 0.91mm
-        RAIN_GPU_SIZE_MAX_RAIN = 0.59,                  -- Default 4.10mm
-        RAIN_GPU_SIZE_MIN_HEAVY = 0.57,                 -- Default 1.15mm
-        RAIN_GPU_SIZE_MAX_HEAVY = 0.76,                 -- Default 4.10mm
-        RAIN_GPU_SIZE_MIN_RARE = 0.65,                  -- Default 5mm
-        RAIN_GPU_SIZE_MAX_RARE = 0.93,                  -- Default 6mm            
-        RAIN_GPU_SIZE_BIAS = 2.0,
-        RAIN_GPU_SIZE_RARECHANCE_DRY = 0.003,           -- Rare-size drop chance at dry
-        RAIN_GPU_SIZE_RARECHANCE_HEAVY = 0.028,         -- Rare-size drop chance at heavy
-        -- Add encounters from vehicle speed without changing surface flow.
-        RAIN_GPU_STATE_SPEED_EXPOSURE_GAIN = 1.0,           -- Driving rain exposure gain, default: 1.00
-        RAIN_GPU_STATE_AGE_MIN_SECONDS = 2.1,               -- Moving drop minimum age (seconds), default: 8.0
-        RAIN_GPU_STATE_AGE_MAX_SECONDS = 10.0,              -- Moving drop maximum age (seconds), default: 18.0
-        RAIN_GPU_STATE_MOBILE_SPEED_MULTIPLIER = 3.9,       -- Moving drop speed / calibrated cap, 
-        RAIN_GPU_STATE_MOBILE_DRAG = 0.62,                  -- Moving drop drag,  Default : 1.59
-        RAIN_GPU_STATE_KINETIC_ADHESION_FRACTION = 0.297,   -- Kinetic adhesion / static  default : 0.08
-        RAIN_GPU_STATE_MOVING_FORCE_GAIN = 2.99,            -- Flow force gain in motion
-        RAIN_GPU_STATE_MOBILE_THRESHOLD_UV = 0.0011,        -- Movement threshold (reference/s)
-        RAIN_GPU_STATE_BOUNDARY_MARGIN = 0.005,
-        RAIN_GPU_STATE_RESPAWN_GAP_MIN = 0.15,
-        RAIN_GPU_STATE_RESPAWN_GAP_MAX = 0.75,
-
-        -- Stage 7C: physical-reference size-dependent surface max speed.
-        -- Update New RainFX mesh
-        -- 1 mm : 6px in 4096x1024
-        --  4:1 UV = 0.00146484375 : 0.005859375
-        --  1 mm diameter occupies exactly 0.00146484375 visor UV in the
-        --  radius : 0.000732421875
-        -- calibrated Debug 50 mesh measurement.
-        RAIN_GPU_STATE_PHYSICAL_DIAMETER_UV_PER_MM = 0.00146484375,      -- update to new mesh
-        
-        -- Coalescence + absorption steering (docs/RAINFX_COALESCENCE.md).
-        -- Pairs come from the async readback on the CPU (uniform grid);
-        -- both GPU state passes validate them identically on current data.
-        -- Compile-time: false removes all merge code from both state shaders
-        -- (exactly the pre-merge shaders). Needs a Lua reload.
-        RAIN_GPU_STATE_MERGE_SHADER = true,
-        RAIN_GPU_STATE_MERGE_ENABLED = true,
-        RAIN_GPU_STATE_MERGE_REACH = 1.15,     -- merge when d < reach*(r1+r2)
-        RAIN_GPU_STATE_MERGE_MAX_DIAMETER_MM = 2.5,
-        RAIN_GPU_STATE_MERGE_MAX_PAIRS = 256,  -- per readback snapshot
-        RAIN_GPU_STATE_ATTRACT_ENABLED = true,
-        RAIN_GPU_STATE_ATTRACT_REACH = 1.6,    -- steer when d < reach*(r1+r2)
-        RAIN_GPU_STATE_ATTRACT_GAIN = 0.03,    -- visor UV / s^2 at contact
-        RAIN_GPU_STATE_ATTRACT_MIN_SPEED = 0.002, -- only moving drops steer
-        RAIN_GPU_STATE_ATTRACT_CONE = 0.0,     -- cos: 0 = forward half-plane
-        -- Wet-path steering (docs/RAINFX_TRAIL_FLOW.md): moving drops are
-        -- pulled sideways into existing wet tracks (water-field trail
-        -- canvas), so later drops follow earlier paths and form rivulets.
-        -- Compile-time define like MERGE_SHADER (needs a Lua reload).
-        RAIN_GPU_STATE_WETPATH_SHADER = true,
-        RAIN_GPU_STATE_WETPATH_ENABLED = true,
-        RAIN_GPU_STATE_WETPATH_GAIN = 0.6,      -- visor UV / s^2 per unit slope
-        RAIN_GPU_STATE_WETPATH_MIN_SPEED = 0.010, -- visor UV / s
-        -- Worm fix (docs/RAINFX_IMPACT_SPLASH.md): the wet-path gradient is
-        -- read AHEAD of the drop (its own trail is behind it), and wet-path
-        -- and attraction steering may turn a drop at most TURN_RATE rad/s,
-        -- so slow drops can no longer circle and wriggle.
-        RAIN_GPU_STATE_WETPATH_AHEAD = 1.5,     -- drop radii ahead
-        RAIN_GPU_STATE_STEER_TURN_RATE = 1.5,   -- rad / s
-        -- Birth hold: a fresh drop rests HOLD s (jittered 0.6-1.4x), then its
-        -- time step ramps in over RAMP s, so it starts slowly.
-        RAIN_GPU_STATE_BIRTH_HOLD_SECONDS = 0.6,
-        RAIN_GPU_STATE_BIRTH_RAMP_SECONDS = 1.2,
-        RAIN_GPU_STATE_PHYSICAL_MAX_SPEED_1MM = 0.4624,      -- Default 0.016
-        -- Atlas/Ulbrich-style size exponent used as the first-order
-        -- size-dependent max-speed curve.
-        RAIN_GPU_STATE_PHYSICAL_MAX_SPEED_EXPONENT = 0.67,
-
-        -- 0 = canonical persistent physical droplets
-        -- 40 = boundary mask
-        -- 41 = lifecycle state
-        -- 51 = physical persistent-state viewer
-        RAIN_DYNAMIC_MESH_TEST_ENABLED = false,
-        RAIN_DYNAMIC_MESH_TEST_GRID = 16,
-        RAIN_DYNAMIC_MESH_TEST_QUAD_SIZE = 0.030,
-        RAIN_DYNAMIC_MESH_TEST_SPACING = 0.050,
-        RAIN_DYNAMIC_MESH_TEST_Z = -0.020,
-        RAIN_DYNAMIC_MESH_TEST_CURVATURE_X = 0.90,
-        RAIN_DYNAMIC_MESH_TEST_CURVATURE_Y = 0.35,
-
-        -- Stage 2: use the real GLASS_RAINFX KN5 mesh as the
-        -- authoritative UV -> local 3D surface mapping source.
-        -- This test still uses deterministic CPU positions; it does not
-        -- read the persistent GPU state yet.
-        RAIN_DYNAMIC_SURFACE_TEST_ENABLED = false,
-
-        -- Stage 3: render the actual persistent GPU droplet positions through
-        -- the validated KN5 UV -> 3D mapping using asynchronous readback.
-        RAIN_DYNAMIC_SURFACE_STATE_ENABLED = true,
-
-        -- Refraction-source (geometry shot) settings. The former Stage 4B
-        -- per-drop-quad diagnostics were removed with the quad shader
-        -- (docs/RAINFX_WATER_FIELD.md §10); these names stay for settings
-        -- compatibility, but they are functional, not debug:
-        --   SKY_DEPTH / SKY_FOG_COLOR / SKY_CLOUD_DETAIL: the shot carries
-        --   depth (sky tone needs it) and a mip chain (blur needs it).
-        --   SHOT_YEBIS*: tonemapped shot (off: HDR shot).
-        RAIN_DYNAMIC_DROP_SKY_DEPTH_DEBUG = false,
-        RAIN_DYNAMIC_DROP_SKY_FOG_COLOR_DEBUG = true,
-        RAIN_DYNAMIC_DROP_SKY_CLOUD_DETAIL_DEBUG = true,
-        RAIN_DYNAMIC_DROP_SHOT_YEBIS_DEBUG = false,
-        RAIN_DYNAMIC_DROP_SHOT_YEBIS_SCALE = 1.0,
-        -- Lua-only capture path (main.track.opaque screen copy); keep off.
-        RAIN_DYNAMIC_DROP_SCREEN_SOURCE_COMPARE_DEBUG = false,
-        -- Still referenced by the Lua draw-state / impact code:
-        RAIN_DYNAMIC_DROP_UV_DEBUG = false,
-        RAIN_DYNAMIC_DROP_IMPACT_SHAPE_ENABLED = false,
-        RAIN_DYNAMIC_DROP_IMPACT_SHAPE_SECONDS = 0.14,
-        RAIN_DYNAMIC_DROP_IMPACT_LARGE_DIAMETER_MM = 3.0,
-        RAIN_DYNAMIC_DROP_IMPACT_FAST_MIN_DIAMETER_MM = 1.4,
-        RAIN_DYNAMIC_DROP_IMPACT_FAST_TRAVEL_MIX = 0.75,
-        -- Static micro droplets share the main mesh and scene shot.
-        RAIN_DYNAMIC_MICRO_LAYER_ENABLED = true,
-        RAIN_DYNAMIC_MICRO_PATTERN_ENABLED = true,
-        RAIN_DYNAMIC_MICRO_PATTERN_DIAMETER_MM = 0.46,           -- Fine Tuned for New micro pattern: 0.46
-        RAIN_DYNAMIC_MICRO_PATTERN_TEXTURE_SIZE = 12288,
-        RAIN_DYNAMIC_MICRO_LAYER_DEBUG = false,
-        RAIN_DYNAMIC_MICRO_PATTERN_RAIN_POWER = 0.92,
-        -- Micro pop-in (docs/RAINFX_MICRO_PATTERN.md): a picked share of the
-        -- baked disks cycles absent -> lands -> lives -> fades, each with its
-        -- own period and phase (no synchronised blinking).
-        RAIN_DYNAMIC_MICRO_POP_ENABLED = true,
-        -- Lens-local XY can be sharp or filtered. Packed gate/radius/class
-        -- always use exact Load, independently of this appearance setting.
-        RAIN_DYNAMIC_MICRO_POINT_LOAD = false,
-        RAIN_DYNAMIC_MICRO_POP_PICK = 0.35,     -- share of disks that cycle
-        RAIN_DYNAMIC_MICRO_POP_PERIOD = 3.0,    -- s, x 0.5..1.5 per disk
-        RAIN_DYNAMIC_MICRO_POP_OFF = 0.30,      -- share of the cycle absent
-        RAIN_DYNAMIC_MICRO_POP_FADE = 0.08,     -- share of the life fading out
-        RAIN_DYNAMIC_MICRO_POP_FLASH = 0.11,    -- landing highlight (x fog)
-        RAIN_DYNAMIC_MICRO_POP_ID_SCALE = 1.0,  -- id cells per pattern cell
-        -- Micro pattern v2 (docs/RAINFX_MICRO_PATTERN.md). Bake-time values;
-        -- changes need a Lua reload.
-        RAIN_DYNAMIC_MICRO_PATTERN_STRATA = 2,          -- Micro strata
-        RAIN_DYNAMIC_MICRO_PATTERN_FIRST_PRESENCE = 0.17,   -- Micro fist stratum presence
-        RAIN_DYNAMIC_MICRO_PATTERN_PRESENCE = 1.00,     -- Micro stratum presence
-        RAIN_DYNAMIC_MICRO_PATTERN_RADIUS_MIN = 0.15, -- cells, FINE TUNED
-        RAIN_DYNAMIC_MICRO_PATTERN_RADIUS_MAX = 0.59, -- cells, FINE TUNED
-        RAIN_DYNAMIC_MICRO_PATTERN_RIM_CELLS = 0.07, -- superseded by RIM_TEXELS
-        -- Invisible cut line: the winner's outer ring (in pattern texels)
-        -- shows the unrefracted scene/haze, separating fragments.
-        RAIN_DYNAMIC_MICRO_PATTERN_RIM_TEXELS = 1.43,       -- Micro cut line, FINE TUNED
-        -- Pattern texels per grid cell (legacy look 2048 / 546 = 3.75).
-        RAIN_DYNAMIC_MICRO_PATTERN_TEXELS_PER_CELL = 12.00,     --FINE TUNED
-        -- 0 = invisible cut line (gap). > 0 = draw the ring refracted but
-        -- darkened by this amount instead.
-        RAIN_DYNAMIC_MICRO_PATTERN_OUTLINE_DARK = 0.001,     -- Micro outline, FINE TUNED
-        -- Micro disks use the water-field head lens rule only (the legacy
-        -- "scene optics" mode was removed 2026-10-02, RAINFX_MICRO_PATTERN.md).
-        RAIN_DYNAMIC_MICRO_WATER_LENS_REFRACTION = 1.0, -- x WF refraction
-        RAIN_DYNAMIC_MICRO_WATER_LENS_SLOPE = 0.8,      -- FINE TUNED
-        RAIN_DYNAMIC_MICRO_LAYER_OPACITY = 0.8,
-        -- Persistent UV wipe mask composited with the static micro layer.
-        
-        
-        --------------------------------------------------------
-        -- New Trail
-        --  one current-GPU segment history for liquid and clearance.
-        --------------------------------------------------------
-            RAIN_NEW_TRAIL_ENABLED = true,                              -- Enable New Trail
-            
-            RAIN_DYNAMIC_TRAIL_MASK_ENABLED = false,                     -- Clear Micro droplets
-
-            RAIN_DYNAMIC_WATER_FIELD_TRAIL_WIDTH = 0.38,                -- Liquid footprint width (x drop D)
-            RAIN_DYNAMIC_TRAIL_MASK_WIPE_WIDTH_SCALE = 0.56,           -- Wipe footprint width (x drop D) 
-            RAIN_NEW_TRAIL_MIN_FOOTPRINT_MM = 0.01,                     -- Minimum footprint diameter (mm)
-            RAIN_NEW_TRAIL_MIN_DROP_MM = 0.05,                          -- Minimum film-producing drop diameter (mm)
-            RAIN_NEW_TRAIL_MIN_SPEED_MM_S = 7.17,               -- Film starts moving at (mm/s)
-            RAIN_NEW_TRAIL_FULL_SPEED_MM_S = 5,             -- Full speed response (mm/s)
-            RAIN_NEW_TRAIL_HEIGHT = 1,                               -- Film height at 1 model mm
-            -- Response diameter is a calibrated water-model input, separate from
-            -- the accepted motion/reference footprint and visible head/micro size.
-            RAIN_NEW_TRAIL_MODEL_DIAMETER_SCALE = 1.26,                  -- Water-model diameter multiplier
-            RAIN_NEW_TRAIL_OUTPUT_DIAMETER_SCALE = 0.793651,  -- Thin-trace output diameter compensation
-            
-            
-            RAIN_NEW_TRAIL_PIXEL_INTEGRATION = true,                    -- Integrate pixel footprint (thin path support)            
-            
-            RAIN_NEW_TRAIL_BANDLIMIT = true,                            -- Filter unresolved bead/ripple frequencies
-            
-
-            RAIN_DYNAMIC_WATER_FIELD_TRAIL_SECONDS = 0.35,      -- Liquid base lifetime (s)
-            RAIN_DYNAMIC_TRAIL_MASK_SECONDS = 1.34,             -- Wipe recovery (s)
-            RAIN_DYNAMIC_WATER_FIELD_TRAIL_NOISE = 0.4,        -- Thin film beading
-            RAIN_NEW_TRAIL_BEAD_CYCLES_D = 1.24,                -- Bead cycles per footprint D
-            RAIN_DYNAMIC_WATER_FIELD_SHEET_WIDEN = 1.02,        -- Sheet width gain
-            
-            -- Shear sheets
-            RAIN_DYNAMIC_IMPACT_SHEET_ENABLED = false,      
-            RAIN_NEW_TRAIL_SHEET_RIPPLE = 0.3,                 -- Sheet thickness ripple
-            RAIN_NEW_TRAIL_GRADIENT_D = 0.75,                   -- Gradient sampling radius (x footprint D)
-            RAIN_NEW_TRAIL_REFRACT_D = 2,                    -- Refraction displacement (x projected footprint D)
-            RAIN_DYNAMIC_TRAIL_REFRACT_PX = 50.1,               -- Maximum lens displacement (screen px) / image shift at slope 1 (render px)
-            RAIN_NEW_TRAIL_WET_RISE_SECONDS = 1,              -- Wet rise response (s)
-            RAIN_NEW_TRAIL_WET_DRY_SECONDS = 10,              -- Wet dry response (s)
-            RAIN_NEW_TRAIL_TRACK_SPRAY_GAIN = 0.2,              -- optional track-puddle proxy, no measured spray
-            RAIN_NEW_TRAIL_WET_FRICTION_GAIN = 0.08,            -- Pre-wet adhesion reduction (0 disables)
-
-            -- Other section 
-            RAIN_NEW_TRAIL_MICRO_RIM_D = 0.042,                  -- [Micro] Micro cut line width (x disk D)
-            RAIN_NEW_TRAIL_HEAD_GRADIENT_D = 0.252,              -- [WF heads and optics] Head gradient sampling radius (x drop D)
-            RAIN_NEW_TRAIL_SPLASH_REF_MM = 0.83, -- migrate the current authored texel value once
-            RAIN_NEW_TRAIL_SPLASH_MIN_MM = 0.119,
-
-        RAIN_DYNAMIC_TRAIL_MASK_DEBUG = false,
-        RAIN_DYNAMIC_TRAIL_MASK_WIPE_ENABLED = true,
-        RAIN_DYNAMIC_TRAIL_MASK_WIPE_STRENGTH = 1.5,
-        RAIN_DYNAMIC_TRAIL_MASK_FILM_ENABLED = true,
-        RAIN_DYNAMIC_TRAIL_MASK_SKY_CORRECTION = true,
-        RAIN_DYNAMIC_TRAIL_MASK_FILM_OPACITY = 0.11,    -- Thin film opacity, FINE TUNED
-        RAIN_DYNAMIC_TRAIL_MASK_FILM_PIXELS = 2.6,
-        -- s34: own lifetime of the thin film (was tied to the wipe recovery
-        -- time RAIN_DYNAMIC_TRAIL_MASK_SECONDS, ~3 s visible + fp16 tail).
-        RAIN_DYNAMIC_TRAIL_MASK_FILM_SECONDS = 1.0,      -- Thin film refraction, FIND TUNED
-        RAIN_DYNAMIC_TRAIL_MASK_RIDGE_ENABLED = true,
-        RAIN_DYNAMIC_TRAIL_MASK_RIDGE_SECONDS = 1.30,
-        RAIN_DYNAMIC_TRAIL_MASK_RIDGE_OPACITY = 0.22,
-        RAIN_DYNAMIC_TRAIL_MASK_RIDGE_PIXELS = 11.2,
-        RAIN_DYNAMIC_TRAIL_MASK_SIZE = 2048,            -- FINE TUNED (no fps dropping)
-        -- Wipe / liquid-ridge path width from the drop's own diameter:
-        -- width = diameter * scale + offset (mm), floored to MIN texels.
-        -- Legacy was a fixed 1.5 R / 0.75 R with a 1.4-texel radius floor,
-        -- which at 512 made most drops the same width.
-        RAIN_DYNAMIC_TRAIL_MASK_WIPE_WIDTH_OFFSET_MM = 0.0, -- Wipe width offset, FINE TUNED
-        RAIN_DYNAMIC_TRAIL_MASK_RIDGE_WIDTH_SCALE = 0.60,   -- Liquid ridge width, FINE TUNED
-        RAIN_DYNAMIC_TRAIL_MASK_RIDGE_WIDTH_OFFSET_MM = 0.0,    -- Liquid ridge offset, FINE TUNED
-        RAIN_DYNAMIC_TRAIL_MASK_MIN_WIDTH_TEXELS = 0.25,        -- Path min width, FINE TUNED
-        -- Head stamp source for the water field (legacy birth-mask optics,
-        -- its RGBA8 encoding and its decay path were removed 2026-10-02;
-        -- docs/RAINFX_WATER_FIELD.md §7).
-        RAIN_DYNAMIC_BIRTH_MASK_ENABLED = true,
-        RAIN_DYNAMIC_BIRTH_MASK_ONLY = true,
-        RAIN_DYNAMIC_BIRTH_MASK_SIZE = 2048,
-        -- R1.1 (docs/RAINFX_GPU_PRELAID.md): water-field heads (body, tail,
-        -- shape lobe, puddles, irregular lobes) evaluated on the GPU from the
-        -- live state textures by tile binning; the CPU keeps only the splash
-        -- v2 / tear pieces and the trail. A/B with the CPU path.
-        RAIN_GPU_HEADS = true,
-        RAIN_GPU_SPLASH = false,      -- R1.4: bounded GPU splash atlas, opt-in
-        RAIN_GPU_HEADS_SPARSE_WORDS = true, -- exact sparse walker; dense path retained for comparison
-        RAIN_GPU_HEADS_TILE = 64,        -- px of the head canvas per tile
-        RAIN_GPU_HEADS_FLIP_Y = false,   -- debug: canvas row orientation
-        RAIN_GPU_HEADS_DEBUG = 0,        -- 0 off, 1 tile occupancy, 2 GPU-only, 3 no head shading
-        RAIN_DYNAMIC_BIRTH_MASK_BODY_STRETCH = true,
-        RAIN_DYNAMIC_BIRTH_MASK_SHAPE_VARIATION = true,
-        RAIN_DYNAMIC_BIRTH_MASK_SHAPE_STRENGTH = 0.85,
-        RAIN_DYNAMIC_BIRTH_PUDDLE_ENABLED = true,
-        RAIN_DYNAMIC_BIRTH_PUDDLE_SHARE = 0.25,
-        RAIN_DYNAMIC_BIRTH_PUDDLE_MIN_MM = 1.40,
-        RAIN_DYNAMIC_BIRTH_PUDDLE_REACH = 0.70,
-        RAIN_DYNAMIC_BIRTH_MASK_SKY_CORRECTION = true,
-        RAIN_DYNAMIC_BIRTH_MASK_BODY_LOOKBACK_SECONDS = 0.04,
-        RAIN_DYNAMIC_BIRTH_MASK_BODY_MAX_RADII = 1.5,
-        RAIN_DYNAMIC_BIRTH_MASK_GROW_SECONDS = 0.12,
-
-        -- Water field (docs/RAINFX_WATER_FIELD.md). Heads are drawn as soft
-        -- height kernels into the birth-mask canvas (fp16): G = union height,
-        -- R/G = radius code (radius texels / 32), B/G = impact energy.
-        -- A threshold on G gives the silhouette, so overlapping kernels merge
-        -- like metaballs; the slope of G drives one screen-space refraction
-        -- rule for every shape (round, lobed, torn, trail). false = legacy.
-        RAIN_DYNAMIC_WATER_FIELD_ENABLED = true,
-        RAIN_DYNAMIC_WATER_FIELD_DEBUG = 0, -- 1 height/silhouette, 2 slope, 3 large-drop weight
-        RAIN_DYNAMIC_WATER_FIELD_THRESHOLD = 0.35,
-        RAIN_DYNAMIC_WATER_FIELD_KERNEL_SCALE = 1.24,
-        RAIN_DYNAMIC_WATER_FIELD_REFRACTION = 0.69, -- shot heights at slope 1
-        RAIN_DYNAMIC_WATER_FIELD_SCENE_MIP = 3.0,
-        RAIN_DYNAMIC_WATER_FIELD_SLOPE_MIP = 1.5,
-        RAIN_DYNAMIC_WATER_FIELD_EDGE_LOSS = 0.75,
-        RAIN_DYNAMIC_WATER_FIELD_LOSS_START = 0.70,
-        RAIN_DYNAMIC_WATER_FIELD_LOSS_END = 1.30,
-        RAIN_DYNAMIC_WATER_FIELD_GLINT = 0.45,
-        RAIN_DYNAMIC_WATER_FIELD_OPACITY = 1.00,
-        RAIN_DYNAMIC_WATER_FIELD_NORMAL_STEP_TEXELS = 1.0,
-        RAIN_DYNAMIC_WATER_FIELD_LOBES = true,
-        RAIN_DYNAMIC_WATER_FIELD_MOTION_STRETCH = 0.35,
-        RAIN_DYNAMIC_WATER_FIELD_TEAR_MIN_KMH = 111.0,
-        RAIN_DYNAMIC_WATER_FIELD_TEAR_FULL_KMH = 205.0,
-        RAIN_DYNAMIC_WATER_FIELD_TEAR_HEAVY_SIZE_PERCENT = 50.0, -- minimum position within the heavy birth-size range
-        -- Kernels below ~1.5 texels never cross the silhouette threshold
-        -- on the texel grid; tear pieces are clamped to this size.
-        RAIN_DYNAMIC_WATER_FIELD_TEAR_MIN_KERNEL_TEXELS = 0.70,     -- WF tear min piece (texels), FINE TUNED
-        -- Impact splash v2 (docs/RAINFX_IMPACT_SPLASH.md): animated in the
-        -- head canvas at the frozen impact point. Centre pressed flat then
-        -- emptied, mass pushed into a rim ring that grows, breaks up and
-        -- scatters. Energy = speed term x size term. false = old pancake.
-        RAIN_DYNAMIC_WATER_FIELD_SPLASH_V2 = true,
-        RAIN_DYNAMIC_WATER_FIELD_SPLASH_SPEED_SHARE = 0.69, -- stable share of speed-only births; size-qualified births always pass
-        RAIN_DYNAMIC_WATER_FIELD_SPLASH_SECONDS = 0.27, -- x (0.6 + 0.8 size)
-        RAIN_DYNAMIC_WATER_FIELD_SPLASH_SIZE_REF = 8.0, -- head texels = size 1
-        RAIN_DYNAMIC_WATER_FIELD_SPLASH_SPREAD = 5.0,   -- rim radius growth
-        RAIN_DYNAMIC_WATER_FIELD_SPLASH_HOLLOW_AT = 0.45, -- centre empty by t
-        RAIN_DYNAMIC_WATER_FIELD_SPLASH_BREAK_AT = 0.55, -- rim breaks from t
-        RAIN_DYNAMIC_WATER_FIELD_SPLASH_SCATTER = 2.31,  -- break-up throw (radii)
-        RAIN_DYNAMIC_WATER_FIELD_SPLASH_RESIDUAL = 0.65, -- remaining drop size
-        RAIN_DYNAMIC_WATER_FIELD_TRAIL_ENABLED = true,
-        RAIN_DYNAMIC_WATER_FIELD_TRAIL_SIZE = 1024,
-        RAIN_DYNAMIC_WATER_FIELD_TRAIL_NOISE_CELLS = 203.0, -- WF trail noise cells FINE TUNED
-        RAIN_DYNAMIC_WATER_FIELD_TRAIL_MIN_SPEED = 0.004, -- visor UV / s
-        RAIN_DYNAMIC_WATER_FIELD_TRAIL_MIN_RADIUS = 0.677, -- head-mask texels; shared trail/sheet gate
-        RAIN_DYNAMIC_WATER_FIELD_TRAIL_HEAD_BACK = 0.9, -- radii behind the head
-        RAIN_DYNAMIC_WATER_FIELD_SHEET_LINK_RADII = 8.0, -- maximum segment length before restart
-        RAIN_DYNAMIC_WATER_FIELD_SHEET_LINK_MIN_TEXELS = 32.0, -- trail-canvas texel floor for tiny drops
-        -- Fast-flow sheet (docs/RAINFX_WATER_FIELD.md): fast heads lay a
-        -- wider, flatter, continuous track that decays smoothly (no beads)
-        -- and renders blurrier/milkier, like a thick spray film. Trail B/G
-        -- stores the sheet factor 0..1.
-        RAIN_DYNAMIC_WATER_FIELD_SHEET_ENABLED = true,
-        -- Local impact film prototype. Kept opt-in until in-game tuning.
-        RAIN_DYNAMIC_IMPACT_SHEET_FLUX_START = 0.60, -- provisional influx threshold
-        RAIN_DYNAMIC_IMPACT_SHEET_FEED = 0.87, -- height / s per excess influx
-        RAIN_DYNAMIC_IMPACT_SHEET_SECONDS = 0.65,
-        RAIN_DYNAMIC_IMPACT_SHEET_SMEAR_MIX = 0.55,
-        RAIN_DYNAMIC_IMPACT_SHEET_WAVE_PX = 60.0, -- film-only lens displacement
-        RAIN_DYNAMIC_IMPACT_SHEET_OPACITY = 1.0,
-        RAIN_DYNAMIC_WATER_FIELD_SHEET_START_SPEED = 0.03, -- UV / s
-        RAIN_DYNAMIC_WATER_FIELD_SHEET_FULL_SPEED = 0.10,  -- UV / s
-        RAIN_DYNAMIC_WATER_FIELD_SHEET_FORM = 1.0, -- shared shape strength for either trigger
-        RAIN_DYNAMIC_WATER_FIELD_SHEET_HEIGHT_MIN = 0.75, -- sheet height floor before decay
-        RAIN_DYNAMIC_WATER_FIELD_SHEET_THIN = 0.66,   -- amplitude loss, FINE TUNED
-        RAIN_DYNAMIC_WATER_FIELD_SHEET_PERSIST = 0.25, -- slower decay, FINE TUNED
-        RAIN_DYNAMIC_WATER_FIELD_SHEET_BLUR = 5,    -- extra mip, FINE TUNED
-        RAIN_DYNAMIC_WATER_FIELD_SHEET_VEIL = 0.00,   -- milky lift, FINE TUNED
-        RAIN_DYNAMIC_WATER_FIELD_SPLASH_SHEET = 0.35, -- splash in trail
-        RAIN_DYNAMIC_WATER_FIELD_SHEET_ALPHA = 1.00,  -- film opacity, FINE TUNED
-        -- Density OR speed can trigger sheets; shared shape is independent
-        -- of which ramp passed (rain x relative airspeed, smear model).
-        RAIN_DYNAMIC_WATER_FIELD_SHEET_DENSITY_GATE = true,
-        RAIN_DYNAMIC_WATER_FIELD_SHEET_DENSITY_MIN = 0.58,
-        RAIN_DYNAMIC_WATER_FIELD_SHEET_DENSITY_FULL = 0.9,
-        RAIN_DYNAMIC_WATER_FIELD_SHEET_EDGE_SOFT = 0.24, -- soft film edge, FINE TUNED
-        -- Trail flow (docs/RAINFX_TRAIL_FLOW.md).
-        -- Surface-tension levelling: per-frame 4-neighbour diffusion of the
-        -- trail canvas, so beads/segments merge into one smooth film.
-        RAIN_DYNAMIC_WATER_FIELD_TRAIL_DIFFUSE = 0.05,
-        -- Fast-flow sheets: a ribbon (constant along the path) instead of a
-        -- stretched dome per frame, which left a chain of bumps.
-        RAIN_DYNAMIC_WATER_FIELD_SHEET_RIBBON = true,
-        -- Slope taps at least one trail texel apart: a sub-texel step on the
-        -- bilinear 1024 trail gives a per-texel constant slope (grid look).
-        RAIN_DYNAMIC_WATER_FIELD_GRADIENT_TRAIL_TEXELS = 1.0,
-        -- Trail refraction v2 (docs/RAINFX_TRAIL_REFRACTION.md, T1 + T2):
-        -- trails are cylindrical lenses: sharp image shifted across the flow
-        -- by the thickness gradient instead of a blurred copy ("paint").
-        RAIN_DYNAMIC_TRAIL_REFRACT_V2 = true,
-        RAIN_DYNAMIC_TRAIL_GRAD_WIDE_TEXELS = 4.8, -- ~ half a trail width (trail canvas)
-        RAIN_DYNAMIC_TRAIL_GRAD_MIX = 0.46,        -- 0 narrow (edges) .. 1 wide (interior)
-        RAIN_DYNAMIC_TRAIL_PROFILE_RANGE = 0.09,   -- G above threshold = full thickness
-        RAIN_DYNAMIC_TRAIL_SLOPE_MAX = 2.15,
-        RAIN_DYNAMIC_TRAIL_MIP_BASE = 0.75,        -- sharp
-        RAIN_DYNAMIC_TRAIL_MIP_SLOPE = 1.0,        -- defocus with curvature
-        RAIN_DYNAMIC_TRAIL_SHEET_BLUR = 0.5,       -- fast-flow sheets (was 2.25 via WF)
-        -- T3: flowing thickness ripple (stretched along the mean drop flow)
-        RAIN_DYNAMIC_TRAIL_RIPPLE_AMP = 0.30,      -- thickness units
-        RAIN_DYNAMIC_TRAIL_RIPPLE_ALONG = 45.0,    -- cells per UV along the flow
-        RAIN_DYNAMIC_TRAIL_RIPPLE_ACROSS = 160.0,  -- cells per UV across
-        RAIN_DYNAMIC_TRAIL_RIPPLE_SPEED = 1.0,     -- x mean drop speed
-        -- T4: dramatic refraction at steep contact edges
-        RAIN_DYNAMIC_TRAIL_EDGE_BOOST = 0.8,
-        RAIN_DYNAMIC_TRAIL_EDGE_START = 0.6,       -- slope
-        RAIN_DYNAMIC_TRAIL_EDGE_END = 1.3,
-        -- T6: wiped film / ridge follow the same rule
-        RAIN_DYNAMIC_TRAIL_FILM_BOOST = 2.5,       -- x film / ridge edge pixels
-        -- Anti-chrome tone limiter (heads, trails, micro water lens): the
-        -- refracted image is compressed toward the blurred view behind the
-        -- drop, and its luminance is held inside a ratio window of it.
-        RAIN_DYNAMIC_WATER_TONE_ENABLED = false,
-        RAIN_DYNAMIC_WATER_TONE_CONTRAST = 0.50, -- 1 = off, 0 = flat
-        RAIN_DYNAMIC_WATER_TONE_RATIO_MIN = 0.55,
-        RAIN_DYNAMIC_WATER_TONE_RATIO_MAX = 1.45,
-        RAIN_DYNAMIC_WATER_TONE_BG_MIP = 4.5,
-        -- Floor of the ratio window's reference, x fog luminance. Without it
-        -- the window collapsed to ~0 over black backgrounds (windscreen,
-        -- cockpit) and every drop there disappeared.
-        RAIN_DYNAMIC_WATER_TONE_FLOOR = 0.25,
-        -- Heads/trails use the v1 limiter (size-weighted v2 reverted, see
-        -- docs/RAINFX_TRAIL_FLOW.md §v3). Micro water lens: own switch.
-        RAIN_DYNAMIC_WATER_TONE_MICRO = false,
-        -- Large drops: low-res, imperfect inner image with a soft boundary.
-        RAIN_DYNAMIC_WATER_LARGE_START_PX = 8.0,
-        RAIN_DYNAMIC_WATER_LARGE_FULL_PX = 30.0,
-        RAIN_DYNAMIC_WATER_LARGE_BLUR_MIP = 1.5,  -- extra mip at full size
-        RAIN_DYNAMIC_WATER_LARGE_WARP_PIXELS = 4.0,
-        RAIN_DYNAMIC_WATER_LARGE_WARP_CELLS = 0.6, -- warp cell / drop radius
-        RAIN_DYNAMIC_WATER_LARGE_EDGE_SOFT = 0.10, -- height band (soft edge)
-        
-
-        -- Smear mask v3 (docs/RAINFX_SMEAR_MASK.md §v3, user design).
-        -- density = rain x (|car velocity - wind| / REF_KMH)
-        -- trigger = TRIGGER_OVERRIDE or density >= TRIGGER
-        -- reveal  = REVEAL_OVERRIDE (>= 0) or
-        --           min(1, density / FULL) x max(0, dot(cameraLook, airDir))
-        -- Texture R: region shows where R <= reveal (low R first).
-        -- Texture G: blend degree inside the region (micro visible+turbid
-        -- by G, drops turbid by G, trails/paths weakened by G).
-        RAIN_DYNAMIC_SMEAR_ENABLED = false,
-        RAIN_DYNAMIC_SMEAR_DEBUG = 0,          -- 1 region/G, 2 raw R, 3 raw G, 4 classes
-        RAIN_MIRROR_WATER = true,
-        RAIN_SURFACE_COAT_ADHESION = 0.3, -- contact-angle hysteresis approximation
-        RAIN_SURFACE_GLASS_EXTRA_DRAG = 1.5,
-        RAIN_SURFACE_COAT_RETENTION = 1,
-        RAIN_DYNAMIC_SMEAR_TEXTURE = 'texture/smear_mask_v7_template_2048.png', -- app-relative
-        RAIN_DYNAMIC_SMEAR_USE_TEXTURE = true, -- false = procedural test mask
-        RAIN_DYNAMIC_SMEAR_NOSE_EXCLUDE = true,
-        RAIN_DYNAMIC_SMEAR_NOSE_U = 0.500,
-        RAIN_DYNAMIC_SMEAR_NOSE_TIP_V = 0.547,
-        RAIN_DYNAMIC_SMEAR_NOSE_HALF_WIDTH = 0.143,
-        RAIN_DYNAMIC_SMEAR_NOSE_HEIGHT = 0.500,
-        RAIN_DYNAMIC_SMEAR_NOSE_SOFT = 0.029,
-        RAIN_DYNAMIC_SMEAR_REF_KMH = 200.0,    -- airspeed giving amplification 1
-        RAIN_DYNAMIC_SMEAR_TRIGGER = 0.30,     -- density that starts the effect
-        RAIN_DYNAMIC_SMEAR_FULL = 0.6,        -- density giving full reveal
-        RAIN_DYNAMIC_SMEAR_TRIGGER_OVERRIDE = false,
-        RAIN_DYNAMIC_SMEAR_REVEAL_OVERRIDE_ON = false,
-        RAIN_DYNAMIC_SMEAR_REVEAL_OVERRIDE = 0.0, -- manual reveal 0..1
-        RAIN_DYNAMIC_SMEAR_FACING_POWER = 1.0,
-        RAIN_DYNAMIC_SMEAR_ATTACK_SECONDS = 0.74,
-        RAIN_DYNAMIC_SMEAR_RELEASE_SECONDS = 3.31,
-        RAIN_DYNAMIC_SMEAR_EDGE_SOFT = 0.04,   -- R band around the reveal front
-        RAIN_DYNAMIC_SMEAR_MICRO_HIDE = 1.0,   -- micro visibility -> G in region
-        RAIN_DYNAMIC_SMEAR_MICRO_TURBID = 1, -- micro turbid x G
-        RAIN_DYNAMIC_SMEAR_DROP_TURBID = 1, -- GPU drops turbid x G
-        -- v4 fixed region rules (no G): inside the region WF trails and
-        -- heads are laid OVER the micro pattern with these strengths.
-        -- v5: water keeps its own silhouette, rim and glint (flow stays
-        -- visible) and its colour MIXES with the micro/haze beneath.
-        RAIN_DYNAMIC_SMEAR_TRAIL_MIX = 0.55,   -- trail colour -> layer beneath
-        -- v9 (user): in the region WF trails are weak and clear, only the
-        -- moving drops stay turbid (foam carried by the drops).
-        RAIN_DYNAMIC_SMEAR_TRAIL_TURBID = 1.0,  -- trail -> turbid colour (was 0.45)
-        RAIN_DYNAMIC_SMEAR_TRAIL_BLUR = 4,   -- extra trail mip in region (was 1.5)
-        RAIN_DYNAMIC_SMEAR_TRAIL_CLEAR = 0.80, -- trail opacity removed in region
-        RAIN_DYNAMIC_SMEAR_HEAD_MIX = 0.35,    -- head colour -> layer beneath
-        -- v8: inside the region every feature follows G' (low = invisible).
-        RAIN_DYNAMIC_SMEAR_HEAD_HIDE = 1.0,    -- moving drops: visibility -> G'
-        RAIN_DYNAMIC_SMEAR_TRAIL_HIDE = 1.0,   -- WF trails (+ their haze clear)
-        -- v8 pattern density: tiles of the mask over the visor UV.
-        RAIN_DYNAMIC_SMEAR_R_TILING = 1.0,     -- region blobs
-        RAIN_DYNAMIC_SMEAR_G_TILING = 2.5,     -- class patches (denser)
-        RAIN_DYNAMIC_SMEAR_PATH_WEAKEN = 0.85, -- v8: wipe paths/film/ridge follow G' by this
-        RAIN_DYNAMIC_SMEAR_WIND_MODE = 1,      -- 0 ignore, 1 (x,z), 2 (x,-z), 3 (-x,-z)
-        RAIN_DYNAMIC_SMEAR_MIP = 5.0,          -- turbid colour blur
-        -- v6 G processing: G' = sat((G - PIVOT) * CONTRAST + PIVOT)^GAMMA
-        RAIN_DYNAMIC_SMEAR_G_CONTRAST = 1.8,
-        RAIN_DYNAMIC_SMEAR_G_PIVOT = 0.55,
-        RAIN_DYNAMIC_SMEAR_G_GAMMA = 1.0,
-        -- v7 class facets (docs/RAINFX_SMEAR_MASK.md v7, replaces the v6
-        -- region water sheet): G' -> N classes, each its own refraction
-        -- image / tone / blur; erased one by one as the state weakens.
-        RAIN_DYNAMIC_SMEAR_CLASSES = 5,
-        RAIN_DYNAMIC_SMEAR_CLASS_SOFT = 0.35,      -- boundary blend (class share)
-        RAIN_DYNAMIC_SMEAR_CLASS_SEED = 0.0,
-        RAIN_DYNAMIC_SMEAR_FACET_PIXELS = 10.0,    -- per-class image offset (px)
-        RAIN_DYNAMIC_SMEAR_TONE_RANGE = 0.18,      -- per-class tone +-
-        RAIN_DYNAMIC_SMEAR_CLASS_MIP_RANGE = 1.5,  -- per-class blur +- (mip)
-        RAIN_DYNAMIC_SMEAR_ERASE_SPAN = 0.60,      -- reveal below this erases classes
-        RAIN_DYNAMIC_SMEAR_CLASS_WIPE = 0.80,      -- wiping erases classes
-        RAIN_DYNAMIC_SMEAR_LINE_STRENGTH = 0.12,   -- soft boundary line darkening
-        RAIN_DYNAMIC_SMEAR_LINE_WIDTH = 0.06,      -- in class units
-        RAIN_DYNAMIC_SMEAR_FACET_ALPHA = 0.18,     -- facet film on bare glass
-        RAIN_DYNAMIC_SMEAR_VEIL = 0.45,        -- turbid colour -> fog
-        -- Procedural test mask (used without texture).
-        RAIN_DYNAMIC_SMEAR_MASK_CELLS = 5.0,
-        RAIN_DYNAMIC_SMEAR_MASK_WARP = 0.6,
-        RAIN_DYNAMIC_SMEAR_FILL_CELLS = 420.0,
-        RAIN_DYNAMIC_SMEAR_FILL_PATCH_CELLS = 40.0,
-        
-        
-        -- Haze / condensation film (docs/RAINFX_HAZE.md). Procedural in
-        -- visor UV (no texture); revealed by rain in a stable order, cleared
-        -- by wipes and water-field tracks; composited under micro disks.
-        RAIN_DYNAMIC_HAZE_ENABLED = true,
-        RAIN_DYNAMIC_HAZE_DEBUG = false,
-        RAIN_DYNAMIC_HAZE_TEXTURE_SIZE = 1024,
-        RAIN_DYNAMIC_HAZE_MIST_CELLS = 31.7,
-        RAIN_DYNAMIC_HAZE_ORDER_CELLS = 30.0,
-        RAIN_DYNAMIC_HAZE_SPECKLE_CELLS = 1500.0,
-        RAIN_DYNAMIC_HAZE_STRENGTH = 0.78,      -- Haze strength, FINE TUNED
-        RAIN_DYNAMIC_HAZE_MOTTLE = 0.65,
-        RAIN_DYNAMIC_HAZE_RAIN_POWER = 0.80,
-        RAIN_DYNAMIC_HAZE_REVEAL_SOFT = 0.40,
-        RAIN_DYNAMIC_HAZE_MIP = 4.5,
-        RAIN_DYNAMIC_HAZE_VEIL = 0.37,
-        RAIN_DYNAMIC_HAZE_SPECKLE_PIXELS = 0.4,
-        RAIN_DYNAMIC_HAZE_TRAIL_CLEAR = 0.90,
-        RAIN_DYNAMIC_HAZE_SKY_CORRECTION = true,
-        RAIN_DYNAMIC_TRAIL_MASK_MAX_STAMPS = 384, -- per frame (was 64: each drop
-                                                  -- re-stamped only every ~0.5 s)
-        -- Test whether track-stage HDR works without the extra scene copy.
-        RAIN_DYNAMIC_DROP_SCREEN_UV_PREPASS = false,
-        -- Compare dynamic::hdr at the track transparent draw stage.
-        -- 2026-10-03: false = draw at main.root.transparent (stage probe:
-        -- the frame there already has the cockpit, driver and wipers, so
-        -- they no longer draw over the haze, and the frame copy of tone
-        -- mode 3 contains them). Needs a Lua reload. If rain streaks show
-        -- inside the drops at this stage, set it back to true.
-        RAIN_DYNAMIC_DROP_DRAW_AT_TRACK = false,
-        -- Verified: this stage excludes sharp rain streaks from dynamic
-        -- drops. Other KN5 transparent visor regions still show the artifact
-        -- and require a separate visor-wide rendering/order investigation.
-        -- 2026-10-02 (user test): with the geometry shot as the refraction
-        -- source, the track stage no longer mixes rain streaks in, so the
-        -- smoke-stage workaround is not needed any more.
-        RAIN_DYNAMIC_DROP_DRAW_AT_SMOKE_DEBUG = true,
         -- LEGACY-1 (removal plan stage 1): the glass stack (visor layers, RainFX2, V-D, E7) has one driver, glassFrame,
-        -- registered at this stage (same defaults as the v1 drop keys above: main.smoke). Read at load.
+        -- registered at this stage (main.smoke by default). Read at load.
         RAIN_GLASS_STACK_DRAW_AT_SMOKE = true,
         RAIN_GLASS_STACK_DRAW_AT_TRACK = false,
-        -- Depth test off for drops. Rejected in game (2026-10-02): drops of
-        -- overlapping visor parts showed through each other. Kept as a
-        -- diagnostic toggle only (docs/RAINFX_IMPACT_SPLASH.md §6).
-        RAIN_DYNAMIC_DROP_DEPTH_OFF = false,
-        -- Refraction source (geometry shot) completeness: the transparent
-        -- pass adds car glass / interior transparent parts, so the image a
-        -- drop refracts matches what is really behind the visor. The near
-        -- clip keeps the helmet visor itself out of its own source.
-        RAIN_DYNAMIC_DROP_SHOT_TRANSPARENT = true,
-        -- Refraction-source tone pass (docs/RAINFX_SHOT_TONE.md). The shot is
-        -- rendered without the frame's weather fog, so far geometry kept its
-        -- raw (brown) colour while sky texels were swapped to the fog tone
-        -- per sample, AFTER blurring: hard "paint" edges in every blurred
-        -- drop / trail. The pass tones every shot texel once (continuous
-        -- aerial fog by depth, sky = fog with bounded cloud contrast) and the
-        -- mips are built from the toned image, so blur stays consistent.
-        RAIN_DYNAMIC_SHOT_TONE_ENABLED = true,
         -- Stage probe (docs/RAINFX_STAGE_PROBE.md): copies the chosen scene
         -- texture at every hookable render stage into small thumbnails, to
         -- see what each stage already contains (car, clouds, transparents)
@@ -1048,34 +392,11 @@ local cfg = scriptSettings:mapConfig({
         RAIN_DYNAMIC_STAGE_PROBE_SOURCE = 1,   -- 1 dynamic::hdr, 2 dynamic::screen, 3 dynamic::depth
         RAIN_DYNAMIC_STAGE_PROBE_EXPOSURE = 1.0,
         RAIN_DYNAMIC_STAGE_PROBE_WIDTH = 320,
-        -- Overlay probe (docs/RAINFX_POST_OVERLAY.md P0): renders the drop
-        -- mesh offscreen through ac.GeometryShot custom callbacks and can
-        -- draw it full-screen in ui.onExclusiveHUD (after post / DLSS).
-        -- Diagnostic only, default off. Changes nothing when off.
-        RAIN_VISOR_OVERLAY_PROBE = false,
-        RAIN_VISOR_OVERLAY_PROBE_FULLSCREEN = false, -- draw the overlay on screen
-        RAIN_VISOR_OVERLAY_PROBE_HIDE_SCENE = false, -- skip the in-scene drop draw
         -- P1 (docs/RAINFX_POST_OVERLAY.md): the visor layer is drawn ONLY as
         -- a post overlay: in-scene draw off, the final frame (dynamic::screen
         -- in the HUD callback, before our draw) is the refraction source,
         -- shader in LDR mode, composite with ui.renderShader (alpha blend).
         RAIN_VISOR_OVERLAY = false, -- s53: archived (scene stack is the path)
-        RAIN_VISOR_OVERLAY_SOURCE_MIPS = 9,
-        RAIN_VISOR_OVERLAY_FOG_MIP = 6.0,   -- LDR veil tone: frame mean mip
-        RAIN_VISOR_OVERLAY_DEBUG_ALPHA = false, -- show overlay alpha as grey
-        -- HUD lift (docs/RAINFX_POST_OVERLAY.md "HUD order"): original AC /
-        -- Python app windows are drawn BEFORE ui.onExclusiveHUD, so the
-        -- overlay covers them. Lift = move those windows to a redirect layer
-        -- and draw that layer above the overlay. Lifted windows get no mouse
-        -- input (CSP redirect limitation): turn lift off to move/click them.
-        RAIN_VISOR_OVERLAY_HUD_LIFT = true,
-        RAIN_VISOR_OVERLAY_HUD_LAYER = 7,
-        RAIN_VISOR_OVERLAY_HUD_PREMULTIPLIED = true, -- user test: sharp text
-        -- s41: overlay resolution. 0 = main render target (DLSS input,
-        -- softer after upscale), 1 = output / window size (sharp, ~2.25x
-        -- pixels at DLSS quality). Pixel-unit params and blur mips are
-        -- rescaled so the look stays the same in screen terms.
-        RAIN_VISOR_OVERLAY_RES_SCALE = 1.0,
         -- Visor layer V1 (docs/RAINFX_VISOR_LAYER.md): the visor KN5 parts
         -- are hidden in the scene and drawn in the overlay with our shaders.
         -- Housing opaque with depth, then glass back to front (coating,
@@ -1554,73 +875,7 @@ local cfg = scriptSettings:mapConfig({
         -- is hidden there; in the main pass it is the other way round.
         -- Meshes NOT drawn by the overlay always follow their Visible box.
         RAIN_VISOR_LAYER_MIRROR_STOCK = true,
-        RAIN_DYNAMIC_SHOT_TONE_AERIAL_DENSITY = 0.004, -- 1/m: 1-exp(-d*k)
-        RAIN_DYNAMIC_SHOT_TONE_AERIAL_MAX = 0.85,  -- cap for geometry
-        RAIN_DYNAMIC_SHOT_TONE_SATURATION = 0.75,  -- geometry chroma kept
-        RAIN_DYNAMIC_SHOT_TONE_CLOUD_CONTRAST = 0.25, -- sky detail (old rule)
-        RAIN_DYNAMIC_SHOT_TONE_PREVIEW = false,    -- UI preview of the result
-        -- v2 (docs/RAINFX_SHOT_TONE.md §v2): match the shot to THIS frame.
-        -- 1 = aerial fog toward the fog colour (v1), 2 = frame match: the
-        -- shot is multiplied by the low-frequency ratio frame / shot, read
-        -- from dynamic::hdr inside the drop callback (before car glass and
-        -- before our drops). Hue, fog and exposure come from the real frame,
-        -- detail from the shot. v1 read too blue: fog colour is not the sky.
-        RAIN_DYNAMIC_SHOT_TONE_MODE = 3,
-        -- v3 (docs/RAINFX_STAGE_PROBE.md §result): 3 = frame-first composite.
-        -- Per texel, the HDR frame of THIS frame (copied in the drop callback,
-        -- before our drops and before car glass) is used wherever its depth
-        -- agrees with the shot (same surface, or both sky); the shot fills
-        -- what the frame lacks at that stage (root objects such as wipers)
-        -- and what the frame has but must not refract (KN5 visor < 0.1 m).
-        -- HDR stays in scene space, so post-processing tones it like the
-        -- rest of the frame (no LDR double tone mapping).
-        RAIN_DYNAMIC_SHOT_TONE_AGREE_LO = 0.04,   -- rel. depth diff: full frame
-        RAIN_DYNAMIC_SHOT_TONE_AGREE_HI = 0.12,   -- rel. depth diff: full shot
-        RAIN_DYNAMIC_SHOT_TONE_FRAME_DEPTH_REVERSED = false,
-        -- Frame texel rejected when it is this much darker than the shot
-        -- (depth present but colour not drawn yet at this stage: the black
-        -- glove / wheel / glass rim seen in the interior view).
-        RAIN_DYNAMIC_SHOT_TONE_FRAME_MIN_RATIO = 0.25,
-        -- v4 (docs/RAINFX_NEAR_OBJECTS.md): the frame is NEARER than the shot
-        -- and beyond this distance = a real object the shot does not draw
-        -- (steering wheel, cockpit, hands: AC culls the interior in extra
-        -- shots). Trust the frame there instead of falling back to the
-        -- shot sky. Below it = helmet / KN5 visor parts (not refracted).
-        -- Active only at the root.transparent draw stage (frame complete).
-        RAIN_DYNAMIC_SHOT_TONE_NEAR_TRUST = true,
-        RAIN_DYNAMIC_SHOT_TONE_NEAR_TRUST_MIN = 0.15, -- m
-        -- s34: frame priority. At the root.transparent stage the frame holds
-        -- every opaque object, so it is used wherever it has colour and lies
-        -- beyond NEAR_TRUST_MIN; the shot only fills helmet / KN5 range.
-        -- Fixes the wheel over the dashboard (shot cockpit differs from the
-        -- main one). Trade-off: no car-glass tint from the shot.
-        RAIN_DYNAMIC_SHOT_TONE_FRAME_PRIORITY = true,
-        RAIN_DYNAMIC_SHOT_TONE_COMPOSE_DEBUG = false, -- green frame / red shot
-        RAIN_DYNAMIC_SHOT_TONE_MATCH_MIP = 5,      -- shot mip of the ratio
-        RAIN_DYNAMIC_SHOT_TONE_MATCH_STRENGTH = 1.0,
-        RAIN_DYNAMIC_SHOT_TONE_MATCH_CHROMA = 1.0, -- 0 = luminance ratio only
-        RAIN_DYNAMIC_SHOT_TONE_RATIO_MIN = 0.25,
-        RAIN_DYNAMIC_SHOT_TONE_RATIO_MAX = 4.0,
-        -- Veil / glint / flash colour (was the raw fog colour, too blue):
-        -- fog colour with this much of its chroma kept (luminance kept).
-        RAIN_DYNAMIC_FOG_TONE_SATURATION = 0.37,
-        -- Car glass is drawn after every stage we can hook (track / root /
-        -- smoke tested) and blends over the drops. A second, cheap pass
-        -- writes visor depth where water or micro drops are, so that later
-        -- glass behind the visor fails its depth test there. Its tint is
-        -- still in the drops, since they refract the shot (with glass).
-        -- It also gives TAA/DLSS a near (head-locked) depth there.
-        RAIN_DYNAMIC_DROP_DEPTH_OCCLUDE = true,
-        -- 2 = exact (the depth pass shades like the colour pass and writes
-        -- depth where alpha >= ALPHA_MIN; follows wipes, recovery, films,
-        -- region sheets; costs a second full shading of the visor layer),
-        -- 1 = cheap gate (water height / micro class only).
-        RAIN_DYNAMIC_DROP_DEPTH_OCCLUDE_MODE = 2,
-        RAIN_DYNAMIC_DROP_DEPTH_ALPHA_MIN = 0.35,
-        -- v4: 0 = off. > 0: pixels whose final alpha (haze, film, smear
-        -- included) reaches this value also write depth, so car glass drawn
-        -- later (wiper zone) cannot cover them. Loses the glass tint there.
-        RAIN_DYNAMIC_DROP_HAZE_DEPTH_MIN = 0.0,
+        RAIN_GLASS_DEPTH_REVERSED = false,
         -- Visor KN5 motion stencil (CSP: 1 = reduced TAA, 0.5 = extra TAA,
         -- < 0 = untouched). Anti-ghosting test for fast camera motion.
         RAIN_VISOR_MOTION_STENCIL = -1.0,
@@ -1637,44 +892,13 @@ local cfg = scriptSettings:mapConfig({
         -- test shader) and hide it in the normal pass. '' = off.
         -- Example: 'GLASS_COAT_FX'. Compare it with its neighbours under DLSS.
         RAIN_VISOR_REDRAW_TEST_MESH = '',     -- diagnostic only: keep '' in normal use
-        RAIN_DYNAMIC_DROP_SHOT_NEAR = 0.10, -- metres (>= camera near clip)
-        -- Leave three empty frames before each diagnostic draw to check
-        -- whether HDR/LDR contains droplets from earlier frames.
-        RAIN_DYNAMIC_DROP_SPARSE_FRAME_DEBUG = false,
-        -- Compare live HDR with an opaque-pass copy if needed.
-        RAIN_DYNAMIC_DROP_HDR_SNAPSHOT_DEBUG = false,
-        -- Render the scene again without the hidden transport mesh to test
-        -- a source that cannot contain previous droplet draws.
-        RAIN_DYNAMIC_DROP_GEOMETRY_SHOT_DEBUG = true,
-        -- Keep the best empirical scale as a reference against projection.
         
-        RAIN_DYNAMIC_STATE_VELOCITY_ENCODE_RANGE = 0.125,
-        RAIN_DYNAMIC_STATE_PREDICTION_MAX_SECONDS = 0.05,
         
-        -- accessData() currently returns with a measured fixed ~10-frame
-        -- latency on the target CSP build. Keep more slots than that latency
-        -- so one asynchronous readback can be issued every render frame.
-        RAIN_DYNAMIC_STATE_READBACK_RING_SIZE = 16,
+        RAIN_GLASS_SURFACE_OFFSET_M = 0.00005,
         
-        -- Cadence instrumentation is validated (10-frame async latency with
-        -- one completed snapshot and one mesh update every frame). Keep the
-        -- counters available but silence periodic logging for normal testing.
-        RAIN_DYNAMIC_STATE_CADENCE_DEBUG = false,
-        
-        RAIN_DYNAMIC_SURFACE_TEST_DROPLET_DIAMETER_MM = 1.50,
-        RAIN_DYNAMIC_SURFACE_TEST_OFFSET_M = 0.00005,
-        RAIN_DYNAMIC_SURFACE_TEST_UV_BUCKETS = 32,
-        
-        RAIN_DEBUG = 0,
         RAIN_PERFORMANCE_PROFILING = false, -- optional CPU clocks and diagnostic counters
         
 
-        AVG_TIME_X_MIN = 0.0,
-        AVG_TIME_X_MAX = 0.0,
-        AVG_TIME_Y_MIN = 0.0,
-        AVG_TIME_Y_MAX = 0.0,
-        AVG_TIME_N_MIN = 0.0,
-        AVG_TIME_N_MAX = 0.0,
     },
 })
 
@@ -5692,7 +4916,7 @@ local function observeDriverHead(dt)
     end
 end
 
-rainDynamicSceneCopyState.surface = dofile(appFolder..'/rain_surface.lua')(appFolder,cfg.RUNTIME)
+rainDynamicSceneCopyState.surface = dofile(appFolder..'/rainfx2/surface.lua')(appFolder,cfg.RUNTIME)   -- LEGACY-3
 
 -- SDK render.measure records CPU AND GPU in Render Stats; submission clocks
 -- alone cannot identify an expensive GPU pass. Diagnostic overhead is opt-in.
@@ -5713,75 +4937,8 @@ end
 -- advanced once per frame. Also resolves the mask texture once.
 -- UI tooltips (hover) for the trail-flow / smear section.
 rainDynamicSceneCopyState.uiHelp = {
-    RAIN_DYNAMIC_SMEAR_ENABLED = 'Master switch of the smear region (fingerprint-like turbid patches revealed by water density).',
-    RAIN_DYNAMIC_SMEAR_USE_TEXTURE = 'Use the mask texture (R reveal order, G blend). Off: procedural stand-in with the same meaning.',
-    RAIN_DYNAMIC_SMEAR_TRIGGER_OVERRIDE = 'Force the trigger ON regardless of density.',
-    RAIN_DYNAMIC_SMEAR_REVEAL_OVERRIDE_ON = 'Use the manual reveal value instead of the density x facing result.',
-    RAIN_DYNAMIC_SMEAR_REVEAL_OVERRIDE = 'Manual reveal 0..1: region = pixels with R <= this value.',
-    RAIN_DYNAMIC_SMEAR_REF_KMH = 'Airspeed (car minus wind) that counts as amplification 1. density = rain x airspeed / this.',
-    RAIN_DYNAMIC_SMEAR_TRIGGER = 'Density at which the effect starts.',
-    RAIN_DYNAMIC_SMEAR_FULL = 'Density giving full reveal (reveal = min(1, density / this) x facing).',
-    RAIN_DYNAMIC_SMEAR_FACING_POWER = 'Sharpens the facing term (camera look vs incoming air). Higher = only head-on air reveals.',
-    RAIN_DYNAMIC_SMEAR_ATTACK_SECONDS = 'Time constant while the reveal rises.',
-    RAIN_DYNAMIC_SMEAR_RELEASE_SECONDS = 'Time constant while the reveal falls (region dries away).',
-    RAIN_DYNAMIC_SMEAR_EDGE_SOFT = 'Width of the R band around the reveal front (soft region edge).',
-    RAIN_DYNAMIC_SMEAR_MICRO_HIDE = 'Inside the region micro drops show only by G (1 = fully, low G hides them).',
-    RAIN_DYNAMIC_SMEAR_MICRO_TURBID = 'Micro drops turn turbid by region x G x this.',
-    RAIN_DYNAMIC_SMEAR_DROP_TURBID = 'GPU drop heads turn turbid by region x G x this.',
-    RAIN_DYNAMIC_SMEAR_TRAIL_MIX = 'WF trails keep their shape; their colour mixes with the layer beneath by this (region only).',
-    RAIN_DYNAMIC_SMEAR_TRAIL_TURBID = 'Legacy WF colour at smear transition edges. Full smear interiors use neutral refraction and preserve the smear material.',
-    RAIN_DYNAMIC_SMEAR_TRAIL_BLUR = 'Legacy WF blur at smear transition edges. Full smear interiors retain their original blur.',
-    RAIN_DYNAMIC_SMEAR_TRAIL_CLEAR = 'Legacy WF overlay clearing at smear transition edges. Full smear interiors use the independent neutral trail-refraction path.',
-    RAIN_DYNAMIC_SMEAR_HEAD_MIX = 'GPU heads keep their shape; colour mixes with the layer beneath by this.',
-    RAIN_DYNAMIC_SMEAR_PATH_WEAKEN = 'Wipe paths, thin film and ridge inside the region follow G by this: low G = weak wipe, high G = full (v8).',
-    RAIN_DYNAMIC_SMEAR_MIP = 'Blur of the turbid colour (mip of the refraction source).',
-    RAIN_DYNAMIC_SMEAR_VEIL = 'Turbid colour drifts toward the fog colour by this.',
-    RAIN_DYNAMIC_SMEAR_HEAD_HIDE = 'Moving drops inside the region: visibility goes to G (1 = low G hides them fully).',
-    RAIN_DYNAMIC_SMEAR_TRAIL_HIDE = 'G-dependent visibility of WF trails, including neutral refraction inside the smear region.',
-    RAIN_DYNAMIC_SMEAR_R_TILING = 'How many times the mask R (region blobs) repeats over the visor. The texture must tile.',
-    RAIN_DYNAMIC_SMEAR_G_TILING = 'How many times the mask G (class patches) repeats over the visor. Higher = denser pattern.',
-    RAIN_DYNAMIC_SMEAR_CLASSES = 'Number of facet classes G is cut into. Each class bends and tones the scene its own way.',
-    RAIN_DYNAMIC_SMEAR_CLASS_SOFT = 'How blurred the class boundaries are (share of a class blending into the next).',
-    RAIN_DYNAMIC_SMEAR_CLASS_SEED = 'Reshuffles the class offsets, tones and erase order.',
-    RAIN_DYNAMIC_SMEAR_FACET_PIXELS = 'How far each class shifts its refraction image (render pixels).',
-    RAIN_DYNAMIC_SMEAR_TONE_RANGE = 'Brightness spread between classes (+-).',
-    RAIN_DYNAMIC_SMEAR_CLASS_MIP_RANGE = 'Blur spread between classes (+- mip around the turbid blur).',
-    RAIN_DYNAMIC_SMEAR_ERASE_SPAN = 'Below this reveal level the classes are erased one by one (random fixed order).',
-    RAIN_DYNAMIC_SMEAR_CLASS_WIPE = 'How strongly flowing water erases classes; follows the region/G path weakening before class erasure.',
-    RAIN_DYNAMIC_SMEAR_LINE_STRENGTH = 'Faint darkening on the boundaries between classes.',
-    RAIN_DYNAMIC_SMEAR_LINE_WIDTH = 'Width of the boundary lines, in class units.',
-    RAIN_DYNAMIC_SMEAR_FACET_ALPHA = 'Opacity of the class facet film on bare glass (no depth write, like haze).',
-    RAIN_DYNAMIC_MICRO_POP_ENABLED = 'Micro drops randomly vanish and land again, each on its own clock.',
-    RAIN_DYNAMIC_MICRO_POP_PICK = 'Share of micro disks that take part in the pop-in cycle (pickup range).',
-    RAIN_DYNAMIC_MICRO_POP_PERIOD = 'Mean cycle length in seconds (each disk x 0.5..1.5).',
-    RAIN_DYNAMIC_MICRO_POP_OFF = 'Share of its cycle a picked disk is absent before it lands.',
-    RAIN_DYNAMIC_MICRO_POP_FADE = 'Share of its life a disk spends fading out at the end.',
-    RAIN_DYNAMIC_MICRO_POP_FLASH = 'Short highlight when a disk lands.',
-    RAIN_DYNAMIC_MICRO_POP_ID_SCALE = 'Disk id cells per pattern cell. Raise if neighbouring disks pop together.',
-    RAIN_DYNAMIC_SMEAR_G_CONTRAST = 'G contrast around PIVOT: higher cuts the pattern away more raggedly.',
-    RAIN_DYNAMIC_SMEAR_G_PIVOT = 'G value that the contrast keeps fixed.',
-    RAIN_DYNAMIC_SMEAR_G_GAMMA = 'Gamma after contrast: > 1 darkens G (more hidden micro).',
-    RAIN_DYNAMIC_SMEAR_MASK_CELLS = 'Procedural mask only: blob scale.',
-    RAIN_DYNAMIC_SMEAR_MASK_WARP = 'Procedural mask only: blob outline warp.',
-    RAIN_DYNAMIC_SMEAR_FILL_CELLS = 'Procedural mask only: G noise scale.',
-    RAIN_DYNAMIC_SMEAR_FILL_PATCH_CELLS = 'Procedural mask only: G patch scale.',
     RAIN_VISOR_MOTION_TEST_CLEAR = 'Calls clearMotion() on the visor node chain every frame (stored previous transform = current).',
     RAIN_VISOR_MOTION_TEST_LATE = 'Re-applies the camera-locked transform in the render callback, after the camera scripts. Tests a one-frame lag.',
-    RAIN_DYNAMIC_SHOT_TONE_ENABLED = 'Tones the refraction source once per frame before its mips: far geometry gets aerial fog by depth, sky becomes the fog tone. Removes the paint-like edges in blurred drops.',
-    RAIN_DYNAMIC_SHOT_TONE_AERIAL_DENSITY = 'Aerial fog per metre: amount = 1 - exp(-distance x density). 0.004 = 33 % at 100 m, 86 % at 500 m.',
-    RAIN_DYNAMIC_SHOT_TONE_AERIAL_MAX = 'Upper limit of the aerial fog on geometry (sky always gets the full fog tone).',
-    RAIN_DYNAMIC_SHOT_TONE_SATURATION = 'Colour kept on far geometry in the refraction source (scaled by distance; the near cockpit keeps its colour). Lower = greyer, closer to the fogged frame.',
-    RAIN_DYNAMIC_SHOT_TONE_CLOUD_CONTRAST = 'Cloud detail kept in the fog-toned sky (luminance ratio to the broad sky, bounded 0.95..1.12).',
-    RAIN_DYNAMIC_SHOT_TONE_MODE = '1 = aerial fog toward the fog colour (v1). 2 = match the shot to this frame (dynamic::hdr before car glass): hue, fog and exposure from the real frame, detail from the shot.',
-    RAIN_DYNAMIC_SHOT_TONE_MATCH_MIP = 'Blur level of the frame/shot ratio. Higher = smoother tone transfer, lower = follows smaller objects.',
-    RAIN_DYNAMIC_SHOT_TONE_MATCH_STRENGTH = 'How much of the frame tone is applied to the refraction source.',
-    RAIN_DYNAMIC_SHOT_TONE_MATCH_CHROMA = '1 = per-channel ratio (hue matched), 0 = luminance ratio only (shot hue kept).',
-    RAIN_DYNAMIC_SHOT_TONE_RATIO_MIN = 'Lower clamp of the frame/shot ratio.',
-    RAIN_DYNAMIC_SHOT_TONE_RATIO_MAX = 'Upper clamp of the frame/shot ratio.',
-    RAIN_DYNAMIC_FOG_TONE_SATURATION = 'Chroma kept in the colour used for veils, glints, turbid smear and pop flashes (the raw fog colour was too blue).',
-    RAIN_DYNAMIC_SHOT_TONE_PREVIEW = 'Shows the toned refraction source next to the raw shot in this window.',
-    RAIN_DYNAMIC_DROP_DEPTH_OCCLUDE = 'Second pass writes visor depth where drops are, so car glass drawn later cannot cover them.',
-    RAIN_DYNAMIC_DROP_DEPTH_ALPHA_MIN = 'Exact depth pass: only pixels at least this opaque occlude the glass.',
 }
 
 rainDynamicSceneCopyState.appFolder = appFolder
@@ -8175,111 +7332,6 @@ render.onSceneReady(function()
     if not okS then pcall(optics.restoreNativeSun,optics);optics.sunVisStatus='H2 sun error: '..tostring(errS) end
     optics.error=not ok and ('Optics update: '..tostring(err)) or nil
 end)
-rainDynamicSceneCopyState.visorProbeEnsure = function()
-    local vl = rainDynamicSceneCopyState.visorLayer
-    if vl.probe ~= nil or vl.probeFailed then return vl.probe end
-    if not axisRollNode then return nil end
-    local ok, node = pcall(function()
-        return axisRollNode:loadKN5({ filename = cfg.RUNTIME.MODEL_PATH,
-            forceRenderableOn = true })
-    end)
-    if not ok or not node then
-        vl.probeFailed = true
-        vl.probeErr = tostring(node)
-        return nil
-    end
-    pcall(function() node:ensureUniqueMaterials() end)
-    local keep = {}
-    for _, item in ipairs((vl.defs or rainDynamicSceneCopyState.visorLayerDefs()).housing) do
-        keep[item.mesh] = true
-    end
-    local refs = {}
-    for _, e in ipairs(MATERIAL_EDITORS or {}) do
-        local ref = node:findMeshes(e.meshName)
-        if ref and #ref > 0 then
-            if keep[e.meshName] then
-                refs[#refs + 1] = ref
-                pcall(function()
-                    ref:setMaterialTexture('txDiffuse', rgbm(1, 1, 1, 1))
-                    ref:setMaterialTexture('txNormal', rgbm(0.5, 0.5, 1, 1))
-                    ref:setMaterialProperty('ksAmbient', 0.0)
-                    ref:setMaterialProperty('ksSpecular', 0.0)
-                    ref:setMaterialProperty('ksEmissive', rgb(0, 0, 0))
-                end)
-                pcall(function() ref:setMaterialProperty('fresnelMaxLevel', 0.0) end)
-                pcall(function() ref:setMaterialProperty('fresnelC', 0.0) end)
-                pcall(function() ref:setMaterialProperty('ksSpecularEXP', 1.0) end)
-                -- the probe must not cast its own shadows onto anything
-                pcall(function() ref:setShadows(false) end)
-            else
-                ref:setVisible(false, false)
-            end
-        end
-    end
-    vl.probe, vl.probeRefs, vl.probeAlbedo = node, refs, nil
-    return node
-end
-rainDynamicSceneCopyState.visorProbeSet = function(on)
-    local r = cfg.RUNTIME
-    local vl = rainDynamicSceneCopyState.visorLayer
-    if not on then
-        if vl.probe then vl.probe:setVisible(false) end
-        return
-    end
-    local node = rainDynamicSceneCopyState.visorProbeEnsure()
-    if not node then return end
-    node:setVisible(true)
-    if vl.probeAlbedo ~= r.RAIN_VISOR_LAYER_PROBE_ALBEDO then
-        vl.probeAlbedo = r.RAIN_VISOR_LAYER_PROBE_ALBEDO
-        for _, ref in ipairs(vl.probeRefs or {}) do
-            pcall(function() ref:setMaterialProperty('ksDiffuse', vl.probeAlbedo) end)
-        end
-    end
-end
--- Called in the drop callback (in-scene stage): copy the HDR frame with
--- linear depth so the overlay can read the probe's lit pixels.
-rainDynamicSceneCopyState.visorProbeCopy = function(sim)
-    local r = cfg.RUNTIME
-    local vl = rainDynamicSceneCopyState.visorLayer
-    if r.RAIN_VISOR_LAYER_NATIVE_HOUSING
-        or not (r.RAIN_VISOR_OVERLAY and r.RAIN_VISOR_LAYER and r.RAIN_VISOR_LAYER_SHADOW_PROBE)
-        or not vl.probe then
-        vl.probeReady = false
-        return
-    end
-    local mw = math.max(64, rainDynamicSceneCopyState.mainTargetWidth or 1280)
-    local mh = math.max(64, rainDynamicSceneCopyState.mainTargetHeight or 720)
-    local w, h = math.floor(mw / 2), math.floor(mh / 2)
-    if not vl.probeCanvas or vl.probeW ~= w or vl.probeH ~= h then
-        if vl.probeCanvas then vl.probeCanvas:dispose() end
-        vl.probeCanvas = ui.ExtraCanvas(vec2(w, h), 1, render.AntialiasingMode.None,
-            render.TextureFormat.R16G16B16A16.Float)
-        vl.probeCanvas:setName('RainFX visor shadow probe (HDR + depth)')
-        vl.probeW, vl.probeH = w, h
-    end
-    local n = math.max(sim.cameraClipNear or 0.05, 0.001)
-    local f = math.max(sim.cameraClipFar or 5000.0, n + 1.0)
-    local ok = pcall(function()
-        vl.probeCanvas:updateSceneWithShader({
-            async = true,
-            textures = { txInput = 'dynamic::hdr', txDepthIn = 'dynamic::depth' },
-            values = { gN = n, gF = f,
-                gReversed = r.RAIN_DYNAMIC_SHOT_TONE_FRAME_DEPTH_REVERSED and 1.0 or 0.0 },
-            shader = [[
-                float4 main(PS_IN pin)
-                {
-                    float3 c = txInput.SampleLevel(samLinearClamp, pin.Tex, 0.0).rgb;
-                    float d = txDepthIn.SampleLevel(samLinearClamp, pin.Tex, 0.0).r;
-                    if (gReversed > 0.5) d = 1.0 - d;
-                    float lin = d > 0.99999 ? 10000.0
-                        : gN * gF / max(gF - d * (gF - gN), 1e-4);
-                    return float4(c, min(lin, 10000.0));
-                }
-            ]]
-        })
-    end)
-    vl.probeReady = ok
-end
 
 -- s53 scene stack: called from the in-scene drop callback.
 -- All inner optics use a stable copy AFTER rain colour, before lens draws.
@@ -8308,33 +7360,6 @@ rainDynamicSceneCopyState.visorOpticsCapture = function(w, h, cached)
     vl[slot..'Ready'] = ok
     if not ok then vl.err = 'post-rain optics capture: ' .. tostring(err); return nil end
     return vl[slot..'Source']
-end
--- Combine already available frame depth with native glass distance in
--- one binding. Never sample a DSV which the rain pass is currently writing.
-rainDynamicSceneCopyState.rainOcclusionUpdate = function()
-    local st=rainDynamicSceneCopyState;local sim=ac.getSim()
-    local size=render.getRenderTargetSize();local w,h=math.floor(size.x),math.floor(size.y)
-    if not st.rainOcclusion or st.rainOcclusionW~=w or st.rainOcclusionH~=h then
-        if st.rainOcclusion then st.rainOcclusion:dispose() end
-        st.rainOcclusion=ui.ExtraCanvas(vec2(w,h),1,render.AntialiasingMode.None,render.TextureFormat.R32G32.Float)
-        st.rainOcclusion:setName('RainFX stable scene/native occlusion');st.rainOcclusionW,st.rainOcclusionH=w,h
-    end
-    local native=st.nativeGlass
-    local near=math.max(sim.cameraClipNear or .05,.001)
-    local ready=st.rainOcclusion:updateSceneWithShader({async=true,blendMode=render.BlendMode.Opaque,
-        textures={txSceneDepth='dynamic::depth',txNativeDepth=native and native.ready and native.shot or false},
-        values={gNear=near,gFar=math.max(sim.cameraClipFar or 5000,near+1),
-            gReversed=cfg.RUNTIME.RAIN_DYNAMIC_SHOT_TONE_FRAME_DEPTH_REVERSED and 1 or 0,
-            gNative=native and native.ready and 1 or 0},shader=[[
-        float4 main(PS_IN pin) {
-            uint w=1u,h=1u;txSceneDepth.GetDimensions(w,h);
-            float d=txSceneDepth.Load(int3(clamp(int2(pin.Tex*float2(w,h)),int2(0,0),int2(w-1,h-1)),0)).r;
-            if(gReversed>.5)d=1-d;
-            float z=d>.99999 ? 10000 : gNear*gFar/max(gFar-d*(gFar-gNear),1e-7);
-            float native=gNative>.5 ? txNativeDepth.SampleLevel(samPointClamp,pin.Tex,0).r : 0;
-            return float4(z,native,0,1);
-        }]]})
-    st.rainOcclusionReady=ready~=false
 end
 -- phase 'pre'  : housing (opaque, depth write) + glass items before rain
 -- phase 'post' : glass items after rain (before the drop depth pass)
@@ -8418,8 +7443,7 @@ rainDynamicSceneCopyState.visorSceneStack = function(phase)
     end
     vl.defs = vl.defs or rainDynamicSceneCopyState.visorLayerDefs()
     local st = rainDynamicSceneCopyState
-    local src = vl.fallbackSourceViewKey==viewKey and vl.fallbackSource
-        or (st.toneReady and st.toneCanvas) or st.geometryShot or 'dynamic::hdr'
+    local src = vl.fallbackSourceViewKey==viewKey and vl.fallbackSource or 'dynamic::hdr'   -- LEGACY-3: v1 tone / geometry shots gone
     local sov = vl.sceneOv or {}
     vl.sceneOv = sov
     sov.src, sov.hdr = src, true
@@ -8807,7 +7831,7 @@ rainDynamicSceneCopyState.visorDefocusDraw = function(viewKey)
     local v=p.values
     v.gVDInvSize=vec2(1/w,1/h)
     v.gVDNear=sim.cameraClipNear or .0035;v.gVDFar=sim.cameraClipFar or 30000
-    v.gVDReversed=r.RAIN_DYNAMIC_SHOT_TONE_FRAME_DEPTH_REVERSED and 1 or 0
+    v.gVDReversed=r.RAIN_GLASS_DEPTH_REVERSED and 1 or 0
     v.gVDApertureMM=r.RAIN_VISOR_LAYER_VD_APERTURE_MM or 1.2
     v.gVDFocusM=r.RAIN_VISOR_LAYER_VD_FOCUS_M or .12
     v.gVDFocalPx=.5*h/math.tan(math.rad(sim.cameraFOV)*.5)
@@ -9000,7 +8024,7 @@ rainDynamicSceneCopyState.rainfx2Get=function()
                     local gp=rainDynamicSceneCopyState.r2GlassProbe
                     return gp and gp.ready and gp.shot or nil,gp and gp.status
                 end,
-                surfaceOffset=cfg.RUNTIME.RAIN_DYNAMIC_SURFACE_TEST_OFFSET_M or 0})
+                surfaceOffset=cfg.RUNTIME.RAIN_GLASS_SURFACE_OFFSET_M or 0})
         end
         if ok and type(core)=='table' then st.rainfx2=core
         else
@@ -11209,61 +10233,9 @@ rainDynamicSceneCopyState.rainUIGroup = function(label, key)
     end
 end
 
-rainDynamicSceneCopyState.rainUIPanels['source_tone'] = function()
-    local tfSlider = rainDynamicSceneCopyState.rainUISlider
-    local tfCheck = rainDynamicSceneCopyState.rainUICheck
-    local help = rainDynamicSceneCopyState.uiHelp
-        tfCheck('Refraction source: transparent pass (glass)', 'RAIN_DYNAMIC_DROP_SHOT_TRANSPARENT')
-        ui.text('Refraction source tone (RAINFX_SHOT_TONE.md)')
-        tfCheck('Tone pass (before blur)', 'RAIN_DYNAMIC_SHOT_TONE_ENABLED')
-        do
-            local value, changed = ui.slider('Tone mode (1 aerial, 2 ratio, 3 frame composite)',
-                cfg.RUNTIME.RAIN_DYNAMIC_SHOT_TONE_MODE, 1, 3, '%.0f')
-            if help.RAIN_DYNAMIC_SHOT_TONE_MODE and ui.itemHovered() then
-                ui.setTooltip(help.RAIN_DYNAMIC_SHOT_TONE_MODE)
-            end
-            if changed then cfg.RUNTIME.RAIN_DYNAMIC_SHOT_TONE_MODE = math.floor(value + 0.5) end
-        end
-        tfSlider('Composite: depth agree full frame (rel)', 'RAIN_DYNAMIC_SHOT_TONE_AGREE_LO', 0.0, 0.5, '%.3f')
-        tfSlider('Composite: depth agree none (rel)', 'RAIN_DYNAMIC_SHOT_TONE_AGREE_HI', 0.01, 1.0, '%.3f')
-        tfCheck('Composite: frame depth reversed', 'RAIN_DYNAMIC_SHOT_TONE_FRAME_DEPTH_REVERSED')
-        tfSlider('Composite: reject frame darker than shot x', 'RAIN_DYNAMIC_SHOT_TONE_FRAME_MIN_RATIO', 0.0, 1.0, '%.2f')
-        tfCheck('Composite: trust nearer frame (wheel, cockpit; debug blue)', 'RAIN_DYNAMIC_SHOT_TONE_NEAR_TRUST')
-        tfCheck('Composite: frame priority (shot only for helmet range)', 'RAIN_DYNAMIC_SHOT_TONE_FRAME_PRIORITY')
-        tfSlider('Composite: nearer frame trusted beyond (m)', 'RAIN_DYNAMIC_SHOT_TONE_NEAR_TRUST_MIN', 0.05, 0.6, '%.3f')
-        tfCheck('Composite debug (green frame / red shot / blue near frame)', 'RAIN_DYNAMIC_SHOT_TONE_COMPOSE_DEBUG')
-        tfSlider('Match: ratio mip (shot)', 'RAIN_DYNAMIC_SHOT_TONE_MATCH_MIP', 2, 8, '%.0f')
-        tfSlider('Match: strength', 'RAIN_DYNAMIC_SHOT_TONE_MATCH_STRENGTH', 0.0, 1.0, '%.2f')
-        tfSlider('Match: chroma (0 = luminance only)', 'RAIN_DYNAMIC_SHOT_TONE_MATCH_CHROMA', 0.0, 1.0, '%.2f')
-        tfSlider('Match: ratio min', 'RAIN_DYNAMIC_SHOT_TONE_RATIO_MIN', 0.05, 1.0, '%.2f')
-        tfSlider('Match: ratio max', 'RAIN_DYNAMIC_SHOT_TONE_RATIO_MAX', 1.0, 10.0, '%.2f')
-        tfSlider('Veil / glint fog chroma', 'RAIN_DYNAMIC_FOG_TONE_SATURATION', 0.0, 1.0, '%.2f')
-        tfSlider('Aerial fog density (1/m)', 'RAIN_DYNAMIC_SHOT_TONE_AERIAL_DENSITY', 0.0, 0.03, '%.4f')
-        tfSlider('Aerial fog max (geometry)', 'RAIN_DYNAMIC_SHOT_TONE_AERIAL_MAX', 0.0, 1.0, '%.2f')
-        tfSlider('Geometry saturation', 'RAIN_DYNAMIC_SHOT_TONE_SATURATION', 0.0, 1.5, '%.2f')
-        tfSlider('Sky cloud contrast', 'RAIN_DYNAMIC_SHOT_TONE_CLOUD_CONTRAST', 0.0, 1.0, '%.2f')
-        tfCheck('Preview toned source', 'RAIN_DYNAMIC_SHOT_TONE_PREVIEW')
-        ui.separator()
-        if cfg.RUNTIME.RAIN_DYNAMIC_SHOT_TONE_PREVIEW then
-            local st = rainDynamicSceneCopyState
-            ui.text(st.toneReady and 'toned (left) / raw shot (right)'
-                or 'tone pass not ready')
-            if st.toneReady and st.toneCanvas and st.geometryShot then
-                local w = 240
-                local h = w * (st.toneHeight or 9) / math.max(st.toneWidth or 16, 1)
-                ui.image(st.toneCanvas, vec2(w, h))
-                ui.sameLine()
-                ui.image(st.geometryShot, vec2(w, h))
-            end
-        end
-        tfSlider('Refraction source near clip (m)', 'RAIN_DYNAMIC_DROP_SHOT_NEAR', 0.01, 0.5, '%.2f')
-end
-
 rainDynamicSceneCopyState.rainUIPanels['depth'] = function()
     local tfSlider = rainDynamicSceneCopyState.rainUISlider
     local tfCheck = rainDynamicSceneCopyState.rainUICheck
-        tfCheck('Drops ignore scene depth (diagnostic only)', 'RAIN_DYNAMIC_DROP_DEPTH_OFF')
-        tfCheck('Drops occlude later car glass (depth pass)', 'RAIN_DYNAMIC_DROP_DEPTH_OCCLUDE')
         ui.text('DLSS shimmer tests (RAINFX_VISOR_GLASS.md §6)')
         tfCheck('T1: clear visor motion every frame', 'RAIN_VISOR_MOTION_TEST_CLEAR')
         tfCheck('T2: re-apply visor transform at render', 'RAIN_VISOR_MOTION_TEST_LATE')
@@ -11276,21 +10248,13 @@ rainDynamicSceneCopyState.rainUIPanels['depth'] = function()
                 ui.setTooltip('Hides GLASS_COAT_FX in the normal pass and draws it with a flat lit test shader in our pass. If it stops shimmering, the KN5 render path is the cause.')
             end
         end
-        do
-            local value, changed = ui.slider('Depth pass mode (1 cheap, 2 exact)',
-                cfg.RUNTIME.RAIN_DYNAMIC_DROP_DEPTH_OCCLUDE_MODE, 1, 2, '%.0f')
-            if changed then
-                cfg.RUNTIME.RAIN_DYNAMIC_DROP_DEPTH_OCCLUDE_MODE = math.floor(value + 0.5)
-            end
-        end
-        tfSlider('Depth pass alpha min (exact)', 'RAIN_DYNAMIC_DROP_DEPTH_ALPHA_MIN', 0.02, 0.95, '%.2f')
-        tfSlider('Haze/film also writes depth from alpha (0 off)', 'RAIN_DYNAMIC_DROP_HAZE_DEPTH_MIN', 0.0, 0.95, '%.2f')
 end
 
 rainDynamicSceneCopyState.rainUIPanels['visor_stack'] = function()
     local tfCheck = rainDynamicSceneCopyState.rainUICheck
         ui.text('Visor scene stack (RAINFX_VISOR_LAYER.md §17)')
         tfCheck('Visor stack drawn in the scene (custom shaders)', 'RAIN_VISOR_SCENE_STACK')
+        tfCheck('Frame depth reversed (V-D)', 'RAIN_GLASS_DEPTH_REVERSED')   -- LEGACY-3: was the tone panel's
         if cfg.RUNTIME.RAIN_VISOR_SCENE_STACK then
             local vl = rainDynamicSceneCopyState.visorLayer
             ui.text('stack: ' .. tostring(vl.status) .. (vl.err and ('  err ' .. vl.err) or ''))
@@ -11313,8 +10277,8 @@ rainDynamicSceneCopyState.rainUIPanels['stage'] = function()
             local st = rainDynamicSceneCopyState
             local names = { 'sceneReady (prev frame)' }
             for _, n in ipairs(st.probeStages) do names[#names + 1] = n end
-            local drawStage = cfg.RUNTIME.RAIN_DYNAMIC_DROP_DRAW_AT_SMOKE_DEBUG and 'main.smoke'
-                or (cfg.RUNTIME.RAIN_DYNAMIC_DROP_DRAW_AT_TRACK and 'main.track.transparent'
+            local drawStage = cfg.RUNTIME.RAIN_GLASS_STACK_DRAW_AT_SMOKE and 'main.smoke'
+                or (cfg.RUNTIME.RAIN_GLASS_STACK_DRAW_AT_TRACK and 'main.track.transparent'
                     or 'main.root.transparent')
             local col = 0
             for _, n in ipairs(names) do
@@ -12052,9 +11016,7 @@ function windowMain(dt)
     -- overlay) went with the v1 code. What is left is shared with the glass stack / V-D (stage 3 decides the rest).
     ui.text('Legacy shared settings')
     ui.columns(2, false, '##RainFXMenu_Shared')
-    rainDynamicSceneCopyState.rainUIGroup('Refraction source and tone', 'source_tone')
-    ui.nextColumn()
-    rainDynamicSceneCopyState.rainUIGroup('Depth and shimmer', 'depth')
+    rainDynamicSceneCopyState.rainUIGroup('DLSS shimmer tests', 'depth')
     ui.nextColumn()
     rainDynamicSceneCopyState.rainUIGroup('Visor scene stack', 'visor_stack')
     ui.nextColumn()

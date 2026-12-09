@@ -8214,3 +8214,36 @@ change, an anchor change (cameraConfigUpdate re-applies once when the anchor fli
   - 유리 스택은 `RV main.smoke L9050`(glassFrame) 한 곳이다. CPU 1.31 → 1.12, GPU 1.75 → 1.61 ms이고, 'Glass/stack pre'(0.28 / 0.09)와 'post'(0.46 / 0.57)가 한 번씩 있다.
   - 남은 RealVisor 콜백은 RainFX2 sim(`sceneReady L9034`), E7 bake / 프로브(`L8155`), 네이티브 유리 마스크와 작은 준비 콜백들, 외부 틴트(`main.root.transparent L9769`, 0.005 ms)다.
   - RainFX2 sim(1.50 / 1.34 ms)의 차이는 동적 날씨 파라미터 때문으로 본다(사용자 판단과 같음).
+
+## 265c. 단계 3: 공유 기반 정리 (2026-12-10)
+
+- **표면 모듈:** `rain_surface.lua` → `rainfx2/surface.lua`.
+  - RainFX2가 쓰는 것은 `:validate()`(KN5 / 경계 마스크 해시 검증), `.status`, `.root`(du / dv 경로)뿐이다. 이것만 남겼다.
+  - v1 샘플링 / 아틀라스 함수(`unit`, `bind`, `metric`, `ribbon`, `updateAtlas` 등)와 `rainSurfaceMetric.hlsl`은 지웠다.
+  - `rainfx2/`는 게임 폴더에 디렉터리째 링크돼 있어 새 링크가 필요 없다. 게임 폴더의 `rain_surface.lua` 링크는 이제 대상이 없다.
+- **톤 / 지오메트리 샷, 차폐:**
+  - 유리 스택 원본은 `fallbackSource` 또는 `dynamic::hdr`이다. v1 톤 / 지오메트리 샷 분기는 생산자가 없어져 뺐다.
+  - 부르는 곳이 없던 `rainOcclusionUpdate`, `visorProbeEnsure` / `Set` / `Copy`를 지웠다. 시각 레이어의 그림자 프로브 분기(`probeReady`)는 이제 늘 꺼져 있다. 셰이더 값은 그대로 두고, 단계 4에서 정리한다.
+- **공유 키 이름 바꿈(저장되지 않는 키, 사용자 ini에 없음):**
+  - `RAIN_DYNAMIC_SHOT_TONE_FRAME_DEPTH_REVERSED` → `RAIN_GLASS_DEPTH_REVERSED`. V-D(realvisor)와 광학(visor_optics.lua 4곳)이 읽는다.
+  - `RAIN_DYNAMIC_SURFACE_TEST_OFFSET_M` → `RAIN_GLASS_SURFACE_OFFSET_M`(RainFX2 ctx.surfaceOffset).
+  - stage probe의 그리기 위치 표시는 `RAIN_GLASS_STACK_DRAW_AT_*`를 본다.
+- **RUNTIME 기본값:**
+  - 코드 어디에서도 읽지 않는 키 446개를 지웠다. 판정은 기본값 표와 `uiHelp`를 뺀 realvisor.lua와 rainfx2 / visor_* / material_settings에서 이름을 찾는 방식이다.
+  - 이름을 조합해서 읽는 `RAIN_VISOR_LAYER_*` / `RAIN_VISOR_OPTICS_*`는 제외했다.
+  - 키를 설명하던 주석도 같이 지웠다. 일반 주석은 바로 다음 키에 묶고, 절 제목은 그 절의 키가 모두 지워질 때만 지운다.
+  - `uiHelp`는 67개 → 2개(DLSS 시머 테스트)다.
+  - 코드가 읽는데 기본값에 없는 키 목록은 정리 전후가 같다(원래 nil 기본인 키들).
+- **저장 키(material_settings.lua):** v1 접두어를 뺐다(`RAIN_SURFACE_`, `RAIN_MIRROR_WATER`, smear / trail / water field). 남은 것은 `RAIN_VISOR_LAYER_`, `RAIN_VISOR_OPTICS_`다. 사용자 `settings_mats.ini`의 옛 항목은 읽히지 않을 뿐 해가 없다(단계 5 도구로 정리).
+- **RainFX 탭 'Legacy shared settings':**
+  - 굴절 원본 / 톤 팝업을 지웠다. 깊이 반전 토글은 '바이저 장면 스택' 팝업으로 옮겼다.
+  - '깊이 / 시머'는 DLSS 시머 테스트(T1–T3)만 남겼다. v1 물방울 깊이 패스 키는 읽는 곳이 없었다.
+- **결과:** realvisor.lua 12.1k → 11.1k 줄.
+- **검증:**
+  - lupa 컴파일 OK(realvisor, rainfx2/surface, rainfx2/init, visor_optics, material_settings).
+  - `check_rainfx2_shaders.py` OK. `check_visor_optics_shaders.py`는 §265b와 같다(sunvis / fill만 도구 쪽 문제로 실패).
+  - 게임 확인 전이다. 화면 불변(특히 V-D 초점 흐림과 외부 / 미러), RainFX2 상태 'RainFX KN5 and alpha boundary verified', CSP 로그 경고 없음을 본다.
+- **사용자(게임) 확인:** V-D를 포함한 화면이 같다. CSP Lua 디버그에 오류가 없다.
+  - 표면 검증 문구는 RainFX 탭 맨 위 'RainFX v2 (cell-gather): …'에 실패할 때만 나온다. 성공하면 'running'이 보인다.
+  - 검증이 실패하면 sim이 첫 줄에서 돌아가 비가 전혀 그려지지 않는다(init.lua 941). 비가 그대로 그려졌으므로 `rainfx2/surface.lua`의 검증은 통과한 것이다.
+  - 사용자 기록: 런타임 테스트 중 그 줄은 'asleep' 또는 'running'이었다. 둘 다 검증을 지난 뒤의 상태다.

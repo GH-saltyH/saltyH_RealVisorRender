@@ -5,11 +5,8 @@ return function(d)
     local function finite(v) return type(v)=='number' and v==v and math.abs(v)<math.huge end
     local function custom(e) return d.customItem(e.meshName)~=nil end
     local function runtimeKey(key)
+        -- LEGACY-3: the v1 prefixes (RAIN_SURFACE_, RAIN_MIRROR_WATER, smear / trail / water field) went with v1
         return key:match('^RAIN_VISOR_LAYER_') or key:match('^RAIN_VISOR_OPTICS_')
-            or key:match('^RAIN_SURFACE_') or key=='RAIN_MIRROR_WATER'
-            or key:match('^RAIN_DYNAMIC_SMEAR_')
-            or key:match('^RAIN_NEW_TRAIL_') or key:match('^RAIN_DYNAMIC_WATER_FIELD_TRAIL_')
-            or key:match('^RAIN_DYNAMIC_WATER_FIELD_SHEET_') or key:match('^RAIN_DYNAMIC_TRAIL_')
     end
     st.isRuntimeKey=runtimeKey
     local function decode(ini,section,key,kind)

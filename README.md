@@ -104,7 +104,7 @@ python docs/tools/check_installation.py --root 'D:/Games/Assetto Corsa/apps/lua/
 |---|---|
 | 버전과 기준 커밋 | [개발 버전 이력](docs/VERSION_HISTORY.md) |
 | 기능 목록, 남은 작업, 점검 사항 | [기능 목록과 남은 작업 검토](docs/RAINFX_V2_FEATURES_AND_PLAN.md) |
-| 0.7.5 이후 전체 작업 기록(§1–265b) | [TRAIL_REVIEW3](docs/RAINFX_V2_TRAIL_REVIEW3.md) |
+| 0.7.5 이후 전체 작업 기록(§1–265c) | [TRAIL_REVIEW3](docs/RAINFX_V2_TRAIL_REVIEW3.md) |
 | 물방울 외형 채택 상태와 빗물 로드맵 | [DROP_LOOK_STATE](docs/RAINFX_V2_DROP_LOOK_STATE.md) |
 | 고스트 모델 조사 | [GHOST_MODEL_STUDY](docs/RAINFX_V2_GHOST_MODEL_STUDY.md) |
 | 성능 측정과 지침 | [PERF](docs/RAINFX_V2_PERF.md), [PERF_GUIDELINES](docs/RAINFX_V2_PERF_GUIDELINES.md) |

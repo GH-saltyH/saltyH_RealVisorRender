@@ -13,7 +13,7 @@
 -- ctx = {
 --   folder      = app folder,
 --   targetMesh  = function() -> ac.SceneReference (GLASS_RAINFX) or nil,
---   surface     = rain_surface.lua object (hash-verified geometry: :validate(), .root),
+--   surface     = rainfx2/surface.lua object (hash-verified geometry: :validate(), .root),
 --   maskPath    = RAINFX_ObjNormal_BoundaryMask.dds path,
 --   surfaceOffset = metres to lift the drawn copy along its normal,
 --   depthReversed = optional function() -> true if dynamic::depth is reversed-Z,

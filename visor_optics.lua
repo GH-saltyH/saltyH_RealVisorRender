@@ -501,7 +501,7 @@ return function(d)
         p.values.gH2ScreenShadow=r.RAIN_VISOR_OPTICS_SS_SHADOW~=false and 1 or 0
         p.textures.txOptSceneDepth='dynamic::depth'
         p.values.gOptDepthNear=sim.cameraClipNear or .0035;p.values.gOptDepthFar=sim.cameraClipFar or 30000
-        p.values.gOptDepthReversed=r.RAIN_DYNAMIC_SHOT_TONE_FRAME_DEPTH_REVERSED and 1 or 0
+        p.values.gOptDepthReversed=r.RAIN_GLASS_DEPTH_REVERSED and 1 or 0
         p.values.gH2SSStart=.02;p.values.gH2SSRange=r.RAIN_VISOR_OPTICS_SS_RANGE or 2
         p.values.gH2SSThickness=r.RAIN_VISOR_OPTICS_SS_THICKNESS or .15
         p.values.gH2SSNearSkip=r.RAIN_VISOR_OPTICS_SUN_NEAR_SKIP or .35
@@ -1039,7 +1039,7 @@ return function(d)
                 local done=self.ssScene:updateSceneWithShader({async=true,blendMode=render.BlendMode.Opaque,
                     textures={txInput='dynamic::hdr',txDepthIn='dynamic::depth'},
                     values={gNear=near,gFar=math.max(sim.cameraClipFar or 5000,near+1),
-                        gReversed=r.RAIN_DYNAMIC_SHOT_TONE_FRAME_DEPTH_REVERSED and 1 or 0,
+                        gReversed=r.RAIN_GLASS_DEPTH_REVERSED and 1 or 0,
                         gMinDepth=math.max(r.RAIN_VISOR_LAYER_SS_MIN_DEPTH or 1.5,.05)},shader=[[
                     float4 main(PS_IN pin) {
                         float d=txDepthIn.SampleLevel(samPointClamp,pin.Tex,0).r;
@@ -1416,7 +1416,7 @@ return function(d)
                 gOptSunOnScreen=onScreen and 1 or 0,gOptSunUV=sunUV,gOptInvTarget=vec2(1/d.width(),1/d.height()),
                 gOptDepthNear=sim.cameraClipNear or .0035,gOptDepthFar=sim.cameraClipFar or 30000,
                 gOptSunNearSkip=r.RAIN_VISOR_OPTICS_SUN_NEAR_SKIP or .35,   -- section 221
-                gOptReversedDepth=r.RAIN_DYNAMIC_SHOT_TONE_FRAME_DEPTH_REVERSED and 1 or 0,
+                gOptReversedDepth=r.RAIN_GLASS_DEPTH_REVERSED and 1 or 0,
                 gOptSunBlend=1}})) then return false end -- current-frame visibility; no delayed light trigger
         self.sunA,self.sunB=self.sunB,self.sunA;self.sunReady=true
         if self.probeReady then self.shadowStatus='Native engine-shadow scalar probe (32x32, 10 Hz)' end
@@ -1704,7 +1704,7 @@ return function(d)
             -- section 216: housing rejection by scene depth when drawn after V-D (hardware depth test off there)
             gOptDepthTestOn=1,gOptCameraLook=sim.cameraLook,
             gOptDepthNear=sim.cameraClipNear or .0035,gOptDepthFar=sim.cameraClipFar or 30000,
-            gOptDepthReversed=r.RAIN_DYNAMIC_SHOT_TONE_FRAME_DEPTH_REVERSED and 1 or 0,
+            gOptDepthReversed=r.RAIN_GLASS_DEPTH_REVERSED and 1 or 0,
             gOptDepthTolerance=r.RAIN_VISOR_OPTICS_DEPTH_TOLERANCE or .004,
             gOptStackOn=stackOk and 1 or 0,
             -- R-3 (section 227): exterior seen by the reflected rays that leave the helmet
