@@ -1,0 +1,159 @@
+-- Section 257: neck / camera diagnostics (read only; changes nothing on screen).
+-- Each frame, in the focused car's frame (car root node, read in the same scene state as the bones):
+--   camera eye / look / up, DRIVER:RIG_Nek and DRIVER:RIG_Head origin / axes.
+-- Reference (taken on 'Reset reference', looking straight at rest): the camera eye pose expressed in the
+-- Head and Nek bone frames. Afterwards "model eye" = bone frame x reference; the residual between the camera and
+-- the model eye says how exactly CSP's driver-model sync reproduces the camera (position mm, angle deg).
+-- Lag: cross-correlation of frame-to-frame changes (camera vs head) over the last N frames.
+-- Recording: CSV rows to <app>/tmp/neck_diag_<time>.csv for offline analysis (docs/tools/neck_diag_analyze.py).
+return function(appFolder)
+    local M = { on = false, rec = false, rows = {}, hist = {}, N = 180, lag = {}, peak = {} }
+
+    local function basis(toCar, m)
+        local p = toCar:transformPoint(m.position)
+        local l = toCar:transformVector(m.look):normalize()
+        local u = toCar:transformVector(m.up)
+        u = (u - l * u:dot(l)):normalize()
+        return p, l, u, l:clone():cross(u):normalize()
+    end
+    local function toBasis(v, s, u, l) return vec3(v:dot(s), v:dot(u), v:dot(l)) end
+    local function fromBasis(c, s, u, l) return s * c.x + u * c.y + l * c.z end
+    local function ang(a, b) return math.deg(math.acos(math.clamp(a:dot(b), -1, 1))) end
+
+    function M:refs()
+        local sim = ac.getSim()
+        local idx = sim and sim.focusedCar or 0
+        if self.car == idx and self.root then return true end
+        if os.clock() < (self.retry or 0) then return false end
+        self.retry = os.clock() + 2
+        local ok = pcall(function()
+            local root = ac.findNodes('carRoot:' .. idx)
+            -- 257b: the first run read RIG_Head and RIG_Nek as the same matrix; take each explicitly with :at(1),
+            -- search Head under the neck first, and show the names that were found
+            local nekL = root:findNodes('DRIVER:RIG_Nek')
+            if #nekL == 0 then error('DRIVER:RIG_Nek not found') end
+            local nek = nekL:at(1)
+            local headL = nek:findNodes('DRIVER:RIG_Head')
+            if #headL == 0 then headL = root:findNodes('DRIVER:RIG_Head') end
+            if #headL == 0 then error('DRIVER:RIG_Head not found') end
+            local head = headL:at(1)
+            self.root, self.nek, self.head, self.car = root, nek, head, idx
+            self.names = string.format('neck node "%s" (%d found), head node "%s" (%d found)', nek:name(), #nekL, head:name(), #headL)
+        end)
+        if not ok then self.status = 'driver bones not found for car ' .. tostring(idx) end
+        self.ref = nil
+        return ok
+    end
+
+    function M:update()
+        if not self.on then return end
+        if not self:refs() then return end
+        local toCar = self.root:getWorldTransformationRaw():clone():inverse()
+        -- 257b: at speed the camera came out ~one frame ahead of the root node (0.0036 m per km/h). The camera is
+        -- taken through the car's own worldToLocal (its state for this frame) and the bones through their root node.
+        local car = ac.getCar(self.car)
+        local camTo = (car and car.worldToLocal) or toCar
+        local cE = camTo:transformPoint(ac.getCameraPosition())
+        local cL = camTo:transformVector(ac.getCameraForward()):normalize()
+        local cU = camTo:transformVector(ac.getCameraUp()):normalize()
+        local nP, nL, nU, nS = basis(toCar, self.nek:getWorldTransformationRaw():clone())
+        local hP, hL, hU, hS = basis(toCar, self.head:getWorldTransformationRaw():clone())
+        if not self.ref then
+            self.ref = {
+                hE = toBasis(cE - hP, hS, hU, hL), hL = toBasis(cL, hS, hU, hL), hU = toBasis(cU, hS, hU, hL),
+                nE = toBasis(cE - nP, nS, nU, nL), nL = toBasis(cL, nS, nU, nL),
+                cE = cE:clone(), cL = cL:clone(),
+            }
+            self.peak = {}
+        end
+        local r = self.ref
+        local mE = hP + fromBasis(r.hE, hS, hU, hL)          -- model eye by the head bone
+        local mL = fromBasis(r.hL, hS, hU, hL):normalize()
+        local kE = nP + fromBasis(r.nE, nS, nU, nL)          -- model eye by the neck bone alone
+        local kL = fromBasis(r.nL, nS, nU, nL):normalize()
+        local s = {
+            posHead = (cE - mE):length() * 1000, angHead = ang(cL, mL),
+            posNek = (cE - kE):length() * 1000, angNek = ang(cL, kL),
+            camTurn = ang(cL, r.cL), camMove = (cE - r.cE):length() * 1000,
+            modelMove = (mE - r.cE):length() * 1000,
+            dNek = (cE - nP):length() * 1000, dHead = (cE - hP):length() * 1000,
+        }
+        self.cur = s
+        for k, v in pairs(s) do self.peak[k] = math.max((self.peak[k] or 0) * 0.995, v) end
+        -- lag: per-frame changes of the camera vs the head-implied eye / look
+        local h = self.hist
+        h[#h + 1] = { cy = math.atan2(cL.x, cL.z), cp = math.asin(math.clamp(cL.y, -1, 1)),
+                      my = math.atan2(mL.x, mL.z), mp = math.asin(math.clamp(mL.y, -1, 1)),
+                      cx = cE.x, cyy = cE.y, mx = mE.x, myy = mE.y }
+        if #h > self.N then table.remove(h, 1) end
+        self.frame = (self.frame or 0) + 1
+        if self.frame % 30 == 0 and #h > 40 then
+            for _, pair in ipairs({ { 'yaw', 'cy', 'my' }, { 'pitch', 'cp', 'mp' }, { 'side', 'cx', 'mx' }, { 'up', 'cyy', 'myy' } }) do
+                local best, bestL, energy = -1e9, 0, 0
+                for L = -4, 8 do
+                    local acc = 0
+                    for i = 10, #h do
+                        local j = i - L
+                        if j > 1 and j <= #h then
+                            local a = h[i][pair[2]] - h[i - 1][pair[2]]
+                            local b = h[j][pair[3]] - h[j - 1][pair[3]]
+                            acc = acc + a * b
+                        end
+                    end
+                    if acc > best then best, bestL = acc, L end
+                end
+                for i = 2, #h do local a = h[i][pair[2]] - h[i - 1][pair[2]]; energy = energy + a * a end
+                self.lag[pair[1]] = { lag = bestL, energy = energy }
+            end
+        end
+        if self.rec then
+            local sim = ac.getSim()
+            local car = ac.getCar(self.car)
+            local function v3(v) return string.format('%.5f,%.5f,%.5f', v.x, v.y, v.z) end
+            self.rows[#self.rows + 1] = table.concat({ tostring(sim.frame), string.format('%.4f', os.preciseClock() - self.t0),
+                string.format('%.2f', car and car.speedKmh or 0), tostring(sim.cameraMode),
+                v3(cE), v3(cL), v3(cU), v3(nP), v3(nL), v3(nU), v3(hP), v3(hL), v3(hU) }, ',')
+            if #self.rows >= 30000 then self:stopRec() end
+        end
+    end
+
+    function M:startRec()
+        self.rows, self.rec, self.t0 = {}, true, os.preciseClock()
+        self.file = string.format('%s/tmp/neck_diag_%s.csv', appFolder, os.date('%Y%m%d_%H%M%S'))
+    end
+    function M:stopRec()
+        if not self.rec then return end
+        self.rec = false
+        local head = 'frame,t,speedKmh,cameraMode,cEx,cEy,cEz,cLx,cLy,cLz,cUx,cUy,cUz,nPx,nPy,nPz,nLx,nLy,nLz,nUx,nUy,nUz,hPx,hPy,hPz,hLx,hLy,hLz,hUx,hUy,hUz'
+        local ok, err = pcall(io.save, self.file, head .. '\n' .. table.concat(self.rows, '\n') .. '\n')
+        self.status = ok and string.format('saved %d rows: %s', #self.rows, self.file) or ('save failed: ' .. tostring(err))
+        self.rows = {}
+    end
+
+    function M:ui()
+        if ui.checkbox('Neck / camera diagnostics (read only)', self.on) then
+            self.on = not self.on
+            if not self.on then self:stopRec() end
+        end
+        if not self.on then return end
+        ui.sameLine(0, 12)
+        if ui.button('Reset reference (look straight, at rest)') then self.ref = nil end
+        ui.sameLine(0, 12)
+        -- 257b: a constant ID -- the row count in the label changed the button's ID every frame and swallowed the click
+        if ui.button((self.rec and string.format('Stop recording (%d rows)', #self.rows) or 'Record CSV') .. '###neckdiagrec') then
+            if self.rec then self:stopRec() else self:startRec() end
+        end
+        if self.status then ui.textWrapped('  ' .. self.status) end
+        if self.names then ui.textWrapped('  ' .. self.names) end
+        local s, p = self.cur, self.peak
+        if not s then ui.text('  waiting for driver bones'); return end
+        ui.text(string.format('  camera vs model eye (head bone): %.1f mm, %.2f deg   (peak %.1f mm, %.2f deg)', s.posHead, s.angHead, p.posHead or 0, p.angHead or 0))
+        ui.text(string.format('  camera vs model eye (neck bone): %.1f mm, %.2f deg   (peak %.1f mm, %.2f deg)', s.posNek, s.angNek, p.posNek or 0, p.angNek or 0))
+        ui.text(string.format('  camera from reference: turned %.1f deg, moved %.1f mm | model eye moved %.1f mm', s.camTurn, s.camMove, s.modelMove))
+        ui.text(string.format('  eye to joint: neck %.1f mm, head %.1f mm (constant = sync keeps the eye on the joint arm)', s.dNek, s.dHead))
+        local function lg(k) local v = self.lag[k]; return v and string.format('%+d fr', v.lag) or '-' end
+        ui.text(string.format('  lag of the head behind the camera (frames, + = head later): yaw %s, pitch %s, side %s, up %s', lg('yaw'), lg('pitch'), lg('side'), lg('up')))
+    end
+
+    return M
+end

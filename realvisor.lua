@@ -2,8 +2,8 @@
 -- Real Visor Overlay
 local strDisplayName = 'Real Visor Overlay'
 local strAppNameInternal = 'RealVisor'
--- Version: 0.8.0
-local strVersion= '0.8.0'
+-- Version: 0.9.0
+local strVersion= '0.9.0'
 local appNameDebug = '[RealVisor_v' .. strVersion .. ']'
 
 ------------------------------------------------------------
@@ -424,12 +424,6 @@ local cfg = scriptSettings:mapConfig({
         -- Neck / Head Debug Controls
         --------------------------------------------------------
 
-        HIDE_DRIVER_HELMET_SCALE = mat4x4.scaling(
-                                        vec3.new(0.00001)
-                                    ),
-        SHOW_DRIVER_HELMET_SCALE = mat4x4.scaling(
-                                        vec3.new(1.00000)
-                                    ),
         NECK_FOLLOW_ENABLED = true,
        
 
@@ -3643,6 +3637,11 @@ local function applyActiveProfileToRuntime()
     activeYaw = p.YAW
     activeRoll = p.ROLL
 
+    -- section 262a: camera-anchor override computed from the neck-anchored values (runtime only, profile untouched)
+    if rainDynamicSceneCopyState.v2cInject and rainDynamicSceneCopyState.camStore then
+        rainDynamicSceneCopyState.v2cInject(p)
+    end
+
     activeNearclip = p.NEARCLIP
 
 
@@ -6444,52 +6443,271 @@ local function applyAxisCorrection()
 end
 
 
-local function updateHelmetVisibility()
-
-    local p = getActiveProfile()
-
-    if not driverHeads
-
-        or #driverHeads == 0 then
-
+-- Section 261: per-profile FOV from the NeckFX cockpit camera. The cockpit-camera API cannot set the FOV, so the
+-- script publishes its active profile + FOV (ac.connect) and this app overrides the engine's first-person FOV
+-- (ac.setFirstPersonCameraFOV, one global vertical angle, cfg/camera_onboard.ini) while the cockpit camera runs that
+-- profile. The engine's own value is captured first and kept in ac.storage, so it comes back on leaving the cockpit,
+-- on profile FOV 0, on app unload -- and on the next start if the game closed mid-override (in case the engine saved it).
+rainDynamicSceneCopyState.fovOverride = {
+    link = nil, store = nil, lastBeat = -1, beatTime = -1, status = 'profile FOV: off (cockpit script not seen)' }
+rainDynamicSceneCopyState.fovOverrideRestore = function(why)
+    local f = rainDynamicSceneCopyState.fovOverride
+    local orig = f.store and f.store.fovOrig or 0
+    if orig > 0 then
+        pcall(ac.setFirstPersonCameraFOV, orig)
+        f.store.fovOrig = 0
+        f.status = string.format('profile FOV: engine FOV %.1f deg restored (%s)', orig, why or 'off')
+    end
+    f.applied = nil
+end
+rainDynamicSceneCopyState.fovOverrideUpdate = function()
+    local f = rainDynamicSceneCopyState.fovOverride
+    if not f.store then
+        f.store = ac.storage({ fovOrig = 0 }, 'fovov_')
+        f.link = ac.connect({   -- same layout as the cockpit script (section 262 added the camera pose)
+            ac.StructItem.key('RealVisorCockpitLink_v2'),
+            rvFovProfile = ac.StructItem.int32(),
+            rvFovDeg = ac.StructItem.float(),
+            rvFovBeat = ac.StructItem.int32(),
+            rvCamValid = ac.StructItem.int32(),
+            rvCamPos = ac.StructItem.vec3(),
+            rvCamLook = ac.StructItem.vec3(),
+            rvCamUp = ac.StructItem.vec3(),
+        }, false, ac.SharedNamespace.Shared)
+    end
+    local sim = ac.getSim()
+    local now = os.clock()
+    local l = f.link
+    if f.lastBeat == -1 then f.lastBeat = l.rvFovBeat   -- first look: a baseline only (an idle link reads 0)
+    elseif l.rvFovBeat ~= f.lastBeat then f.lastBeat, f.beatTime = l.rvFovBeat, now end
+    local alive = f.beatTime >= 0 and now - f.beatTime < 0.5
+    f.alive = alive   -- 262a: the camera pose is read from the link only when Capture is pressed
+    local cockpit = sim and tonumber(sim.cameraMode) == 0 and not sim.isVRConnected
+    local want = l.rvFovDeg or 0
+    if not (alive and cockpit and want >= 1) then
+        if f.store.fovOrig > 0 then
+            rainDynamicSceneCopyState.fovOverrideRestore(not alive and 'cockpit script not running'
+                or not cockpit and 'not the cockpit camera' or 'profile FOV is 0')
+        elseif not alive then f.status = 'profile FOV: off (cockpit script not running)'
+        elseif not cockpit then f.status = 'profile FOV: off (not the cockpit camera)'
+        else f.status = string.format('profile FOV: profile %d uses the game FOV (%.1f deg)', l.rvFovProfile,
+            sim.firstPersonCameraFOV or 0) end
         return
-
     end
+    want = math.min(math.max(want, 5), 150)
+    local cur = sim.firstPersonCameraFOV or 0
+    if f.store.fovOrig <= 0 then f.store.fovOrig = cur end   -- the engine's own value, captured once
+    if math.abs(cur - want) > 0.01 then pcall(ac.setFirstPersonCameraFOV, want) end
+    f.applied = want
+    f.status = string.format('profile FOV: profile %d -> %.1f deg (engine FOV %.1f deg comes back on leaving)',
+        l.rvFovProfile, want, f.store.fovOrig)
+end
+ac.onRelease(function() rainDynamicSceneCopyState.fovOverrideRestore('app closed') end)
 
+-- Section 262: neck-anchored visor -> camera-anchored visor. In neck mode the visor root is the neck bone x the neck
+-- offset / rotation (camNeckPose) x the profile's offset node and pitch / yaw / roll nodes; in camera mode it is the
+-- camera x the profile's nodes. With the camera pose in the bone frame C (published by the NeckFX head rig), the profile
+-- that puts the visor in the same place on the camera is C^-1 x N x P. Frames are {p, s, u, l} (origin + unit axes as
+-- columns, parent coordinates). Node rotations follow the right-hand rule (setRotation == Rodrigues), side = up x look.
+rainDynamicSceneCopyState.v2c = {}
+rainDynamicSceneCopyState.v2cRot = function(v, axis, deg)
+    local a = math.rad(deg or 0)
+    if a == 0 then return v:clone() end
+    local c, si = math.cos(a), math.sin(a)
+    return v * c + axis:clone():cross(v) * si + axis * (axis:dot(v) * (1 - c))
+end
+rainDynamicSceneCopyState.v2cFrame = function(p, l, u)   -- origin + look / up -> orthonormal frame
+    l = l:clone():normalize()
+    u = (u - l * u:dot(l)):normalize()
+    return { p = p:clone(), s = u:clone():cross(l):normalize(), u = u, l = l }
+end
+rainDynamicSceneCopyState.v2cMul = function(A, B)   -- B given in A's local coordinates -> A's parent coordinates
+    local function vec(v) return A.s * v.x + A.u * v.y + A.l * v.z end
+    return { p = A.p + vec(B.p), s = vec(B.s), u = vec(B.u), l = vec(B.l) }
+end
+rainDynamicSceneCopyState.v2cLocal = function(A, B)   -- B given in A's parent coordinates -> A's local coordinates
+    local function vec(v) return vec3(v:dot(A.s), v:dot(A.u), v:dot(A.l)) end
+    return { p = vec(B.p - A.p), s = vec(B.s), u = vec(B.u), l = vec(B.l) }
+end
+rainDynamicSceneCopyState.v2cProfileFrame = function(p)   -- offset node, then pitch (x) / yaw (y) / roll (z) nodes
+    local st = rainDynamicSceneCopyState
+    local X, Y, Z = vec3(1, 0, 0), vec3(0, 1, 0), vec3(0, 0, 1)
+    local function R(v) return st.v2cRot(st.v2cRot(st.v2cRot(v, Z, p.ROLL), Y, p.YAW), X, p.PITCH) end
+    return { p = vec3(p.OFFSET_X or 0, p.OFFSET_Y or 0, p.OFFSET_Z or 0), s = R(X), u = R(Y), l = R(Z) }
+end
+-- 262a: the result is no longer written over the profile. The profile keeps the neck-anchored transform; per profile
+-- the captured camera pose (bone frame) and an on switch are stored, and while the switch is on AND the visor is on
+-- the camera anchor, applyActiveProfileToRuntime() swaps the runtime offset / pitch / yaw / roll for C^-1 x N x P.
+-- Event driven: it runs only when the profile is applied (profile switch, a Transform value change, anchor change,
+-- capture, a neck slider change) -- nothing per frame.
+rainDynamicSceneCopyState.v2cStore = (function()
+    local def = {}
+    for i = 1, 3 do
+        def['on_' .. i], def['ok_' .. i] = 0, 0
+        for _, k in ipairs({ 'px', 'py', 'pz', 'lx', 'ly', 'lz', 'ux', 'uy', 'uz' }) do def[k .. '_' .. i] = 0 end
+    end
+    return ac.storage(def, 'v2c_')
+end)()
+rainDynamicSceneCopyState.v2cCapture = function()   -- the head-rig camera pose -> the active profile's slot
+    local st = rainDynamicSceneCopyState
+    local f, r, d, i = st.fovOverride, st.v2c, st.v2cStore, activeProfile
+    local l = f.link
+    if not (l and f.alive and l.rvCamValid == 1) then
+        r.err = 'no head-rig camera pose: open the cockpit camera with NeckFX HEADRIG on'; return false
+    end
+    local P, L, U = l.rvCamPos, l.rvCamLook, l.rvCamUp
+    d['px_' .. i], d['py_' .. i], d['pz_' .. i] = P.x, P.y, P.z
+    d['lx_' .. i], d['ly_' .. i], d['lz_' .. i] = L.x, L.y, L.z
+    d['ux_' .. i], d['uy_' .. i], d['uz_' .. i] = U.x, U.y, U.z
+    d['ok_' .. i] = 1
+    r.err = nil
+    return true
+end
+-- p = the profile (neck-anchored values). Returns the camera-anchored values, or nil (switch off, nothing captured).
+rainDynamicSceneCopyState.v2cOverride = function(p)
+    local st = rainDynamicSceneCopyState
+    local d, i, r = st.v2cStore, activeProfile, st.v2c
+    r.out = nil
+    if d['ok_' .. i] ~= 1 then return nil end
+    local np, nf, nu = st.camNeckPose()
+    local N = st.v2cFrame(np, nf, nu)
+    local C = st.v2cFrame(vec3(d['px_' .. i], d['py_' .. i], d['pz_' .. i]),
+        vec3(d['lx_' .. i], d['ly_' .. i], d['lz_' .. i]), vec3(d['ux_' .. i], d['uy_' .. i], d['uz_' .. i]))
+    local O = st.v2cLocal(C, st.v2cMul(N, st.v2cProfileFrame(p)))
+    -- O's rotation = Rx(pitch) Ry(yaw) Rz(roll); columns s, u, l
+    r.out = { OFFSET_X = O.p.x, OFFSET_Y = O.p.y, OFFSET_Z = O.p.z,
+        PITCH = math.deg(math.atan2(-O.l.y, O.l.z)), YAW = math.deg(math.asin(math.max(-1, math.min(1, O.l.x)))),
+        ROLL = math.deg(math.atan2(-O.u.x, O.s.x)) }
+    r.cam = string.format('camera in the neck frame: (%.4f, %.4f, %.4f) m', C.p.x, C.p.y, C.p.z)
+    return r.out
+end
+-- called at the end of applyActiveProfileToRuntime(): overrides the runtime values only, the profile is untouched
+rainDynamicSceneCopyState.v2cInject = function(p)
+    local st = rainDynamicSceneCopyState
+    local d, i = st.v2cStore, activeProfile
+    st.v2c.active = false
+    if d['on_' .. i] ~= 1 then st.v2c.out = nil; return end
+    local o = st.v2cOverride(p)
+    if not o or st.camAnchorNeck then return end   -- neck anchor: the original values are already the right ones
+    activeOffset:set(o.OFFSET_X, o.OFFSET_Y, o.OFFSET_Z)
+    activePitch, activeYaw, activeRoll = o.PITCH, o.YAW, o.ROLL
+    st.v2c.active = true
+end
 
-    for _, helmet in ipairs(driverHeads) do
-
-        local transform =
-
-            helmet:getTransformationRaw()
-        
-
-        if transform then
-
-            if p.HIDE_DRIVER_HELMET == 1 then                
-                    
-                transform:set(
-
-                    cfg.RUNTIME.HIDE_DRIVER_HELMET_SCALE
-
-                )
-
-            else
-                
-                transform:set(
-                
-                    cfg.RUNTIME.SHOW_DRIVER_HELMET_SCALE
-
-                )
-
-
-            end
-
+-- Section 260: driver head hide without touching the skeleton's pose.
+-- The former hide wrote mat4x4.scaling(1e-5) over DRIVER:RIG_Head's LOCAL matrix every frame, and "show" wrote the
+-- identity: the head joint's own offset / rotation from the neck was replaced (Head sat on the Nek origin even when
+-- shown, which is why the 257 recordings read Head == Nek), the engine's head animation was overwritten, and it ran on
+-- every driver in the scene (no car filter). Now, for the focused car only:
+--   1. mesh mode (preferred): the driver's head / helmet meshes are hidden with setVisible -- no transform is changed;
+--   2. bone fallback (no matching mesh, e.g. one skinned body mesh): RIG_Head's axes are scaled in place (position and
+--      rotation kept, taken fresh from the engine each frame), and the exact original matrix is put back on show.
+-- (no new chunk locals: the main chunk is at Lua's 200-local limit)
+rainDynamicSceneCopyState.helmetHide = { names = {}, orig = {},
+    match = { 'HELMET', 'HEAD', 'VISOR', 'FACE', 'BALACLAVA', 'BALAKLAVA' } }
+rainDynamicSceneCopyState.helmetHideRestore = function()
+    local h = rainDynamicSceneCopyState.helmetHide
+    if h.meshHidden and h.meshes then pcall(function() h.meshes:setVisible(true) end) end
+    h.meshHidden = false
+    if h.bones then
+        for i = 1, #h.bones do
+            local t = h.bones:at(i):getTransformationRaw()
+            -- only undo our own write (axes ~0); an engine-written pose is left alone
+            if t and h.orig[i] and t.side:length() < 0.01 then t:set(h.orig[i]) end
         end
-        
     end
-    
-
+    h.orig = {}
+    h.boneHidden = false
+end
+rainDynamicSceneCopyState.helmetHideRefs = function()
+    local h = rainDynamicSceneCopyState.helmetHide
+    local sim = ac.getSim()
+    local idx = sim and sim.focusedCar or 0
+    if h.car == idx and h.ready then return true end
+    if h.car == idx and os.clock() < (h.retry or 0) then return false end
+    rainDynamicSceneCopyState.helmetHideRestore()
+    h.car, h.retry, h.ready, h.meshes, h.bones, h.names = idx, os.clock() + 2, false, nil, nil, {}
+    local ok, err = pcall(function()
+        local root = ac.findNodes('carRoot:' .. idx)
+        -- the visor's own meshes can hang under this car (neck anchor): never hide those
+        local own = {}
+        if visor then
+            local vm = visor:findMeshes('*')
+            for i = 1, #vm do own[vm:name(i)] = true end
+        end
+        -- 260a: mesh names carry no DRIVER: prefix (only the nodes do). Scope = the driver model's top node, found by
+        -- walking up from RIG_Nek while the parent is still a DRIVER: node (car meshes like HEADLIGHT stay out).
+        local top = root:findNodes('DRIVER:RIG_Nek')
+        top = top and #top > 0 and top:at(1) or nil
+        for _ = 1, 30 do
+            local par = top and top:getParent()
+            if not par or #par == 0 or ((par:name() or ''):upper():sub(1, 7) ~= 'DRIVER:') then break end
+            top = par
+        end
+        local fbx = top and top:getParent()
+        if fbx and #fbx > 0 and (fbx:name() or ''):upper():sub(1, 4) == 'FBX:' then top = fbx end   -- driver KN5 root
+        h.top = top and top:name() or '?'
+        -- 260c: a driver model is skinned, and findMeshes() does NOT return skinned meshes (findSkinnedMeshes does):
+        -- the 260a search came back empty for that reason, so both kinds are searched now
+        h.all = {}
+        h.nStatic, h.nSkinned = 0, 0
+        local list = ac.emptySceneReference()
+        for kind = 1, 2 do
+            local all = top and (kind == 1 and top:findSkinnedMeshes('*') or top:findMeshes('*')) or ac.emptySceneReference()
+            if kind == 1 then h.nSkinned = #all else h.nStatic = #all end
+            for i = 1, #all do
+                local name = all:name(i) or ''
+                if not own[name] then
+                    if #h.all < 40 then h.all[#h.all + 1] = (kind == 1 and '[skin] ' or '') .. name end
+                    local up = name:upper()
+                    for _, k in ipairs(h.match) do
+                        if up:find(k, 1, true) then list:append(all:at(i)); h.names[#h.names + 1] = name; break end
+                    end
+                end
+            end
+        end
+        h.meshes = #list > 0 and list or nil
+        local bones = root:findNodes('DRIVER:RIG_Head')
+        h.bones = bones and #bones > 0 and bones or nil
+        h.nBones = h.bones and #h.bones or 0
+        h.ready = h.meshes ~= nil or h.bones ~= nil
+    end)
+    if not ok then h.status = 'driver head hide: search failed: ' .. tostring(err)
+    elseif not h.ready then h.status = 'driver head hide: no RIG_Head bone and no head mesh under ' .. tostring(h.top) end
+    return h.ready
+end
+local function updateHelmetVisibility()
+    local p = getActiveProfile()
+    local h = rainDynamicSceneCopyState.helmetHide
+    local want = p.HIDE_DRIVER_HELMET == 1
+    if not want then
+        if h.meshHidden or h.boneHidden then rainDynamicSceneCopyState.helmetHideRestore() end
+        h.status = 'driver head shown'
+        return
+    end
+    if not rainDynamicSceneCopyState.helmetHideRefs() then return end
+    if h.meshes then
+        h.meshes:setVisible(false)   -- re-applied every frame (cheap), in case something else shows them
+        h.meshHidden = true
+        h.status = string.format('driver head hidden by mesh (%d of %d skinned + %d static under %s): %s', #h.names,
+            h.nSkinned or 0, h.nStatic or 0, h.top or '?', table.concat(h.names, ', '))
+        return
+    end
+    for i = 1, #h.bones do
+        local t = h.bones:at(i):getTransformationRaw()
+        if t then
+            -- a fresh engine pose this frame (axes not ~0) becomes the original; our own last write keeps the old one
+            if t.side:length() >= 0.01 or not h.orig[i] then h.orig[i] = t:clone() end
+            local o = h.orig[i]
+            local m = o:clone()
+            m.side:set(o.side * 1e-5); m.up:set(o.up * 1e-5); m.look:set(o.look * 1e-5)
+            t:set(m)
+        end
+    end
+    h.boneHidden = true
+    h.status = string.format('driver head hidden by bone scale in place: DRIVER:RIG_Head found x%d; no head / helmet mesh name '
+        .. 'under %s (%d skinned + %d static meshes): %s', h.nBones or 0, h.top or '?', h.nSkinned or 0, h.nStatic or 0,
+        (#(h.all or {}) > 0) and table.concat(h.all, ', ') or '(none)')
 end
 
 
@@ -15041,12 +15259,50 @@ rainDynamicSceneCopyState.opticsProbeEnsure = function()
     st.captureRefs=union;st.root:setVisible(false,false)
     return union and st or nil
 end
+-- Section 259b: on the neck anchor the eye is NOT the rig origin. The local-frame shortcut below assumed it is (true
+-- on the game-camera anchor), so the optical bake kept the eye of the moment it was taken while the real camera moved
+-- against the neck: the optical layers came apart from the mesh, the same shape at the same track spot (the bone vs
+-- camera relation there), back in place after visiting another camera (the bake key changed). Real camera in the
+-- cameraRoot frame: camera through the car's worldToLocal (this frame), bone through the car root node (one consistent
+-- state), then down the anchor / root locals. Quantised (0.5 mm / ~0.03 deg) so bone jitter doesn't re-bake per frame.
+rainDynamicSceneCopyState.camNeckEyeRoot = function()
+    local st = rainDynamicSceneCopyState
+    if not st.camNeckAttached or not cameraAnchor or not cameraRoot then return nil end
+    local sim = ac.getSim()
+    if st.camNeckEyeFrame == sim.frame then return st.camNeckEyeR, st.camNeckLookR, st.camNeckUpR end
+    st.camNeckEyeFrame = sim.frame
+    st.camNeckEyeR = nil
+    local ok = pcall(function()
+        local idx = st.camNeckCar or sim.focusedCar or 0
+        if st.camNeckRootIdx ~= idx then st.camNeckRootIdx, st.camNeckRoot = idx, ac.findNodes('carRoot:' .. idx) end
+        local car = ac.getCar(idx)
+        if not car or not st.camNeckRoot then return end
+        local bone = st.camNeckAttached:at(1)
+        local boneInCar = bone:getWorldTransformationRaw():clone():mul(st.camNeckRoot:getWorldTransformationRaw():clone():inverse())
+        local M = cameraRoot:getTransformationRaw():clone():mul(cameraAnchor:getTransformationRaw()):mul(boneInCar)
+        local inv = M:inverse()
+        local w2l = car.worldToLocal
+        local e = inv:transformPoint(w2l:transformPoint(sim.cameraPosition))
+        local l = inv:transformVector(w2l:transformVector(sim.cameraLook)):normalize()
+        local u = inv:transformVector(w2l:transformVector(sim.cameraUp)):normalize()
+        local function qz(v, k) return vec3(math.floor(v.x / k + 0.5) * k, math.floor(v.y / k + 0.5) * k, math.floor(v.z / k + 0.5) * k) end
+        st.camNeckEyeDev = e:length()
+        st.camNeckEyeR, st.camNeckLookR, st.camNeckUpR = qz(e, 0.0005), qz(l, 0.0005):normalize(), qz(u, 0.0005):normalize()
+    end)
+    if not ok then st.camNeckEyeR = nil end
+    return st.camNeckEyeR, st.camNeckLookR, st.camNeckUpR
+end
 -- Camera-attached neutral frame: compute using small local coordinates only.
 -- Exclude the transient motion node, so G-force never restarts the bake.
 rainDynamicSceneCopyState.opticsLocalFrame = function()
     if not offsetNode or not scaleNode or not axisPitchNode or not axisYawNode or not axisRollNode then return nil end
     local eye=offsetNode:getTransformationRaw():inverse():transformPoint(vec3())
     local look,up=vec3(0,0,1),vec3(0,1,0)
+    local nE,nL,nU=rainDynamicSceneCopyState.camNeckEyeRoot()
+    if nE then
+        local oi=offsetNode:getTransformationRaw():inverse()
+        eye,look,up=oi:transformPoint(nE),oi:transformVector(nL),oi:transformVector(nU)
+    end
     for _,node in ipairs({scaleNode,axisPitchNode,axisYawNode,axisRollNode}) do
         local inverse=node:getTransformationRaw():inverse()
         eye=inverse:transformPoint(eye)
@@ -15057,6 +15313,8 @@ end
 rainDynamicSceneCopyState.nativeGlassLocalFrame = function()
     if not visor or not offsetNode or not motionNode or not scaleNode or not axisRollNode then return nil end
     local eye,look,up=vec3(),vec3(0,0,1),vec3(0,1,0)
+    local nE,nL,nU=rainDynamicSceneCopyState.camNeckEyeRoot()   -- 259b: neck anchor, real camera
+    if nE then eye,look,up=nE:clone(),nL:clone(),nU:clone() end
     -- Camera-attached hierarchy: include real G-force motion and the model
     -- root, without subtracting large noisy world-space translations.
     for _,node in ipairs({offsetNode,motionNode,scaleNode,axisPitchNode,axisYawNode,axisRollNode,visor}) do
@@ -17655,13 +17913,15 @@ end
 -- ac.DrivableCamera inside Drivable). Saved in CSP storage (not settings.ini: saveProfiles
 -- rewrites that file whole). Defaults (profile 0 = keep, anchor 1 = game camera) change nothing.
 -- Anchor 1: game camera + profile offset (the current rig). 2: the focused car's driver neck
--- (DRIVER:RIG_Nek) carrying the cockpit eye pose calibrated relative to it, so the visor sits on
+-- (DRIVER:RIG_Nek): visor pivot on the bone pivot plus a stored offset / rotation (260b), so the visor sits on
 -- the driver's helmet in outside views. 3: hidden -- a runtime override of the effective enable;
 -- the saved 'Enable Real Visor' (GENERAL.ENABLE) and the profile stay untouched.
 ------------------------------------------------------------
 do
     local st = rainDynamicSceneCopyState
-    local def = { anchorBone = 1, neckCal = false, nlx = 0, nly = 0, nlz = 0, nfx = 0, nfy = 0, nfz = 1, nux = 0, nuy = 1, nuz = 0 }
+    -- 260b: the neck anchor is the bone's pivot plus an offset / rotation in the bone frame (no calibration).
+    -- Default offset = the eye above / in front of RIG_Nek (section 257c).
+    local def = { anchorBone = 1, nOffX = 0, nOffY = 0.113, nOffZ = 0.015, nPitch = 0, nYaw = 0, nRoll = 0 }
     for _, c in ipairs(st.vdCameras) do def['prof_' .. c[1]] = 0; def['anchor_' .. c[1]] = 1 end
     st.camStore = ac.storage(def, 'camcfg_')
 end
@@ -17676,10 +17936,7 @@ rainDynamicSceneCopyState.camApplyProfile = function(idx)
 end
 -- Hidden view: no shrunken driver head outside, no visor near clip.
 rainDynamicSceneCopyState.camHiddenEnter = function()
-    for _, helmet in ipairs(driverHeads or {}) do
-        local t = helmet:getTransformationRaw()
-        if t then t:set(cfg.RUNTIME.SHOW_DRIVER_HELMET_SCALE) end
-    end
+    rainDynamicSceneCopyState.helmetHideRestore()   -- section 260: put back exactly what was hidden
     ac.overrideCameraClipPlanes(nil, nil)
 end
 rainDynamicSceneCopyState.camNeckNode = function()
@@ -17690,8 +17947,8 @@ rainDynamicSceneCopyState.camNeckNode = function()
     local now = os.clock()
     if st.camNeckCar == idx and now < (st.camNeckRetry or 0) then return nil end
     st.camNeckCar, st.camNeckRetry = idx, now + 2
-    -- 255b: bone 1 = DRIVER:RIG_Nek (default; not touched by the helmet-hide scale), 2 = DRIVER:RIG_Head (follows head turns,
-    -- but 'Hide driver head' replaces its transform with a tiny scale and the visor would shrink with it)
+    -- 255b: bone 1 = DRIVER:RIG_Nek (default), 2 = DRIVER:RIG_Head (follows head turns; with the bone-scale fallback of
+    -- 'Hide driver head' (section 260) its axes are scaled ~0 and the visor would shrink with it -- mesh mode leaves it intact)
     local bone = (st.camStore.anchorBone or 1) == 2 and 'DRIVER:RIG_Head' or 'DRIVER:RIG_Nek'
     local ok, ref = pcall(function() return ac.findNodes('carRoot:' .. idx):findNodes(bone) end)
     st.camNeckRef = ok and ref and #ref > 0 and ref or nil
@@ -17701,36 +17958,23 @@ rainDynamicSceneCopyState.camNeckNode = function()
     end
     return st.camNeckRef
 end
--- The cockpit eye pose in the neck's frame (taken in the cockpit camera; auto once, or by the button).
-rainDynamicSceneCopyState.camNeckCalibrate = function()
-    local st = rainDynamicSceneCopyState
-    local neck = st.camNeckNode()
-    if not neck then st.camNeckStatus = 'neck calibration: DRIVER:RIG_Nek not found'; return false end
-    local ok, err = pcall(function()
-        local inv = neck:getWorldTransformationRaw():inverse()
-        local p = inv:transformPoint(ac.getCameraPosition())
-        local f = inv:transformVector(ac.getCameraForward())
-        local u = inv:transformVector(ac.getCameraUp())
-        local s = st.camStore
-        s.nlx, s.nly, s.nlz, s.nfx, s.nfy, s.nfz, s.nux, s.nuy, s.nuz = p.x, p.y, p.z, f.x, f.y, f.z, u.x, u.y, u.z
-        s.neckCal = true
-        st.camNeckAttached = nil   -- re-apply the new local pose
-        st.camNeckStatus = string.format('neck calibration: eye at (%.3f, %.3f, %.3f) m in the neck frame', p.x, p.y, p.z)
-    end)
-    if not ok then st.camNeckStatus = 'neck calibration failed: ' .. tostring(err) end
-    return ok
-end
--- The cockpit eye pose in the neck bone's own frame: the calibration, else (once) ~10 cm forward / 12 cm above the joint.
-rainDynamicSceneCopyState.camNeckLocal = function(neck)
+-- Section 260b: the visor pivot sits ON the bone pivot; the stored offset (m, bone axes: x side, y up, z look) and
+-- rotation (deg) are applied on top. The bone's own scale (0.967 measured) is cancelled on the anchor, so the offset is
+-- in metres and the visor keeps its size. No calibration: nothing is measured from the camera.
+rainDynamicSceneCopyState.camNeckPose = function()
     local s = rainDynamicSceneCopyState.camStore
-    if s.neckCal then
-        return vec3(s.nlx, s.nly, s.nlz), vec3(s.nfx, s.nfy, s.nfz), vec3(s.nux, s.nuy, s.nuz)
+    local function rot(v, axis, deg)
+        local a = math.rad(deg or 0)
+        if a == 0 then return v end
+        local c, si = math.cos(a), math.sin(a)
+        return v * c + axis:clone():cross(v) * si + axis * (axis:dot(v) * (1 - c))
     end
-    local m = neck:getWorldTransformationRaw()
-    local inv = m:inverse()
-    local car = ac.getCar(ac.getSim().focusedCar)
-    local look, up = car and car.look or vec3(0, 0, 1), car and car.up or vec3(0, 1, 0)
-    return inv:transformPoint(m.position + look * 0.10 + up * 0.12), inv:transformVector(look), inv:transformVector(up)
+    local look, up = vec3(0, 0, 1), vec3(0, 1, 0)
+    look = rot(look, vec3(0, 1, 0), s.nYaw); up = rot(up, vec3(0, 1, 0), s.nYaw)
+    local side = up:clone():cross(look):normalize()
+    look = rot(look, side, s.nPitch); up = rot(up, side, s.nPitch)
+    up = rot(up, look:clone():normalize(), s.nRoll)
+    return vec3(s.nOffX or 0, s.nOffY or 0, s.nOffZ or 0), look:normalize(), up:normalize()
 end
 -- Section 255b: in neck mode the rig node hangs UNDER the neck bone (setParent) with a constant local pose, so the
 -- engine carries it with the skinned animation in its own transform update -- no Lua copy of last frame's bone pose
@@ -17741,21 +17985,25 @@ rainDynamicSceneCopyState.camNeckApply = function(want)
     if neck then
         if st.camNeckAttached ~= neck then
             local ok, err = pcall(function()
-                local p, f, u = st.camNeckLocal(neck)
-                st.camNeckLP, st.camNeckLF, st.camNeckLU = p, f:normalize(), u:normalize()
                 cameraAnchor:setParent(neck:at(1))
-                local sc = neck:getWorldTransformationRaw().look:length()
-                st.camNeckStatus = string.format('visor attached to the neck bone (eye at %.3f, %.3f, %.3f m in its frame; bone scale %.3f%s)',
-                    p.x, p.y, p.z, sc, math.abs(sc - 1) > 0.02 and ' -- not 1: the visor is scaled with it' or '')
+                local w = neck:getWorldTransformationRaw()
+                st.camNeckScale = vec3(w.side:length(), w.up:length(), w.look:length())
+                local k = st.camNeckScale
+                st.camNeckStatus = string.format('visor pivot on the bone pivot; bone scale (%.3f, %.3f, %.3f) cancelled', k.x, k.y, k.z)
             end)
             if not ok then st.camNeckStatus = 'neck attach failed: ' .. tostring(err); return false end
             st.camNeckAttached = neck
         end
-        cameraAnchor:setPosition(st.camNeckLP)
-        cameraRoot:setOrientation(st.camNeckLF, st.camNeckLU)
+        local p, f, u = st.camNeckPose()
+        local k = st.camNeckScale or vec3(1, 1, 1)
+        local m = mat4x4.scaling(vec3(1 / k.x, 1 / k.y, 1 / k.z))
+        m.position:set(p.x / k.x, p.y / k.y, p.z / k.z)
+        cameraAnchor:getTransformationRaw():set(m)
+        cameraRoot:setOrientation(f, u)
         return true
     end
     if st.camNeckAttached then
+        cameraAnchor:getTransformationRaw():set(mat4x4.identity())   -- drop the scale compensation
         cameraAnchor:setParent(carsRoot)
         st.camNeckAttached = nil
     end
@@ -17773,15 +18021,19 @@ rainDynamicSceneCopyState.cameraConfigUpdate = function()
         if prof >= 1 then st.camApplyProfile(prof) end
     end
     local anchor = s['anchor_' .. key] or 1
-    st.camAnchorNeck = anchor == 2
+    if st.camAnchorNeck ~= (anchor == 2) then
+        st.camAnchorNeck = anchor == 2
+        -- 262a: the override applies on the camera anchor only; re-apply once on an anchor change
+        if st.v2cStore['on_' .. activeProfile] == 1 then applyActiveProfileToRuntime() end
+    end
     local hidden = anchor == 3
-    if anchor == 1 and key == 'COCKPIT' and not s.neckCal then st.camNeckCalibrate() end
     if hidden ~= (st.camHidden == true) then
         st.camHidden = hidden
         if hidden then st.camHiddenEnter()
         else ac.overrideCameraClipPlanes(activeNearclip, ac.getSim().cameraClipFar) end
     end
     activeEnableMode = (cfg.GENERAL.ENABLE == 1 and not hidden) and 1 or 2
+    if st.neckDiag then st.neckDiag:update() end   -- section 257 (read only)
 end
 rainDynamicSceneCopyState.configTabUI = function()
     local st = rainDynamicSceneCopyState
@@ -17816,16 +18068,39 @@ rainDynamicSceneCopyState.configTabUI = function()
     ui.setNextItemWidth(220)
     local nb, bch = ui.combo('anchor bone##cambone', s.anchorBone or 1, { 'DRIVER:RIG_Nek (neck)', 'DRIVER:RIG_Head (head)' })
     if bch and nb and nb ~= (s.anchorBone or 1) then
-        s.anchorBone, s.neckCal = nb, false   -- calibration is per bone: taken again in the cockpit
+        s.anchorBone = nb
         st.camNeckRef, st.camNeckCar, st.camNeckRetry, st.camNeckStatus = nil, nil, 0, nil
         if st.camNeckAttached then cameraAnchor:setParent(carsRoot); st.camNeckAttached = nil end
     end
-    ui.textWrapped('  ' .. (st.camNeckStatus or (s.neckCal and 'neck calibration stored' or 'not calibrated yet: taken automatically the first time the cockpit camera runs on the game-camera anchor')))
-    if cur and cur[1] == 'COCKPIT' then
-        if ui.button('Calibrate the neck anchor from this cockpit view') then st.camNeckCalibrate() end
-    else
-        ui.text('  (calibrate from the cockpit camera)')
+    ui.textWrapped('  ' .. (st.camNeckStatus or 'visor pivot on the bone pivot, plus the offset / rotation below'))
+    -- 260b: offset (bone axes, m) and rotation (deg) from the bone pivot; no calibration
+    for _, it in ipairs({ { 'nOffX', 'offset side##nox', -0.3, 0.3, '%.3f m' }, { 'nOffY', 'offset up##noy', -0.3, 0.3, '%.3f m' },
+        { 'nOffZ', 'offset look##noz', -0.3, 0.3, '%.3f m' }, { 'nPitch', 'pitch##npi', -30, 30, '%.1f deg' },
+        { 'nYaw', 'yaw##nya', -30, 30, '%.1f deg' }, { 'nRoll', 'roll##nro', -30, 30, '%.1f deg' } }) do
+        ui.setNextItemWidth(220)
+        local v, ch = ui.slider(it[2], s[it[1]] or 0, it[3], it[4], it[5])
+        if ch then
+            s[it[1]] = v
+            if st.v2cStore['on_' .. activeProfile] == 1 then applyActiveProfileToRuntime() end   -- 262a
+        end
     end
+    if ui.button('Reset offset / rotation##nreset') then
+        s.nOffX, s.nOffY, s.nOffZ, s.nPitch, s.nYaw, s.nRoll = 0, 0.113, 0.015, 0, 0, 0
+        if st.v2cStore['on_' .. activeProfile] == 1 then applyActiveProfileToRuntime() end
+    end
+    if st.camNeckAttached and st.camNeckEyeDev then
+        ui.text(string.format('  real camera to the visor pivot: %.1f mm (optics re-bake when this changes)', st.camNeckEyeDev * 1000))
+    end
+    ui.separator()
+    -- section 261: per-profile FOV (set in the NeckFX cockpit-camera settings, FOV per profile, 0 = game FOV)
+    ui.textWrapped(rainDynamicSceneCopyState.fovOverride.status or '')
+    ui.separator()
+    if not st.neckDiag then   -- section 257: neck / camera diagnostics, loaded on first view of the tab
+        local factory, err = st.loadRuntimeModule('neck_diag.lua')
+        st.neckDiag = factory and factory(ac.getFolder(ac.FolderID.ScriptOrigin)) or false
+        st.neckDiagErr = err
+    end
+    if st.neckDiag then st.neckDiag:ui() else ui.text('neck diagnostics: ' .. tostring(st.neckDiagErr)) end
 end
 
 ------------------------------------------------------------
@@ -18537,6 +18812,8 @@ function script.update(dt)
     observeDriverHead(dt)
 
     pcall(rainDynamicSceneCopyState.cameraConfigUpdate)   -- section 255: per-camera profile / anchor / hidden
+    local okFov, errFov = pcall(rainDynamicSceneCopyState.fovOverrideUpdate)   -- section 261: per-profile FOV
+    if not okFov then rainDynamicSceneCopyState.fovOverride.status = 'profile FOV: error: ' .. tostring(errFov) end
 
 
     if not visor then  
@@ -21029,6 +21306,9 @@ function windowMain(dt)
 
 
     end
+    if rainDynamicSceneCopyState.helmetHide and rainDynamicSceneCopyState.helmetHide.status then
+        ui.textWrapped('  ' .. rainDynamicSceneCopyState.helmetHide.status)   -- section 260
+    end
 
 
     --------------------------------------------------------
@@ -21127,6 +21407,35 @@ function windowMain(dt)
     ui.separator()
 
     ui.text('Camera Local Offset')
+
+    do   -- section 262a: neck-anchored transform -> camera anchor, as a runtime override (profile values untouched)
+        local st = rainDynamicSceneCopyState
+        local d, r, i = st.v2cStore, st.v2c, activeProfile
+        local on = d['on_' .. i] == 1
+        if ui.checkbox('Camera anchor from the neck transform##v2con', on) then
+            d['on_' .. i] = on and 0 or 1
+            applyActiveProfileToRuntime()
+        end
+        if ui.itemHovered() then
+            ui.setTooltip('The values below stay the driver-neck transform. On the camera anchor they are converted with the '
+                .. 'captured head-rig camera pose (cockpit, NeckFX HEADRIG on) and used instead, without being saved over.')
+        end
+        ui.sameLine()
+        if ui.button(d['ok_' .. i] == 1 and 'Recapture camera##v2ccap' or 'Capture camera##v2ccap') then
+            if st.v2cCapture() then applyActiveProfileToRuntime() end
+        end
+        if r.err then ui.textWrapped('  ' .. r.err) end
+        if on then
+            if d['ok_' .. i] ~= 1 then
+                ui.textWrapped('  no camera pose captured for this profile yet')
+            elseif r.out then
+                local o = r.out
+                ui.textWrapped(string.format('  %s | %s: offset (%.4f, %.4f, %.4f) pitch %.2f yaw %.2f roll %.2f',
+                    r.active and 'in use (camera anchor)' or 'idle (neck anchor: original values)',
+                    r.cam or '', o.OFFSET_X, o.OFFSET_Y, o.OFFSET_Z, o.PITCH, o.YAW, o.ROLL))
+            end
+        end
+    end
 
 
     local newX, changedX =

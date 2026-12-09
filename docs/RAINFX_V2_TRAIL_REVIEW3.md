@@ -7351,3 +7351,638 @@ R-0(미적중 분류 진단) → R-1(V-D 뒤 가산 층 + 먼 초점 렌즈) + R
 - 다음 단계(제안): 피벗 노드 + 드라이버 모델 상수(눈 ↔ Head / Nek) 도입. 그 뒤 NeckFX 재검토.
 
 - NeckFX: 사용자 결정으로 보류.
+
+## 256. 콕핏 카메라를 드라이버 Neck에 앵커링 (2026-12-08)
+
+- **사용자:**
+  - KN5는 아직 새로 만들지 않는다.
+  - Neck 앵커가 정상 작동한다. 피트레인 판정도 돌아왔다. 벽 근처에서 cover가 일부 줄어드는 것도 확인했다.
+  - ray CPU는 피트레인에서 1 ms 가까이 나올 때가 있고, 대부분의 구간에서는 ≈0.06 ms다.
+  - 커밋(d135f9e) 뒤 새 기능: Cockpit 1인칭에서 카메라 자체를 Driver Neck에 앵커링할 수 있는지 검토한다. 가능하면 on / off로 두고, on이면 Neck 위치를 따르고 오프셋을 더 반영한다. off는 지금까지 방식이다.
+
+### 가능 여부와 방법
+
+| 방법 | 장점 | 문제 |
+|---|---|---|
+| A. 앱(realvisor.lua)이 `ac.grabCamera`로 카메라를 잡는다 | 앱 안에서 끝난다 | 다른 스크립트가 카메라를 잡고 있으면 실패한다. 잡는 동안 콕핏 카메라 스크립트(NeckFX 효과), 마우스 / TrackIR 시선, 좌석 조절이 모두 빠진다 |
+| **B. 콕핏 카메라 스크립트(RealVisorCameras)가 `neck` 기본 자세를 Neck 뼈로 바꾼다** | CSP가 카메라를 계산하는 바로 그 자리다. NeckFX 효과, 시선, 사용자 오프셋이 모두 그 위에 그대로 얹힌다 | 카메라 스크립트 쪽 변경이다(설치 폴더 `extension/lua/cockpit-camera/RealVisorCameras`) |
+
+- **채택: B.** 콕핏 카메라 SDK에도 `ac.findNodes`가 있어 뼈를 읽을 수 있다.
+- **지연 처리(§255b에서 본 1프레임 밀림):**
+  - 뼈와 차 루트의 월드 행렬을 같은 갱신에서 읽어 "차 좌표계 안의 뼈 자세"로 바꾼다. 둘이 같은 프레임 값이라 오래된 프레임이어도 상쇄된다.
+  - 이것을 이번 프레임의 차 시각 변환(`car.bodyTransform`)에 다시 얹는다. 차가 아무리 빨라도 차체에 대해 밀리지 않는다. 남는 지연은 애니메이션 자체의 1프레임뿐이다(작다).
+- **보정:** 켤 때 / 차가 바뀔 때 CSP 콕핏 눈 자세를 뼈 좌표로 한 번 기록한다 → 켜는 순간 시점이 움직이지 않는다. 이후 시점은 애니메이션되는 목(상체 기울기, 어깨)을 따라간다.
+- **뼈:** `DRIVER:RIG_Nek`만 쓴다. RIG_Head는 RealVisor의 'Hide driver head'가 변환을 스케일 행렬로 바꿔 써서 쓸 수 없다.
+
+### 구현 (cockpit.lua / settings.ini, 섹션 `NECK_ANCHOR`)
+
+- `ENABLED`(기본 0 = off, 지금까지와 같다).
+- `ROTATION`(0–1): 뼈 회전을 따르는 몫이다. 0이면 위치만 따르고 방향은 CSP 기본이다.
+- `X / Y / Z_OFFSET`(±0.3 m): on일 때만 더하는 시점 축(옆 / 앞 / 위) 오프셋이다. 기존 POSITION 프로필 오프셋과 NeckFX 효과는 그 뒤에 그대로 더해진다.
+- Lua 디버그 창 'NECK ANCHOR'에 상태와 CSP 눈에서 움직인 거리(mm)를 보인다.
+- 저장소본을 설치본(10/28, 프로필 2 값이 더 새것)으로 먼저 맞춘 뒤 수정했다. 설치 폴더에 복사했다.
+- 바이저(앵커 = 게임 카메라)는 카메라를 따라가므로 함께 움직인다.
+- 검증: lupa 컴파일 OK. 게임 확인 전. 확인 항목:
+  - on으로 바꾸는 순간 시점이 튀지 않는지.
+  - 고속 직선에서 차체 대비 밀림이 없는지.
+  - 코너에서 상체 기울기가 시점에 보이는지, `ROTATION` 0 / 0.5 / 1 비교.
+
+### 256a. "바이저처럼 그냥 붙이기"와의 관계 (사용자 질문)
+
+- **사용자:** 바이저를 Neck에 붙였을 때 주행 중 바이저 흔들림이 어느 정도 보였고, 카메라와는 따로 움직였다. 원한 것은 목과 분리되는 카메라가 아니라 바이저처럼 목을 따라가는 카메라다. 차 좌표 변환 없이 단순히 바이저처럼 붙여서 동작하는지 확인하고 싶다.
+- **답:** 차 좌표 경로(a)도 목 뼈의 움직임(차에 대한 흔들림)을 모두 담는다. 바이저 앵커와 다른 점은 차체 위치를 어느 프레임 값으로 쓰느냐뿐이다.
+  - 뼈 행렬이 이번 프레임 값이면 (a)와 직접 경로(b)는 같은 자세다.
+  - 한 프레임 묵은 값이면 (b)는 속도 × dt만큼 차 뒤로 처진다. 200 km/h, 100 FPS면 ≈0.56 m다.
+  - 바이저는 엔진이 노드를 같이 옮겨 주므로 이 문제가 없었다. 카메라 스크립트에서는 Lua가 행렬을 읽어 쓰므로 생길 수 있다.
+- **차이 1(수정):** 첫 구현은 `ROTATION` 기본 0(위치만)이었다. 바이저는 뼈 회전도 따랐다. 기본을 1로 바꿨다 → 바이저와 같은 위치 + 회전이다.
+- **차이 2(A/B 추가):** `DIRECT`(기본 0)를 더했다.
+  - 1이면 뼈의 월드 자세를 그대로 쓴다(바이저 앵커와 같은 "그냥 붙이기").
+  - 디버그 창 'NECK ANCHOR'가 두 경로의 차이(mm)와 그 순간의 속도 × dt를 같이 보인다.
+  - 주행 중 차이가 ≈0이면 행렬이 이번 프레임 값이다 → 두 경로가 같고, 단순한 (b)를 써도 된다.
+  - 차이가 속도 × dt와 비슷하면 (b)는 차 실내가 밀려 보인다 → (a)를 쓴다.
+- 검증: lupa 컴파일 OK, 설치 폴더 복사. 게임 확인 전.
+
+### 256b. 카메라가 빙글빙글 도는 원인: 되먹임 루프
+
+- **사용자:** 두 방식 모두 카메라가 빙글빙글 돈다. Neck에 붙인 바이저는 목을 떠나지 않고 흔들림까지 냈는데, 카메라를 똑같이 붙이면 왜 돌아가는가?
+- **원인:** CSP는 주행 카메라에서 **드라이버 머리 / 목을 카메라가 보는 쪽으로 돌린다.**
+  - `small_tweaks.ini`의 `TURN_HEAD_WITH_FREE_CAMERA` 설명에 "기본은 일반 주행 카메라에서만 켜짐"이라고 되어 있다. 콕핏이 그 일반 주행 카메라다.
+  - **바이저:** 뼈 → 바이저로 한 방향이다. 카메라는 바이저를 따르지 않는다. 열린 사슬이라 바이저는 목이 움직인 만큼만 움직인다.
+  - **카메라:** 뼈 → 카메라 → (CSP가 카메라 쪽으로 머리 / 목을 돌림) → 뼈 → 카메라 … 닫힌 고리다. 카메라가 조금 돌면 목이 그 쪽으로 더 돌고, 카메라가 다시 더 돈다 → 회전이 계속 커진다.
+  - `ROTATION` 0(위치만)이어도 눈은 목에서 ~16 cm 떨어진 팔 끝이다. 목이 돌면 눈 위치가 옮겨지고, 그것이 다시 시선을 바꿔 고리가 남는다.
+  - 차 좌표 경로 / 직접 경로는 프레임 지연만 다르고 고리는 같다. 그래서 둘 다 돌았다.
+- **수정:** 기본 운반 뼈를 `DRIVER:RIG_Cest`(가슴, 목의 뿌리)로 바꿨다(`BONE` 0). CSP의 머리 돌리기는 가슴을 돌리지 않으므로 고리가 끊긴다.
+  - 상체 기울기, 차체 G에 따른 몸 움직임은 그대로 들어온다. 카메라가 만든 머리 돌림만 빠진다. 그것은 원래 카메라 자신이 원인이다.
+  - `BONE` 1 = RIG_Nek은 비교용으로 남겼다(돌 수 있다고 표시).
+  - 다른 방법은 CSP 머리 돌리기를 끄는 것이다. 이 옵션은 UI에 보이지 않는다(자유 카메라용 옵션만 있다). 그래서 뼈 선택으로 끊었다.
+- 디버그 줄에 쓰는 뼈 이름을 더했다.
+- 검증: lupa 컴파일 OK, 설치 폴더 복사. 게임 확인 전.
+
+### 256c. 철회, 그리고 카메라와 목이 다르게 움직이는 원인 분석
+
+- **사용자:**
+  - 카메라 앵커 접근(256–256b)은 모두 철회한다.
+  - 앵커를 쓰지 않은 기존 상태에서, 콕핏에서 조이스틱으로 시점을 돌리면 드라이버 모델의 목이 돈다. 진자 운동을 유지해서 자연스럽다. 바이저를 목에 붙이면 그 회전을 그대로 받아 자연스럽다. 위 / 아래로 보면 단순 tilt가 아니라 목에 붙은 것처럼 움직인다.
+  - 바이저를 카메라에 붙이면 흔들림이 줄고, 목과 떨어진 위치에서 회전해 몸에서 분리될 수 있다.
+  - 목은 좋은 떨림과 운동을 하는데 카메라는 왜 다르게 흔들리는가? 그 차이를 설명하고 같은 움직임으로 맞추는 것이 목표다.
+- **철회:** `cockpit.lua` / `settings.ini`를 앵커 추가 직전 상태(설치본 10/28: 프로필 2 값만 저장소와 다름)로 되돌리고 설치 폴더에 다시 복사했다. 크기가 원본과 같다(22971 / 5123 바이트).
+
+#### 원인: 카메라가 주인이고 목은 카메라를 흉내 내는 종속이다
+
+- CSP 콕핏 카메라 API에 `ac.disableDriverModelSync()`가 있다. 설명은 "Neck FX가 드라이버 모델 머리를 카메라 위치에 맞추는 것을 멈춘다"다.
+  - 즉 기본 상태에서는 **카메라 자세가 먼저 정해지고, CSP가 그 자세를 드라이버 모델의 목 / 머리 관절 회전으로 바꿔 맞춘다.** 256b의 회전 고리도 같은 동기화 때문이었다.
+- **관절은 돌기만 하고, 카메라는 아무렇게나 움직인다.** 그래서 같은 입력이 둘에서 다른 움직임이 된다:
+
+  | 입력 | 카메라(지금 cockpit.lua) | 동기화된 목 / 머리(모델) |
+  |---|---|---|
+  | 조이스틱 / 마우스 시선, 조향 yaw, G pitch / roll | 눈 위치에서 제자리 회전 | 목 관절을 중심으로 회전 → 눈과 헬멧이 반지름 ~0.11 m의 호를 그린다(진자) |
+  | 서스펜션 bob, 가로 / 세로 G 이동 | 눈의 평행이동(최대 1.5–4 cm) | 관절은 평행이동을 못 한다 → 같은 변위를 목 회전으로 근사 → 머리가 호를 따라 기울며 흔들린다(tilt가 섞인다) |
+  | 동기화 지연 / 필터(추정) | 없음 | 목이 카메라를 조금 늦게 따라간다 → 바이저가 카메라에 대해 출렁이는 몫이 더해진다 |
+
+- 결과:
+  - 바이저를 목에 붙이면 "모델의 머리"를 따른다(진자, 호, 지연). 자연스럽다.
+  - 카메라에 붙이면 "눈 제자리 회전 + 평행이동"을 따른다. 회전 중심이 목보다 ~11 cm 위(눈)라서 크게 돌수록 몸에서 떨어진다(45° 시선 ≈ 8 cm 어긋남). 흔들림은 평행이동뿐이라 작아 보인다.
+- 보정 값(Config 탭): 눈은 Nek 좌표 (−0.013, 0.116, 0.004) m다. 뼈 스케일 0.939를 곱하면 Nek 원점 위로 ≈0.109 m, 앞뒤 ≈0이다. 이것이 지금 차의 유효 피벗 거리다.
+
+#### 맞추는 방법(제안): 카메라를 "목이 실제로 할 수 있는 움직임"으로만 만든다
+
+- 뼈를 읽지 않는다. 고리가 생기지 않는다(256b 원인 제거). 카메라가 계속 주인이다.
+- `cockpit.lua` 마지막 단계에서 최종 시선 회전 R(조이스틱 / 마우스 시선 + 조향 yaw + G tilt + 사용자 PITCH / YAW / ROLL_VIEW)을 구한다. 눈 위치를 `피벗 + R · (눈₀ − 피벗)`으로 둔다(피벗 = 눈 아래 ~0.11 m, 차 좌표에 고정).
+- 평행이동 효과(bob, G 이동)는 같은 변위를 주는 피벗 회전 각도(변위 / 0.11 m)로 바꾼다. 위아래 흔들림이 tilt를 동반하고, 먼 사물이 더 흔들린다(§255 NeckFX 검토와 같은 결론).
+- 그러면 카메라 자세가 관절 회전으로 정확히 표현된다. CSP 동기화가 모델 머리를 카메라와 같은 자리에 둔다 → **카메라에 붙인 바이저 = 목에 붙인 바이저**가 된다.
+- 지연(동기화 필터)이 실제로 있는지, 피벗이 하나로 충분한지(목 + 머리 두 관절)는 측정으로 확인한다.
+
+#### 측정 단계(제안, 화면 불변)
+
+- RealVisor Config 탭에 읽기 전용 진단을 둔다. 매 프레임 카메라 눈 자세를 Nek / Head 뼈 좌표로 바꿔 기록한다.
+  - 조이스틱으로 좌우 / 상하를 볼 때: 눈의 뼈 좌표가 변하지 않으면 동기화가 정확하다. 변하면 그 궤적에서 유효 피벗과 지연을 구한다.
+  - 주행 흔들림: 카메라 이동과 목 회전의 시간 차(지연)를 상호상관으로 구한다.
+- 그 값으로 위 피벗 모델의 피벗 위치 / 필터를 정한다.
+
+### 256d. 목의 충격 / 흔들림은 어디서 만들어지는가
+
+- **사용자:** 목이 위아래 / 좌우로 충격을 받는 효과가 어디서 만들어지는지 분석한다. 카메라가 만든 것 같지 않다.
+- **결론:** 카메라와 드라이버 모델은 서로 다른 효과 사슬을 갖는다. 목 / 머리의 충격 흔들림은 대부분 **모델 쪽 물리**에서 온다. 카메라는 그것을 받지 않는다.
+
+#### 드라이버 모델(뼈)을 움직이는 것
+
+| 출처 | 위치 | 하는 일 |
+|---|---|---|
+| **CSP Wobbly bit** | 차 `extension/ext_config.ini` `[WOBBLY_BIT_0] NAME = DRIVER:RIG_Head` (f1_2026 7대 모두) | 머리 뼈를 스프링-감쇠 물리로 흔든다. MCL40: `G_GAIN` 3.5(G가 속도에 주는 몫), `GRAVITY_GAIN` 1.5, `OFFSET_GAIN` 1000(복원력), `DAMPENING_LAG` 0.9, `MAX_RANGE` 0.08 m, `CONNECTED_TO` (−0.026, −0.5, 0.82). 차의 가속도(노면 충격, 횡 / 종 G)를 그대로 받아 머리가 연결점을 축으로 출렁인다. **위아래 / 좌우 충격의 주 출처로 보인다** |
+| AC 기본 머리 움직임 | 차 `data/driver3d.ini` `[HEAD_MOVEMENT]`(FILTER, MAX_G, ROLL / PITCH / YAW_MAX_DEG) | G에 따라 머리를 돌린다(필터 있음). MCL40은 `data.acd` 안이라 값은 확인하지 못했다. 다른 차 예: FILTER 0.15, MAX_G 2, roll −8°, pitch −10°, yaw 14° |
+| Neck FX 모델 동기화 | CSP(`ac.disableDriverModelSync`로 끌 수 있다) | 카메라 자세(조이스틱 시선 포함)를 목 / 머리 회전으로 바꿔 모델 머리를 카메라에 맞춘다. 관절 회전이라 진자 / 호 운동이 된다 |
+| 조향 / 변속 애니메이션 | `steer.ksanim`, `[SHIFT_ANIMATION]` | 팔과 상체, 어깨를 움직인다 → 목 뿌리가 따라 움직인다 |
+
+#### 카메라를 움직이는 것
+
+| 출처 | 위치 | 하는 일 |
+|---|---|---|
+| AC 콕핏 카메라 | `cfg/camera_onboard.ini` | `[GFORCES] MIX` −0.0028 / −0.0028 / −0.0035, `LAG` 0.8: G에 비례한 작은 평행이동. `[SHAKE] SCALE` 0.002 / 0.0004 / 0.0003 m, `FREQ` 150 / 150 / 100 Hz: 엔진 진동 같은 미세 떨림 |
+| RealVisorCameras(cockpit.lua) | 설치 폴더 | 서스펜션 bob, G 이동(평행이동), 조향 yaw / G pitch / roll(눈 제자리 회전), 사용자 각도 |
+
+- 카메라 쪽에는 wobbly bit(머리 스프링 물리)도, AC HEAD_MOVEMENT도 들어오지 않는다. 그래서 목에 붙인 바이저는 충격에 출렁이고, 카메라에 붙인 바이저는 작게 떨린다.
+- 앵커 뼈 주의: wobbly bit은 **RIG_Head**를 움직인다. Config 탭 Neck 앵커가 RIG_Nek이면 이 몫을 일부만 받는다(Nek은 동기화 / 애니메이션 / HEAD_MOVEMENT 쪽). 머리 충격을 온전히 보려면 RIG_Head 앵커가 맞다(단, 'Hide driver head' 프로필은 머리 스케일을 바꿔 쓰므로 끈 상태에서).
+
+#### 카메라를 목과 같은 움직임으로 맞추는 길(제안)
+
+- **A. 카메라가 모델 머리를 따르되, 고리를 끊는다:**
+  - 카메라 스크립트에서 `ac.disableDriverModelSync(true)`를 부르면 모델 머리가 카메라를 흉내 내지 않는다 → 256b의 고리가 사라진다.
+  - 그 뒤 카메라 눈 = RIG_Head(wobbly + HEAD_MOVEMENT가 움직인 머리)의 차 좌표 자세 × 보정 오프셋, 그 위에 조이스틱 시선 / 사용자 각도를 더한다.
+  - 같은 물리를 공유하므로 카메라와 바이저가 정확히 같은 충격을 받는다.
+  - 대가: 조이스틱으로 돌려도 모델 머리는 돌지 않는다(콕핏에서는 머리가 숨겨져 보통 보이지 않는다). 동기화는 콕핏 카메라 스크립트 안에서만 끄므로 외부 카메라는 영향이 없다.
+- **B. 카메라 스크립트 안에 같은 물리를 복제한다:** wobbly bit 식(스프링-감쇠 + G_GAIN / GRAVITY_GAIN / MAX_RANGE, 연결점 피벗)을 cockpit.lua에 구현한다. 뼈를 읽지 않지만 두 시뮬레이션이 따로 돌아 미세하게 어긋날 수 있다.
+- 권장: A. 출처가 하나라 "같은 움직임"이 정의상 보장된다.
+- 먼저 측정으로 확인한다: 정지 화면 / 주행에서 `ac.disableDriverModelSync` 켜고 끄기, RIG_Head와 RIG_Nek의 차 좌표 움직임 진폭을 비교한다. 그러면 wobbly / HEAD_MOVEMENT / 동기화 몫이 갈린다.
+
+### 256e. A안 + 목 관절 시선(사용자 요청: 아래를 보면 고개가 앞으로 나가며 숙여지는 움직임)
+
+- **사용자:** A안이 매력적이다. 시점 변경이 중요하다. 아래로 볼 때 제자리 회전이 아니라, 실제 모델처럼 고개가 앞으로 나가며 숙여지는 카메라 변환을 원한다. 대안이 있는가?
+- **답: 있다. A안에 "관절 피벗 시선"을 더한다(A2).** 동기화를 끄면 시선 회전을 CSP가 모델에 옮겨 주지 않으므로, 그 일을 카메라 스크립트가 직접 한다. 다만 뼈가 아니라 카메라 자세에 한다.
+  1. 바탕: RIG_Head의 차 좌표 자세(wobbly / HEAD_MOVEMENT 흔들림 포함) × 보정 오프셋 = 중립 눈.
+  2. 시선 입력(조이스틱 / 마우스 / 사용자 각도)을 회전 R로 구한다. 이것을 눈 제자리가 아니라 **두 관절에 나눠** 적용한다:
+     - 아래쪽 목 관절(RIG_Nek)과 위쪽 머리-목 관절(RIG_Head 원점). pitch는 예를 들어 목 0.6 / 머리 0.4, yaw는 머리 쪽을 크게 나눈다(실제 경추 회전 배분, 설정값).
+     - 눈 = 관절 + R_관절 · (눈 − 관절)을 아래 관절부터 차례로 적용한다.
+  3. 결과(드라이버 모델 바인드 포즈 기준): 눈은 머리 관절에서 위 ~0.10 m, 앞 ~0.09 m다. 머리 관절만으로 30° 숙이면 눈이 앞으로 ~3.8 cm, 아래로 ~5.8 cm 간다. 목 관절 몫까지 넣으면 앞으로 더 나간다. 제자리 회전(지금)은 0 cm다.
+- 동기화를 끄므로 고리(256b)는 없다. 카메라는 뼈를 읽기만 하고, 뼈는 카메라를 보지 않는다.
+- 외부 카메라의 모델: 동기화 끄기는 콕핏 카메라 스크립트가 도는 동안만이다. 콕핏에서는 모델 머리가 시선을 따라 돌지 않지만 보통 숨겨져 있다. 필요하면 이후 단계에서 같은 R을 모델 머리 뼈에 직접 써서 맞출 수 있다(wobbly와 충돌하는지 확인 필요).
+- 확인할 것(측정 1단계):
+  - 조이스틱 / 마우스 시선이 스크립트에 들어오는 형태. 입력 `neck`에 이미 돌려져 들어오는지(IR 모드는 그렇다고 문서에 있다), 아니면 축 값으로 직접 읽어야 하는지.
+  - 동기화를 끈 상태에서 RIG_Head 흔들림 진폭.
+  - 현재 차의 실제 관절 ↔ 눈 거리(Config 보정 값: Nek 위 ≈0.109 m).
+- 구현 순서(제안): 측정 → A(동기화 끄기 + Head 바탕) → 관절 피벗 시선 → 기존 RealVisorCameras 효과 정리(wobbly와 겹치는 bob / G 이동은 끄거나 줄인다).
+
+### 256f. 관찰: 카메라 → 목 동기화가 두 불일치를 만드는 방식 (구현 없음)
+
+- **사용자 관찰(확정):**
+  - 카메라 변환이 목을 움직인다. 바이저를 Neck에 붙이고 카메라 변환 값을 바꾸면 바이저가 따라 움직였다.
+  - RealVisorCameras(우리 NeckFX)의 떨림이 목에 들어간다. 기본 NeckFX 프로필을 로드하면 모델 목의 흔들림이 거의 없어진다. 목 떨림의 출처는 wobbly bit가 아니라 **우리 카메라 모드 → 모델 동기화**다(256d의 "wobbly 주 출처" 추정을 정정한다).
+  - 남은 문제:
+    - 불일치 1: 조이스틱 회전 때 목과 카메라의 움직임이 다르다(Neck 바이저의 오프셋이 벌어진다).
+    - 불일치 2: 흔들림이 다르다. Neck 바이저는 격렬하게, 카메라는 평온하게 흔들린다.
+  - 목표: Neck에 고정한 바이저가 카메라 화면에서 흔들림 없이 따라오도록, 카메라 움직임과 목 움직임을 같은 방식, 같은 프레임으로 맞춘다.
+
+#### 해석: 동기화는 "관절 회전만으로 카메라 자세를 흉내 내는" 근사다
+
+- 카메라는 강체 6자유도다. 위치와 방향을 서로 독립으로 바꾼다(cockpit.lua: 위치는 평행이동, 방향은 눈 제자리 회전).
+- 모델 목 / 머리는 관절 회전뿐이다. 눈 위치와 방향이 한 회전으로 묶여 있다. 눈 = 관절 + R · r, r ≈ 관절→눈(현재 차 보정: Nek 위 ≈0.109 m).
+- 그래서 카메라 변화 중 관절 회전으로 표현할 수 없는 몫이 생기고, 동기화는 그것을 어떻게든 회전으로 바꾼다. 두 불일치가 모두 여기서 나온다.
+
+#### 불일치 1 (조이스틱 회전)
+
+- 카메라: 눈 자리에서 θ만큼 돈다. 위치 변화는 0이다.
+- 목: 같은 방향을 보려면 관절이 θ 돈다 → 모델 눈이 |R·r − r| = 2·0.109·sin(θ/2)만큼 호를 따라 움직인다.
+  - 20°: ≈3.8 cm, 45°: ≈8.3 cm, 60°(`HEAD_MAX_DEGREES` 60): ≈10.9 cm.
+- Neck 바이저는 모델 눈을 따르므로 카메라 기준으로 그만큼 벌어진다. 각도에 비례해 커지는 오프셋이 관찰과 맞는다.
+- (동기화가 위치까지 맞추려고 한다면 회전이 더 꺾이거나 한계에 걸린다. 어느 쪽인지는 측정해야 한다.)
+
+#### 불일치 2 (흔들림 증폭)
+
+- cockpit.lua의 흔들림 대부분은 **평행이동**이다:
+
+  | 효과 | 최대 이동 |
+  |---|---|
+  | 서스펜션 bob | 1.5 cm |
+  | 가로 G | 3.5 cm |
+  | 앞뒤 G | 4.0 cm |
+  | 세로 G | 2.5 cm |
+  | AC 기본 SHAKE | 0.2 cm, 150 Hz |
+
+- 관절은 평행이동을 못 한다. 동기화가 이 변위를 회전으로 흉내 내면 각도 ≈ 변위 / 0.109 m다:
+
+  | 카메라 이동 | 필요한 목 회전 |
+  |---|---|
+  | 1.5 cm | 7.9° |
+  | 3.5 cm | 18° |
+  | 4.0 cm | 20° |
+
+  - 카메라는 기울지 않고 1.5 cm만 움직이는데, 모델 머리(와 Neck 바이저)는 8° 가까이 꺾이며 흔들린다. **1 / 0.109 ≈ 9배 증폭(cm → °)**이다.
+  - "바이저는 격렬, 카메라는 평온"의 직접 원인으로 보인다.
+- 카메라 쪽 회전 흔들림(조향 yaw ≤ 12°, G roll ≤ 3°, pitch ≤ 2°)은 목 회전으로 그대로 표현된다. 다만 회전축이 다르다(불일치 1과 같은 호 오차).
+- 시간 차: 동기화가 같은 프레임에서 이뤄지는지, 필터 / 지연이 있는지는 아직 모른다. 지연이 있으면 빠른 흔들림에서 바이저가 카메라에 대해 프레임마다 출렁인다. 측정 대상이다.
+
+#### 결론(관찰 단계)
+
+- 불일치의 공통 원인: **카메라가 관절로 표현할 수 없는 움직임(제자리 회전, 순수 평행이동)을 한다.** 동기화가 그것을 회전으로 바꾸며 호 오차(1)와 증폭(2)을 만든다.
+- 맞추는 조건: 카메라의 모든 변화(조이스틱 시선, 조향 / G 회전, bob / G 흔들림, 사용자 오프셋)를 **"관절 피벗 회전"으로만** 만든다. 그러면 동기화가 정확한 해를 가진다 → 모델 머리 = 카메라 → Neck 바이저가 카메라 화면에서 고정된다. 뼈를 읽지 않으므로 고리도 없다. 같은 프레임 조건은 동기화의 시간 특성에 달렸다.
+- 미확인(측정이 필요한 것):
+  1. 동기화가 맞추는 대상이 방향만인지, 위치까지인지. 관절 하나인지(Nek / Head 분배).
+  2. 동기화 지연 / 필터 유무(같은 프레임인지).
+  3. 각도 한계(60°?)와 그 너머의 동작.
+  4. 실제 유효 피벗(관절 위치)과 r.
+- 측정 방법(읽기 전용 진단, 사용자 승인 후):
+  - 매 프레임 카메라 눈의 Nek / Head 뼈 좌표와 각도 차를 기록한다.
+  - 정지 상태 조이스틱 스윕과 주행 흔들림에서 잔차(위치 mm, 각도°), 상호상관 지연(프레임)을 낸다.
+
+## 257. 목 / 카메라 측정 진단과 피벗 카메라 프로토타입 (2026-12-08)
+
+- **사용자:** 측정 진단을 추가하고, 새 기능의 프로토타입을 넣어 평가하면서 개발한다.
+
+### 측정 진단 (RealVisor Config 탭, 읽기 전용)
+
+- 파일: `neck_diag.lua`. Config 탭을 처음 열 때 로드하고, 켰을 때만 돈다.
+- 매 프레임 포커스 차의 좌표계로 기록한다(차 루트 노드 기준, 뼈와 같은 장면 상태): 카메라 눈 / 방향, `RIG_Nek`과 `RIG_Head`의 원점 / 축.
+- **기준:** 'Reset reference'(정면, 정지) 시점에 카메라 눈 자세를 Head / Nek 뼈 좌표로 저장한다. 이후 "모델 눈" = 뼈 × 기준이다.
+- 표시:
+  - 카메라 대 모델 눈의 차이(Head 기준 / Nek 기준, mm와 °, 피크).
+  - 기준 대비 카메라 회전 / 이동, 모델 눈 이동.
+  - 눈 ↔ 관절 거리(일정하면 동기화가 눈을 관절 팔 끝에 둔다는 뜻).
+  - 카메라 대비 Head의 지연(프레임; yaw / pitch / 옆 / 위, 최근 180프레임 변화량 상호상관).
+- **CSV 녹화:** `<앱>/tmp/neck_diag_<시각>.csv`(gitignore 폴더). 분석은 `python docs/tools/neck_diag_analyze.py <csv>`로 한다.
+  - 출력: 잔차 분포, 모델 회전 / 카메라 회전 비, 회전당 위치 잔차(유효 팔 길이), 축별 지연.
+  - 합성 데이터로 동작 확인을 마쳤다.
+
+### 피벗 카메라 프로토타입 (RealVisorCameras, `[PIVOT]`, 기본 끔)
+
+- `ENABLED`: 카메라 변화를 피벗(눈 아래 `DOWN` 0.11 m, 뒤 `BACK` 0) 회전으로만 만든다.
+- `LOOK_INPUT` 1: 차 축을 중립으로 전체 시선(입력 `neck`에 이미 들어온 조이스틱 시선 포함)을 피벗 회전으로 바꾼다. 0이면 스크립트 회전만 바꾼다.
+- `TRANSLATE_TO_ROTATE`(게인 0–1): bob / G 이동을 피벗 회전으로 바꾼다.
+  - 각도 = 게인 × 이동 / DOWN. 앞뒤 → 끄덕임, 옆 → roll, 상하 → 끄덕임(`HEAVE_NOD`, 부호로 방향 선택).
+  - 1이 동기화가 같은 이동에 쓰는 각도다(256f 증폭과 같다).
+- `DISABLE_SYNC`: `ac.disableDriverModelSync`를 켜고 끈다(진단 A/B: 동기화가 만드는 몫을 분리).
+- Lua 디버그 'PIVOT': 호 이동 mm, 이동에서 온 끄덕임 / roll 각도.
+- 둘 다 lupa 컴파일 OK. 카메라 스크립트는 설치 폴더에 복사했다. 게임 확인 전.
+
+### 평가 절차(제안)
+
+1. 프로토타입 끔, 진단 켬. 정면 정지에서 Reset reference를 누른 뒤 녹화한다:
+   - (a) 정지 상태 조이스틱 좌우 / 상하 스윕
+   - (b) 주행 흔들림
+2. 같은 것을 `DISABLE_SYNC` 1로 녹화한다 → 동기화 몫 / 다른 출처(wobbly, HEAD_MOVEMENT) 몫이 갈린다.
+3. 프로토타입 켬(`DOWN`은 1의 "eye to joint"와 "model turn / camera turn" 결과로 정한다). 같은 녹화를 해서 잔차가 줄었는지 본다. 목표는 Neck / Head 바이저가 카메라 화면에서 고정되는 것이다.
+
+## 257b. 첫 녹화 5건 분석, 진단 버그 수정, LOOK_AFTER 보정 (2026-12-08)
+
+녹화: alternative 프로필(X 0.121, YAW -11.5, PITCH -6, ROLL -2.1), 정면에서 Reset reference 후 기록.
+160924 정지·sync 켬 / 161051 주행·sync 켬 / 163351 정지·sync 끔 / 163803 주행·sync 끔 / 165251 정지·PIVOT 켬.
+
+### 데이터로 확인된 것
+
+- **sync는 방향만 정확히 맞춘다.** 모델 회전 / 카메라 회전 = 1.000, look 잔차 중앙값 0.38°. 위치는 맞추지 않는다: 눈 위치 잔차가 회전 1°당 2.19 mm 늘어난다(유효 팔 ≈ 0.126 m). 정지 잔차 p50 29 mm, 최대 273 mm.
+- **sync 끔이면 모델은 시점 입력을 무시한다**(최대 0.02°). 머리는 엔진의 apex 보기 시뮬레이션이 움직인다(사용자 관찰과 일치).
+- **look 입력은 콕핏 스크립트 뒤에 적용된다.** PIVOT 프로토타입(165251)은 시점 회전을 보지 못했다: 2.22 mm/°로 개선 없음.
+- **카메라 눈의 궤적은 목 관절이 아니라 큰 구 위를 돈다.** 정지 스윕 3건의 구 적합: 중심 ≈ (0.04, 1.12, 0.10) m(차 좌표), 반지름 0.38–0.40 m. 정지 눈 ≈ (-0.12, 0.77, 0.145), 뼈 원점 ≈ (-0.08, 0.66, 0.13). 즉 중심은 눈보다 ~0.35 m 위에 있다.
+- 다른 모델로 맞추면 더 잘 설명된다: 눈 = 고정 기점 B + 시점 축 기준 오프셋. B ≈ (0.00, 0.85, 0.05), 오프셋(side, up, look) ≈ (0.137, -0.065, 0.088) m. 잔차 p50 28–38 mm.
+  - side 0.137 m은 프로필 X_OFFSET 0.121과 거의 같다. **프로필 오프셋이 시점과 함께 회전**해서 눈이 크게 이동하는 것으로 보인다.
+  - 모델 머리는 목을 축으로 젖혀지며 눈이 뒤로 호를 그린다. 카메라는 오프셋 팔 끝에서 돈다. 그래서 위를 볼수록 바이저가 카메라 앞으로 빠진다(사용자 관찰).
+- 주행 녹화는 타이밍 아티팩트로 오염됐다: cEz가 속도와 상관 0.87–0.91, 기울기 ~0.0036 m/(km/h). 카메라가 루트 노드보다 ~1프레임 앞서 읽혔다.
+
+### 진단 버그와 수정(neck_diag.lua)
+
+- **Head == Nek**: 두 뼈가 같은 행렬로 기록됐다. `:at(1)`로 각각 꺼내고, Head는 Nek 아래에서 먼저 찾는다. Raw 행렬은 재사용 버퍼일 수 있어서 `:clone()`. 찾은 노드 이름을 UI에 표시한다.
+- **Stop recording 무반응**: 라벨의 행 수가 매 프레임 ImGui ID를 바꿨다. `###neckdiagrec`으로 ID를 고정.
+- **주행 오프셋**: 카메라는 `car.worldToLocal`(이번 프레임 차 상태)로, 뼈는 루트 노드 역행렬로 차 좌표로 옮긴다.
+
+### 프로토타입 변경(cockpit.lua [PIVOT])
+
+- `LOOK_AFTER = 1`: 스크립트 뒤에 들어오는 look 회전을 `sim.cameraLook/Up`과 직전 출력의 차이로 추정한다. 그 회전만큼 눈을 피벗(목) 둘레 호로 옮긴다. 미검증.
+
+### 다음 녹화
+
+1. PIVOT 끔, 정지 스윕: **basic 프로필(오프셋 0)**과 alternative 프로필 각각. 구 중심이 오프셋 때문인지 CSP 자체 회전 중심인지 가른다.
+2. PIVOT 켬 + LOOK_AFTER 1로 같은 스윕.
+3. UI에 표시되는 neck / head 노드 이름이 서로 다른지 확인한다.
+
+## 257c. 재녹화 4건: 원인 판별과 머리 직접 구동(DRIVE_HEAD) (2026-12-08)
+
+녹화: 정지 스윕 basic / alternative 프로필 × PIVOT 끔 / 켬(182330, 182410, 182455, 182536). 노드는 `DRIVER:RIG_Nek`, `DRIVER:RIG_Head`(Head가 Nek의 자식).
+
+### 확인된 것
+
+- **런타임에서 RIG_Head의 월드 행렬은 RIG_Nek과 완전히 같다**(노드 이름은 다르게 잡혔고 열 값이 소수 5자리까지 같다). 실행 중 머리 전체를 Nek이 들고 있다(사용자의 과거 실험과 일치). 관절은 하나: basic에서 Nek ≈ (0, 0.663, 0.129) m(차 좌표), 눈은 그 위 0.113 m, 앞 0.015 m.
+- **basic 프로필에서도 시점 회전이 눈을 크게 옮긴다.** 따라서 프로필 오프셋 가설(§257b)은 일부만 맞다. CSP의 look 회전 자체가 이동을 만든다:
+  - 피치만: 눈 위 약 8–9 cm 점을 축으로 돈다(잔차 5–20 mm). 아래를 보면 눈이 뒤로, 위를 보면 앞으로 간다. 목 관절(눈 아래 11 cm)과 반대 방향이다.
+  - 요만: 고정점 회전이 아니다. 126°에서 옆 ±0.24 m, 위 0.07 m, 뒤 0.15 m.
+  - alternative는 여기에 X 오프셋 회전이 더해진다(최대 0.42–0.46 m).
+- **sync는 방향은 최종 카메라를, 위치는 스크립트 출력의 이동만 목에 복사한다.** PIVOT 켬에서 스크립트가 눈을 호로 옮기면 목 노드가 거의 1:1로 따라 움직인다(위 보기 40°: 호 이동 (0, -34, -79) mm, 목 이동 (-1, -25, -73) mm). CSP의 look 이동은 목에 가지 않는다.
+  - 결론: sync를 켠 상태에서는 카메라–모델 눈 차이 = CSP look 이동 − (R−I)·눈 오프셋 이 되어 스크립트로 바꿀 수 없다. PIVOT/LOOK_AFTER가 개선을 못 낸 이유다.
+- 진단 lag yaw/pitch −2 프레임: 앱에서 읽는 카메라가 뼈보다 2프레임 늦게 보인다. 측정 경로 문제일 수 있어 판단 보류.
+
+### 변경(cockpit.lua [PIVOT])
+
+- `LOOK_CANCEL = 1`: 지난 프레임의 최종 카메라 눈 − 스크립트 출력 눈(지난 프레임 차 좌표) = CSP look 이동 T. 이번 출력에서 T를 뺀다(|T| < 0.6 m만). 최종 눈이 목 둘레 호 위에 남는다.
+- 지난 프레임 카메라는 지난 프레임 `worldToLocal`로 읽는다(주행 중 차 이동분 오차 제거).
+- `DRIVE_HEAD = 0`(켜면 sync 강제 끔): 스크립트가 `DRIVER:RIG_Nek`을 직접 놓는다. 방향 = 지난 프레임 CSP 회전을 이번 출력에 적용한 예측 최종 방향, 위치 = 눈 − 최종 기저 × (EYE_UP 0.113, EYE_FWD 0.015). 부모 월드 역행렬로 로컬을 만들어 `getTransformationRaw():set`. 같은 프레임에 카메라와 머리가 같은 흔들림을 받는다.
+- 피벗 기본값을 측정값에 맞춤: `DOWN = 0.113`, `BACK = 0.015`.
+- 위험: sync를 끄면 엔진의 머리 시뮬레이션(apex 보기)이 스크립트 뒤에 뼈를 덮어쓸 수 있다. 녹화로 확인한다.
+
+### 다음 녹화
+
+ENABLED 1, DRIVE_HEAD 1, LOOK_CANCEL 1. basic / alternative 각각 정지 스윕, 그다음 주행. 진단의 "camera vs model eye" 잔차가 mm 단위로 줄면 성공이다.
+
+## 257d. DRIVE_HEAD 첫 결과: 머리 일치 성공, 피치 제자리 회전과 주행 중 목 늘어남 수정 (2026-12-08)
+
+녹화: 183738(alternative), 184015(basic). ENABLED 1, DRIVE_HEAD 1, LOOK_CANCEL 1, 정지 스윕.
+
+### 결과
+
+- **카메라 vs 모델 눈: p50 0.3 mm, p95 7–8 mm, 최대 18–24 mm; 각도 p50 0.33°.** 이전(p50 24–56 mm, 최대 260 mm)에서 크게 줄었다. 회전당 잔차 0.03 mm/°. 눈–관절 거리 114 mm 고정. 바이저가 시점 이동 대부분을 따라온다(사용자 확인). 남은 차이는 시점이 움직이는 동안의 1프레임 늦음으로 본다.
+- **위아래 시점이 제자리에서 돈다(사용자 관찰).** 데이터: 위 50°에서 눈 거의 그대로(-28 mm 아래), 목 노드가 앞으로 83 mm. 즉 머리가 카메라를 따라 제자리에서 돌고 목이 눈 밑으로 끌려 다닌다.
+  - 원인: 시점 이동은 스크립트 뒤가 아니라 **스크립트에 들어오는 눈 위치에 이미 들어 있다**(위 50° → 앞 83 mm, 127° 글랜스 → 옆 0.24 m / 뒤 0.15 m, 프로필 X 오프셋 회전). 피벗을 그 위치에서 잡아서 피벗이 같이 움직였고, 호는 그 이동을 되돌리기만 했다. LOOK_CANCEL이 재는 스크립트 뒤 이동은 거의 0이었다.
+  - 수정: 호의 기준을 **정면을 볼 때의 눈 위치(차 좌표)**로 한다. 정면(1.5° 미만)에서는 매 프레임 갱신하고, 시점을 돌리면 고정한다(1.5–4° 사이 블렌드). 이제 피벗(목)이 고정되고 눈이 목 둘레 호를 그린다.
+- **주행 중 목이 앞으로 늘어난다(사용자 관찰, 카메라는 정상).** 원인: 뼈를 월드 좌표로 놓았다. 이번 프레임의 `car.bodyTransform`과 아직 지난 프레임인 부모 뼈 월드 행렬로 로컬을 만들어서, 부모가 갱신되면 뼈가 한 프레임 이동분 앞에 놓였다.
+  - 수정: 차 좌표에서 목 행렬을 만들고, 부모의 **차 루트 노드 기준 자세**(둘 다 씬 그래프의 같은 상태)로 로컬을 만든다.
+
+### 다음 확인
+
+같은 설정으로 basic / alternative 정지 스윕 + 주행. 위아래 시점에서 머리가 목을 축으로 숙여지는지, 주행 중 목 늘어남이 사라졌는지 본다.
+
+## 258. 검토: Nek 기준 look around와 진자 흔들림 (2026-12-08)
+
+§257 접근(PIVOT / DRIVE_HEAD)은 숨겼다. settings.ini 두 곳에서 [PIVOT] 섹션을 뺐다. 코드는 남기고 기본값 ENABLED 0이라 동작하지 않는다. 진단(neck_diag, Config 탭)은 다음 기능 측정용으로 둔다.
+
+### 요청
+
+- 켜면 look around(시점 회전)의 회전 중심을 카메라가 아니라 Nek 위치로 계산한다.
+- 카메라 트랜스폼 프로필(오프셋 / 회전)은 회전 뒤에 반영한다.
+- 기대: alternative(카메라 오른쪽 이동)에서도 왼쪽의 원래 목을 축으로 시점이 돈다. 측면 뷰에서도 비틀린 회전축이 사라진다.
+- 끄면 기존 방식.
+
+### 가능 여부: 카메라 쪽은 가능(스크립트만으로)
+
+§257 녹화가 준 사실:
+- 스크립트에 들어오는 `neck`에 시점 회전이 이미 들어 있다(PIVOT 호가 시점 회전을 그대로 받았다, 182455). 눈 위치에도 CSP의 시점 이동이 들어 있다(위 50° → 앞 83 mm, 127° 글랜스 → 옆 0.24 m / 뒤 0.15 m).
+- 프로필 오프셋은 지금 `neck.side/look/up`, 즉 시점과 함께 도는 축으로 더해진다. alternative에서 눈이 0.42–0.46 m 휘두르는 원인이다.
+- Nek은 눈 아래 0.113 m, 뒤 0.015 m(차 좌표, 런타임 Head = Nek).
+- 콕핏 스크립트 API에 `car.driverEyesPosition`이 있다: 시점 회전이 없는 차 좌표 눈 위치. 정면 눈을 따로 기억(§257d의 hold)할 필요가 없다.
+
+구현 순서(스크립트 시작부):
+1. 시점 회전 R = 차 기준 정면 축 → 들어온 `neck` 축.
+2. 기준 눈 E0 = `car.driverEyesPosition`. Nek N = E0 − 0.113·up − 0.015·look(차 축, 값은 설정 가능).
+3. 눈 = N + R·(E0 − N). 들어온 위치(CSP 시점 이동 포함)는 버린다.
+4. 그 뒤 기존 흔들림, 그다음 프로필: 오프셋 / 회전을 머리 축(R 적용 후 축)에 더한다. 카메라가 머리에 붙은 것처럼 같이 돈다. 측면 뷰도 목 둘레로 돈다.
+   - 대안: 오프셋을 차 축에 더한다(카메라는 제자리, 회전만 목 기준). 옵션으로 둘 수 있다.
+
+### 위험: 드라이버 모델 쪽
+
+- sync는 머리 방향은 최종 카메라를 그대로 복사하지만, 목 위치는 "스크립트 출력 − CSP 자체 카메라" 차이만큼 옮긴다(§257c: pivotOff에서는 시점 이동이 있어도 목 고정, pivotOn에서는 호 이동만큼 목 이동).
+- 이 기능을 켜면 그 차이(목 기준 호 − CSP 시점 이동)만큼 모델 목이 밀린다. 예: 위 50°에서 ~0.17 m 뒤. 목에 붙인 바이저와 모델이 어긋날 수 있다.
+- 대응 후보: (a) 켠 채로 측정(neck_diag의 목 노드 이동), (b) 필요하면 §257c의 뼈 직접 구동(잔차 p50 0.3 mm 실측)을 이 기능 전용 옵션으로 붙인다.
+
+### 흔들림 평가와 제안: 진자 + 시선 안정
+
+- 관찰: 카메라를 목에 완전히 고정하면 화면 흔들림이 플레이 불가 수준이다. 기존 방식(먼 지평선이 거의 평평)이 기준이다.
+- 제안: 목의 진자 운동은 위치로만 주로 받고, 방향은 작은 비율만 받는다. 사람의 시선 안정 반사(머리가 흔들려도 눈은 지평선을 유지)와 같다.
+  - 머리 각 θ: 스프링–댐퍼 진자. θ'' = −ω²θ − 2ζωθ' + a/L. a는 차 가속도(전후 → 끄덕, 좌우 → 기울기), L ≈ 0.113 m, ω ≈ 2π·1.5 Hz, ζ ≈ 0.4–0.6.
+  - 눈 위치: N + Rθ·(눈 − N), 게인 POS_GAIN(0–1). 0.113 m 팔이라 5°에 ~10 mm로 작다.
+  - 눈 방향: θ × VIEW_GAIN(예 0.1–0.25)만 반영. 지평선은 거의 고정된다.
+- 대가: 목에 붙인 바이저는 머리 각 전체로 돌고 카메라는 일부만 돌아서, 화면에서 (1 − VIEW_GAIN)·θ만큼 움직인다. 흔들림이 큰 구간에서 바이저가 살짝 출렁이는 정도로 본다. 0이 필요하면 VIEW_GAIN 1(목 완전 고정)이다.
+
+### 확인 순서(제안)
+
+1. 프로브: 들어온 `neck.look`과 `car.look`의 각도, `car.driverEyesPosition`과 들어온 눈 위치 차이를 debug로 표시. 시점 회전이 스크립트 입력에 있는지 최종 확인.
+2. Nek 기준 look around(옵션, 기본 끔) 구현 → basic / alternative 정지 스윕. 목표: 눈이 Nek 둘레 0.114 m 호, 모델 목 이동량 측정.
+3. 진자 흔들림(POS_GAIN, VIEW_GAIN) → 주행 평가.
+
+## 258a. 숨긴 프로토타입의 잔존 영향 제거: sync 꺼짐이 재시작 후에도 유지 (2026-12-08)
+
+- 증상: 콕핏 뷰에서 Nek이 카메라 회전과 분리되어 움직이고, AC를 재시작해도 반복된다.
+- 원인: CSP는 스크립트 설정 UI에서 바꾼 값을 사용자 상태 파일 `Documents/Assetto Corsa/cfg/extension/state/lua/cockpit_camera/RealVisorCameras__settings.ini`에 따로 저장한다. 그 파일에 `[PIVOT] DISABLE_SYNC=1, DRIVE_HEAD=1`이 남아 있었다.
+  - settings.ini에서 [PIVOT]을 지워 UI에서는 사라졌지만, mapConfig가 상태 파일 값을 계속 읽었다.
+  - 스크립트가 매 프레임 `ac.disableDriverModelSync(true)`를 불렀다. ENABLED와 무관하게 DISABLE_SYNC만 봤다.
+  - 저장소 사본에는 `ac.disableDriverModelSync(true)` 고정 줄도 있었다(설치본과 달랐다).
+- 수정:
+  - sync는 PIVOT ENABLED일 때만 끌 수 있다. 그 외에는 매 프레임 `false`로 되돌린다.
+  - 스크립트가 내려갈 때(`ac.onRelease`) sync를 다시 켠다.
+  - 상태 파일에서 `[PIVOT]`, `[NECK_ANCHOR]`(§256 철회 잔재)를 지웠다. 백업은 스크래치패드에 두었다.
+  - 저장소와 설치본 cockpit.lua를 같게 맞췄다.
+- 참고: 앞으로 UI에서 숨기는 설정은 상태 파일에 값이 남는다. 코드가 상위 스위치(ENABLED)로 막아야 한다.
+
+## 258b. 재평가: 바이저 앵커, 카메라 오프셋이 Nek을 옮기는 구조와 그 반전 (2026-12-08)
+
+- §258a 패치로 sync 문제 해결(사용자 확인).
+
+### 진자 흔들림의 대가 재평가(사용자)
+
+- 바이저는 대상에 붙을 뿐 회전 / 운동을 만들지 않는다. 카메라에 붙이면 카메라와 어긋날 일이 없다.
+- 필요한 것은 운동 중 위치 밀림이 없는 신뢰할 수 있는 앵커와, 어디에 붙일지의 선택뿐이다.
+- 따라서 §258의 "목 앵커 바이저가 (1 − VIEW_GAIN)·θ만큼 출렁임"은 앵커 대상 선택의 문제이고, 진자 설계의 제약이 아니다.
+
+### 카메라 오프셋이 Nek을 옮긴다: 데이터로 확인
+
+정지 녹화의 정면 첫 행(차 좌표):
+
+| 프로필 | 카메라 눈 x | RIG_Nek x |
+|---|---|---|
+| basic (182410) | +0.0015 | −0.0003 |
+| alternative (182330, X_OFFSET 0.121) | −0.1195 | −0.1140 |
+
+- 오프셋 0.121 m 중 0.114 m(94%)만큼 모델 목이 옆으로 이동해 있다. sync는 "스크립트 출력 − CSP 기본 카메라" 차이를 목 위치로 옮기기 때문이다(§257c).
+- 이 상태에서 목 기준으로 돌려도 몸통 기준으로는 중심에서 0.11 m 벗어난 축이다. 사용자 지적이 맞다.
+
+### 구조 반전 방법
+
+- **B: 오프셋을 좌석 파라미터로 옮긴다(`ac.setOnboardCameraParams`, 앱 쪽 API).** sync가 좌석 눈을 기준으로 삼으면 정지 상태 목 이동은 사라질 수 있다.
+  - 하지만 시점을 돌릴 때 우리 목 기준 호와 CSP 자체 시점 기하가 다르다. sync가 그 차이만큼 다시 목을 옮긴다(§258 위험).
+  - view.ini 저장 위험도 있다. 반전이 반쪽이라 채택하지 않는다.
+- **A(권장): 머리가 주인, 카메라는 머리의 자식.** sync를 끄고 스크립트가 머리 자세를 만들어 목 뼈에 쓴다. 카메라는 그 머리에 프로필을 덧붙인 결과다.
+  1. 머리 피벗 N: 몸통 고정점. `car.driverEyesPosition`에서 눈 오프셋(0.113 up, 0.015 fwd)을 뺀다. 프로필 오프셋은 들어가지 않는다.
+  2. 머리 회전 H = 시점 회전 R(들어온 `neck`에서 CSP의 look만) × 진자 θ.
+  3. `RIG_Nek` = (N, H). 차 루트 기준으로 로컬을 만든다(§257d 수정, 주행 검증 필요). 모델은 오프셋과 무관하게 몸통 위에서 돈다.
+  4. 카메라 눈 = N + H·(눈 오프셋 + 프로필 오프셋). 방향 = H × 프로필 회전. 측면 뷰도 몸통 중심 목 축으로 돈다.
+  5. 시선 안정: 카메라 방향에는 θ의 VIEW_GAIN만 준다. 위치는 진자 호를 POS_GAIN만큼 받는다. 머리 뼈에는 θ 전체를 준다.
+  6. 바이저: 목 앵커(머리 운동 전체) 또는 카메라 앵커(화면 고정) 중 사용자 선택. 앵커 방식은 §255b의 setParent 그대로 쓴다.
+  - 근거: §257c에서 스크립트의 뼈 쓰기가 엔진 머리 시뮬레이션을 이겼고 잔차는 p50 0.3 mm였다. §257의 한계(카메라가 머리를 따라가게 하려던 것)와 반대로, 여기서는 머리를 만들고 카메라가 따라간다.
+  - 끄면 기존 방식 그대로(sync 켬, §258a의 ENABLED 게이트 패턴으로 잔존 영향 차단).
+
+### 확인 순서(제안)
+
+1. 프로브: 들어온 `neck.look`과 `car.look` 각도, `car.driverEyesPosition` 표시.
+2. A 구현(기본 끔): 진자 없이 look만. basic / alternative 정지 스윕. 목 노드 x가 프로필과 무관하게 0 근처인지, 카메라가 N 둘레를 도는지 본다.
+3. 주행: 목 늘어남이 없는지(루트 기준 쓰기).
+4. 진자(POS_GAIN, VIEW_GAIN) 추가 → 주행 평가.
+
+## 259. 헤드 리그(A안): 머리가 주인, 카메라는 자식 (2026-12-09)
+
+콕핏 카메라 전용이다(사용자 필수 조건). cockpit.lua `[HEADRIG]`, 기본 끔.
+
+### 동작
+
+- 게이트: `ENABLED` 1, `sim.cameraMode == Cockpit`, 스크립트 mode가 Base(VR / TrackIR 제외)일 때만 돈다.
+  - 그 외에는 매 프레임 sync를 켠다(§258a 패턴).
+  - 켜져 있으면 PIVOT 프로토타입은 강제로 끈다.
+- 스크립트 본문: 들어온 `neck`(CSP look around 포함)에 기존 머리 효과(흔들림, G, 조향 시선)를 그대로 적용한다. **프로필 오프셋 / 회전은 건너뛴다.**
+- 끝(`hrApply`):
+  1. 머리 방향 H = 그 시점의 `neck` 방향(차 좌표).
+  2. 목 피벗 N = `car.driverEyesPosition` − (0, EYE_UP 0.113, EYE_FWD 0.015). 차 축 기준이고 프로필 오프셋은 들어가지 않는다.
+     - KEEP_SHAKE 1이면 스크립트의 머리 이동(바운스 / 관성 = 출력 − 들어온 위치)을 N에 더한다.
+  3. `DRIVER:RIG_Nek` = (N, H). 차 루트 노드 기준으로 로컬을 쓴다(§257d). sync는 꺼서 뼈를 스크립트가 가진다.
+  4. 카메라 눈 = N + H·(X 오프셋, EYE_UP + Z 오프셋, EYE_FWD + Y 오프셋), 방향 = H. 그 뒤 프로필 피치 / 롤 / 요를 기존과 같은 방식으로 적용한다.
+- 결과(기대):
+  - 조이스틱 시점은 몸통 위 목을 축으로 돈다. CSP의 시점 이동(눈 위 8 cm 축, 글랜스 옆 이동)은 버려진다.
+  - alternative / 측면 뷰의 오프셋은 머리에 붙은 채 같이 돌고, 모델 목은 몸통 중앙에 남는다.
+- 디버그 `HEADRIG`: driverEyes, 들어온 눈(차 좌표), 시점 회전 각, 목 쓰기 여부, 머리 이동 mm.
+  - 전제 확인용이다: 정면에서 driverEyes ≈ 들어온 눈, 시점을 돌리면 회전 각이 늘어야 한다.
+- 진자 흔들림(POS_GAIN / VIEW_GAIN)은 아직 없다. look 검증 후 넣는다.
+
+### 확인 순서
+
+1. basic에서 HEADRIG 켬, 정지 상태로 디버그 확인. driverEyes와 들어온 눈 차이, look 각이 오르는지 본다.
+2. basic / alternative 정지 스윕 녹화(neck_diag).
+   - 목 노드 x가 프로필과 무관하게 ~0이어야 한다.
+   - 눈–목 거리는 basic 0.114 m, alternative는 오프셋만큼 일정해야 한다.
+3. 주행: 목 스킨이 늘어나지 않는지 본다.
+4. 콕핏 외 뷰(F6 등) 전환 시 모델 머리가 엔진 시뮬레이션으로 돌아가는지 본다.
+
+## 259a. Head rig first test: sign flip, neck bone off its joint, optical layer on the neck
+
+Test (basic / alternative static sweeps, `neck_diag_20261209_004036` / `_004527`, HEADRIG on):
+
+- Premise holds: at rest `driverEyes (0.002 0.775 0.145)` = incoming eye `(0.001 0.775 0.145)`; looking around the
+  incoming eye moves (CSP's look shift) and the look angle rises; neck `written`.
+- The model turns 1:1 with the camera (slope 1.000, look residual p50 0.35 deg) and the neck no longer follows the
+  profile offset sideways (user observation).
+- **Sign flip**: X offset and the profile yaw / pitch / roll ran the other way (the user had flipped X to -0.11 and yaw
+  to +13 to compensate). Cause: the side axis was a cross product with a guessed handedness. Fix: CSP's own
+  `neck.side`, orthogonalised against the head look / up -- the same axis the non-rig path offsets and rotates along.
+  The flipped values in the state file must be put back (X 0.121 / yaw -13 style signs).
+- **Neck bone not where it was written**: the written joint is `driverEyes - (0, 0.113, 0.015)` = (0.002, 0.662,
+  0.130), the recorded RIG_Nek sits at (0.053, 0.661, 0.098) in basic (drifting to 0.065 / 0.090 over 16 s) and at
+  (0.164, 0.658, 0.030) in alternative. The camera itself is right (eye in the neck frame has the measured 0.113 up,
+  but 0.052 side / 0.047 forward instead of 0 / 0.015). The engine or the parent chain moves the bone after the
+  write; this is also the user's "neck cut slides while driving, back to place after visiting another camera".
+  Added a readback (`HEADRIG neck` debug line: rendered - written mm, parent motion since enable, node count) and an
+  optional closed loop `FIX_DRIFT` (written joint shifted against 0.3 x the measured error per frame, capped 0.3 m).
+- **Visor on the neck, optical layer breathes / separates while driving**: the visor mesh hangs under the bone
+  (`setParent`, engine-carried, 255b), but the optical passes take the pose from Lua
+  (`axisRollNode:getWorldTransformationRaw()`: E1 local origin, reflection plane, housing shot key). Any bone motion
+  between that read and the render (the drift above; car travel when the read is a frame old) separates the optical
+  layer from the mesh. With the head rig the neck is a fixed function of the head pose, so a later step can derive the
+  visor pose from the head rig (camera minus profile offset) instead of reading the bone -- after the drift is
+  measured and closed.
+- Visor on the camera: no stretch with offsets; the remaining side-view mismatch is the camera-to-visor offset that
+  the visor has to absorb (only visible in mirrors / at the housing edges).
+
+## 259b. Neck anchor: optical layers baked for a stale eye
+
+User observation: on the neck anchor the optical meshes alone come apart from the visor mesh, in exactly the same shape
+at the same track spot, independent of speed, back in place after visiting another camera; re-calibrating the neck
+anchor changes nothing. FIX_DRIFT (259a) doesn't help.
+
+Cause: the optical bake (`visor_optics.lua` cacheKey) and the native glass occlusion take the eye from
+`opticsLocalFrame` / `nativeGlassLocalFrame`, which assume the eye is the rig origin (cameraRoot) -- true on the
+game-camera anchor, where the rig follows the camera. On the neck anchor the rig follows the bone, the real camera sits
+wherever the camera script and the engine's bone placement put it relative to that bone, and the key never saw it: the
+bake stayed with the eye of the moment it was taken. Location-dependent = the bone-vs-camera relation at that spot;
+another camera resets it because the bake key changes there.
+
+Fix: `camNeckEyeRoot` -- on the neck anchor the real camera (car worldToLocal, this frame) and the bone (via the car root
+node, one consistent state) give the eye / look / up in the cameraRoot frame; both local-frame functions start from it.
+Quantised to 0.5 mm / ~0.03 deg so bone jitter does not re-bake every frame. Config tab shows "real camera vs the
+neck-anchored eye" (mm). The game-camera anchor path is unchanged.
+
+## 260. Driver head hide: the bone-scale hide replaced
+
+Old code (`updateHelmetVisibility`, every frame while the visor is on):
+- `ac.findNodes('DRIVER:RIG_Head')` with no car filter: every driver in the scene.
+- Hide: `getTransformationRaw():set(mat4x4.scaling(1e-5))` -- the Head bone's whole LOCAL matrix replaced, not scaled:
+  the joint's offset and rotation from the neck are gone, the head sits on the Nek origin. Show: `set(identity)` --
+  the same loss with scale 1, so the head is never put back where the rig had it, and the engine's head animation is
+  overwritten every frame either way.
+- Consequences: the 257 recordings' "RIG_Head == RIG_Nek" was this overwrite, not the rig (the 0.113 / 0.015 eye
+  offsets are measured from the Nek and stay valid); toggling the hide moves what "the head" is in world space; the
+  head anchor (bone 2) shrinks with it.
+
+New (focused car only, restored on camera-hidden view, focus change and unhide):
+1. Mesh mode: meshes under the car whose name starts with `DRIVER:` and contains HELMET / HEAD / VISOR / FACE /
+   BALACLAVA are hidden with `setVisible(false)`; the visor's own meshes are excluded. No transform is touched.
+2. Bone fallback (no such mesh): RIG_Head's axes are scaled 1e-5 IN PLACE (position / rotation kept, taken fresh from
+   the engine each frame); on show the exact captured matrix goes back, only over our own write.
+The Config section under the checkbox shows which mode and which meshes.
+
+### 260a. Head meshes: search scope
+
+First run: "no head / helmet mesh found under DRIVER:" -- only the nodes carry the `DRIVER:` prefix, not the meshes.
+Hierarchy (user log): `CARNODE > BODYTR > FBX: rh_bell_helmet_driver_21.FBX > DRIVER:DRIVER > RIG_Center > RIG_Hips >
+RIG_Cest > RIG_Nek`. The search now walks up from RIG_Nek through the DRIVER: nodes, takes the `FBX:` driver KN5 root
+above them, and matches HELMET / HEAD / VISOR / FACE / BALACLAVA in any mesh name under it (car meshes such as
+HEADLIGHT are outside that node). If nothing matches, the Config line lists up to 40 driver mesh names.
+
+### 260b. Neck anchor without calibration
+
+The calibration stored the camera pose in the bone frame at one moment, and with it whatever was off at that moment
+(sync shift, profile offset, the head-hide overwrite, the cockpit read-before-write). Per the user: the anchor is the
+bone; put the visor pivot on the bone pivot and apply only an offset and a rotation. Now: `cameraAnchor` under the
+bone with the bone's scale cancelled (offset in metres, visor at full size), offset in bone axes (default 0 / 0.113 /
+0.015 m = the eye above / in front of RIG_Nek), rotation pitch / yaw / roll in degrees; sliders + reset in the Config
+tab. Calibration (button, auto-calibration in the cockpit, stored nl*/nf*/nu*) removed. Optics keep measuring the real
+camera against the visor (259b). The neck is also the pendulum axis for the planned head shake.
+
+### 260c. Head meshes: the driver is skinned
+
+Second run: "no head / helmet mesh name under FBX: ..." with an empty list, while the bone fallback ran (so
+`DRIVER:RIG_Head` itself was found). Cause: `findMeshes()` returns static meshes only; a driver model is a skinned mesh
+and needs `findSkinnedMeshes()`. Both are searched now; the status line gives the RIG_Head count, the skinned / static
+mesh counts under the driver root and up to 40 names (skinned ones tagged `[skin]`), or "(none)".
+
+### 260d. Review: per-profile FOV for the cockpit camera (not implemented)
+
+How the engine does it: the first-person FOV is ONE global vertical angle, `cfg/camera_onboard.ini [MODE] FOV`
+(54.27 here), for all cars; per-car `cfg/cars/<car>/view.ini` holds only eye position / pitch / yaw (`ac.SeatParams`
+has no FOV). CSP: `ac.getSim().firstPersonCameraFOV` reads it, `ac.setFirstPersonCameraFOV(deg)` /
+`ac.resetFirstPersonCameraFOV()` change it (app API; hidden `ac.setOnboardCameraFOV`). The cockpit-camera script API
+(`ac_cockpit_camera`) has NO FOV setter: the script moves the camera only. So the profile value can live in the
+cockpit settings ([POSITION] / [POSITION_PROFILE2] `FOV`, 0 = engine value), but it must be applied by the RealVisor
+app: the script publishes the active profile and its FOV over `ac.connect`, the app calls `ac.setFirstPersonCameraFOV`
+while the cockpit camera is active and puts the captured engine value back when leaving / disabling. Unknown until
+tried: whether the setter persists into camera_onboard.ini (the safe design keeps the user's value in app storage and
+restores it either way). Optics / capture caches already key on `sim.cameraFOV`, so they follow.
+
+## 261. Per-profile FOV for the cockpit camera
+
+Implements the 260d design. Cockpit script: `FOV` in [POSITION] and [POSITION_PROFILE2] (vertical deg, 0 = the
+game's FOV); every update it publishes the active profile, its FOV and a beat counter over `ac.connect`
+(key `RealVisorCockpitFov_v1`, `ac.SharedNamespace.Shared`). RealVisor app (`fovOverrideUpdate`, before the visor
+checks, so it runs even with the visor off): when the beat is fresh (< 0.5 s), the camera mode is Cockpit, not VR, and
+the profile FOV is >= 1, it captures the engine's `firstPersonCameraFOV` once into ac.storage (`fovov_fovOrig`) and
+sets the profile FOV with `ac.setFirstPersonCameraFOV` (clamped 5-150). Otherwise, or on app unload, it puts the
+captured value back and clears it; a value left in storage by a game closed mid-override is restored on the next
+start. The Config tab shows the state line. Not verified in game: whether the engine saves the override into
+camera_onboard.ini (the restore covers both), and whether a profile switch looks smooth.
+
+## 262. Neck-anchored visor -> camera-anchored visor (converter)
+
+User test of 261: profile FOV applies, 0 restores the game value, other cameras keep it, no conflict with the visor.
+
+Request: the visor was placed on the neck (profile 2: pitch -6.76, OFFSET_Y 0.0433, OFFSET_Z 0.0304, neck offset /
+rotation 0); the NeckFX camera (profile 2, head rig): X 0.08409, Y 0.1158, Z 0.0150, pitch 5, yaw -3.2, roll -7.
+Wanted: the profile values that keep the same world pose with the visor on the camera.
+
+Frames. Neck mode: visor root = bone x N (neck offset / rotation, 260b) x P (offset node, then pitch x / yaw y / roll
+z nodes). Camera mode: camera x P'. So P' = C^-1 x N x P, C = the camera in the bone frame. In the head rig (259) the
+bone is written with the head look / up, side = up x look, and the camera is `N + side*X + up*(EYE_UP + Z) +
+look*(EYE_FWD + Y)` (NeckFX Y is the LOOK axis, Z the UP axis), then pitch = Rodrigues about side, roll / yaw =
+`up += side*roll`, `look += side*yaw` (radians). Node rotations = right-hand Rodrigues; side = up x look.
+
+Result (offline, EYE_UP 0.113, EYE_FWD 0.015, neck offset / rotation 0): camera in the bone frame (0.0841, 0.1280,
+0.1308) m; **OFFSET_X -0.1002, OFFSET_Y -0.0811, OFFSET_Z -0.0878, PITCH -11.30, YAW 4.58, ROLL -6.47**. Rebuild error
+0 (Python and the in-app Lua code, mock vec3).
+
+In the app (Config tab, under the neck sliders): the cockpit script publishes the exact camera pose in the bone frame
+over the 261 link (key now `RealVisorCockpitLink_v2`: + rvCamValid / rvCamPos / rvCamLook / rvCamUp, set by hrApply,
+bone mirror flag honoured); `Compute` takes that pose, the live neck offset / rotation and the active profile, shows
+P' with a rebuild check, and `Apply to the active profile` writes the six values (then switch the camera to the camera
+anchor; the same profile on the neck would now be off). Not verified in game.
+
+### 262a. Converter as a runtime override (profile keeps the neck transform)
+
+User test of 262: the computed values (the live sliders gave other numbers than the offline table) kept the visor
+exactly where it sat on the neck after moving it to the camera anchor.
+
+Cost review: the compute itself ran only on the button, but every frame the app cloned three vec3 from the link and
+the cockpit script rebuilt and wrote the camera pose. Now: the app reads the link pose only on Capture; the cockpit
+rebuilds the pose only when one of its inputs changes (profile offsets / rotations, EYE_UP / EYE_FWD, bone
+handedness; look-around and shake move camera and bone together), compared field by field with no per-frame table.
+
+Override instead of overwrite: Transform tab, checkbox "Camera anchor from the neck transform" + Capture camera, per
+visor profile (ac.storage `v2c_`: on, captured flag, camera pose 9 floats). The profile values stay the neck-anchored
+ones; at the end of `applyActiveProfileToRuntime()` `v2cInject` replaces only the runtime offset / pitch / yaw / roll
+with C^-1 x N x P when the switch is on, a pose was captured and the visor is NOT on the neck anchor. Event driven:
+profile switch, a Transform value change (edits keep working in neck space and are converted), capture, a neck slider
+change, an anchor change (cameraConfigUpdate re-applies once when the anchor flips). Nothing per frame. The 262
+"Apply to the active profile" button (overwrite) is removed.
+
+## 262b. 0.9.0 정리: 게임 확인, 기본값 동기화, 버전 (2026-12-09)
+
+- **게임 확인(사용자):** §262a 오버라이드가 요구대로 동작한다. 프로필은 neck 기준 값을 유지하고, camera 앵커에서만 변환값이 쓰인다.
+- **기본값 동기화:** 게임 폴더의 `settings.ini`(프로필 / 메시 표시)와 `settings_mats.ini`(재질)를 저장소에 그대로 복사했다. 저장소 사본은 2026-11-24 이후 갱신되지 않았다.
+- **버전:** 0.8.1 = 65def06(§252–254), 0.8.2 = d135f9e(§255–255b), 0.9.0 = 이 커밋(§256–262b). manifest / realvisor.lua / README / VERSION_HISTORY를 맞추고 태그를 단다.

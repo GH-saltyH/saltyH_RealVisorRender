@@ -1,7 +1,7 @@
 # RainFX v2 물방울 외형: 현재 채택 상태와 로드맵
 
 - **기준일:** 2026-12-07 (0.8.0)
-- **이력:** `RAINFX_V2_TRAIL_REVIEW3.md` §1–255b. 이 문서는 지금 동작하는 상태만 담는다.
+- **이력:** `RAINFX_V2_TRAIL_REVIEW3.md` §1–262. 이 문서는 지금 동작하는 상태만 담는다.
 - **저장 방식:**
   - `self.p`(대부분의 슬라이더)는 저장되지 않는다. 매 세션 init.lua DEFAULTS에서 시작한다.
   - ac.storage(STORED)에 남는 것: 노출, 접촉각(contactDeg), aperture, focus, D-A(V-D2 §154 이후 셰이더가 읽지 않음), scene mip, wobble, film / spray / scatter, debug 등이다.
