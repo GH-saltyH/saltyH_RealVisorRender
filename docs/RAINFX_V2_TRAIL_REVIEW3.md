@@ -8176,3 +8176,41 @@ change, an anchor change (cameraConfigUpdate re-applies once when the anchor fli
   - 유리 스택은 `RV main.smoke L16355`(glassFrame) 한 곳에서만 돈다. CPU 1.31 / GPU 1.75 ms이고, 그 안에 'Glass/stack pre'(0.34 / 0.10)와 'post'(0.52 / 0.66)가 한 번씩 있다.
   - v1 물방울 콜백(`main.smoke L16748`)은 0.001 ms로 바로 돌아간다(RAIN_ENABLED off). 단계 2에서 지운다.
   - 우리 몫에서 가장 큰 것은 RainFX2 sim(CPU 2.16 / GPU 1.93 ms)이다.
+
+## 265b. 단계 2: v1 시뮬레이션 / 그리기 제거 (2026-12-10)
+
+- **판정 방법:**
+  - `docs/tools/lua_blocks.py`(새 도구)가 main chunk를 문장 단위로 나눈다. 단계 0 기록(§265)과 맞춰 문장마다 "안에 정의된 함수가 한 번이라도 불렸는가"를 붙인다.
+  - 지운 문장에서 정의된 지역 변수 / `rainDynamicSceneCopyState` 필드를 남은 코드에서 다시 찾는다. 남은 참조가 0이 될 때까지 범위를 정했다.
+  - 기준: "v1이거나 v1 산출물(v1 표면 메시, v1 상태)에 기대는 코드"는 이번 단계에서 지운다. v1에 기대지 않는 P0 / 진단(stage probe, e1 진단 등)은 단계 4로 남긴다.
+- **지운 것(realvisor.lua 22.5k → 12.1k 줄, main chunk `local` 문장 115개):**
+  - v1 상태 / 시뮬레이션: `rainStateUpdateParams` / `rainStateMetaUpdateParams`(≈1.3k 줄), `initializeRainGPUState`, `updateRainGPUState`, `updateMergeCommands`, `preparePhysics*`, `physicsInputsUpdate`, lifecycle 함수, readback 지역 변수와 `requestRainDynamicStateReadback`.
+  - v1 표면 / 메시 테스트: `initializeRainDynamicSurfaceTest`, `initializeRainDynamicMeshTest`, `rainDynamicSurface*Lookup`, `applyRainDynamicStateToSurfaceMesh`, 인라인 HLSL 3개.
+  - 물 필드 / 꼬리 / smear / birth / splash: `waterField*`, `updateTrailMask`, `smear*`, `micro*`, `updateBirthMask`, `gpuHeads*`, `gpuSplash*`, `newTrailMode`.
+  - 톤 / 지오메트리 샷의 v1 생산자: `shotToneUpdate`, 지오메트리 샷 `onSceneReady`, 날씨 화면 사본 콜백. 모두 `RAIN_ENABLED`로 막혀 있었다. 유리 스택 원본 선택(`toneCanvas` / `geometryShot` → `dynamic::hdr`)은 nil이면 넘어가므로 그대로 두고 단계 3에서 정리한다.
+  - v1 그리기 콜백 2개: 물방울(`RAINFXDYNAMICDROP`, 645줄)과 화면 물(`RAINFXVISOR`, 298줄). 셰이더 등록 2개도 지웠다.
+  - `updateRainFlow`, 미러 물 패스(`mirror.track.transparent`, `RAIN_MIRROR_WATER`), `rainfx2Arbitrate`, 기본값 `RAIN_ENABLED`.
+  - v1 표면 메시에 그리던 오버레이 실험: `rainOverlay*`, `visorLayerDraw`, `hudLift*`, `overlayProbe`, `ui.onExclusiveHUD`(매 프레임 `rainOverlayHud`를 불렀다).
+  - RainFX 탭의 v1 튜닝 팝업 21개와 `rainUIUpdateProfile`, `s282ProductUI`. 남은 팝업: 굴절 원본 / 톤, 깊이 / 시머, 바이저 장면 스택, stage probe('Legacy shared settings').
+- **파일:**
+  - Lua 모듈 6개: `rain_birth_gpu`, `rain_birth_model`, `rain_environment`, `rain_film`, `rain_physics_units`, `rain_trails`. `docs/probes` / `docs/prototypes`의 보관용 P0 스크립트가 아직 `require`한다. 실행 코드가 아니므로 단계 4에서 끊는다.
+  - 셰이더 30개: `rainBirth*` 4, `rainFilm*` 15, `rainTrail*` 6, `rainMetaEntry`, `rainStateEntry`, `rainPhysicsSI`, `rainMirrorWater`, `rainVisorScreen`, `rainVisorDynamicDrop`. 남은 코드와 셰이더 어디에서도 참조하지 않는 것만 골랐다.
+  - 텍스처: `texture/RAIN_BIRTH`, `texture/RAIN_FILM`, `smear_mask_v7_template_2048.png`. `RAINFX_MicroDrops_Halo.dds`는 RainFX2 H3 몫이라 남겼다.
+  - `docs/tools/check_installation.py`: 필수 파일 목록에서 v1 모듈 / 셰이더를 빼고 `visor_stack.lua`, `rainfx2/init.lua`를 넣었다. s152 자산 목록(P0)이 지운 파일을 요구하는 것은 단계 4에서 정리한다.
+- **남긴 것:** `rain_surface.lua`(RainFX2 ctx.surface)와 `rainSurfaceMetric.hlsl`, `measure`, `uiHelp`, `visorSceneStack`, V-D, e1 / 하우징 / 광학 전부. v1 RUNTIME 키(≈350개)는 읽히지 않아도 해가 없으므로 단계 3 / 5에서 정리한다.
+- **검증:**
+  - lupa 컴파일 OK. 지운 이름의 남은 참조 0.
+  - patience diff 기준 추가된 줄은 7줄(주석, 남은 메뉴의 제목)이다. 나머지는 모두 삭제다.
+  - `check_visor_optics_shaders.py`: sunvis / fill이 X3004로 실패한다. 이 도구가 Lua 쪽 텍스처 선언(`txOptSceneDepth`, `txFillNormal`)을 모르는 문제이고, 해당 셰이더와 visor_optics.lua는 HEAD와 같다. 나머지는 OK다.
+  - 게임 확인 전이다. 콕핏 / 외부 / 미러에서 화면 불변, CSP 로그에 경고가 없는지, Render Stats에서 v1 콜백(`main.smoke` v1, `main.track.transparent`, `ui.onExclusiveHUD`)이 사라졌는지 본다.
+- **게임 폴더:** 모듈 6개는 개별 심볼릭 링크였다. 이제 대상이 없는 링크로 남는다. 읽히지 않으므로 해가 없고, 지워도 된다.
+- **사용자(게임) 확인:** 화면이 그대로다. CSP Lua 디버그에 경고가 없다. Render Stats 보고서(`cache/performance-report_rainfx정리단계2.md`, 같은 트랙, 1080×608 → 3240×1823 DLSS). 이번에는 RV 측정이 꺼져 있어 콜백별 항목은 없다. §265a 보고서와 비교하면 다음과 같다:
+  - FPS 87.2 → 94.7.
+  - Main pass/Transparent CPU 1.47 → 1.11 ms(GPU 2.16 → 2.23).
+  - UI/HUD IMGUI Compute CPU 1.05 → 0.74 ms. `ui.onExclusiveHUD`가 빠진 몫으로 본다.
+  - RainFX2 sim은 2.16 / 1.93 → 1.72 / 1.33 ms다. 비 양과 장면 조건이 다를 수 있어 정리 효과로 보지 않는다.
+- **RV 측정을 켠 보고서(`cache/performance-report_rainfx정리단계2_RV.md`):**
+  - v1 콜백이 모두 사라졌다. v1 물방울(main.smoke), 화면 물(main.track.transparent), HUD 오버레이가 목록에 없다.
+  - 유리 스택은 `RV main.smoke L9050`(glassFrame) 한 곳이다. CPU 1.31 → 1.12, GPU 1.75 → 1.61 ms이고, 'Glass/stack pre'(0.28 / 0.09)와 'post'(0.46 / 0.57)가 한 번씩 있다.
+  - 남은 RealVisor 콜백은 RainFX2 sim(`sceneReady L9034`), E7 bake / 프로브(`L8155`), 네이티브 유리 마스크와 작은 준비 콜백들, 외부 틴트(`main.root.transparent L9769`, 0.005 ms)다.
+  - RainFX2 sim(1.50 / 1.34 ms)의 차이는 동적 날씨 파라미터 때문으로 본다(사용자 판단과 같음).

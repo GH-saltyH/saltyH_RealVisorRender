@@ -14,8 +14,7 @@ def main():
  p.add_argument('--check-hashes',action='store_true',help='Verify the current installed s152 asset manifest and KN5')
  args=p.parse_args();root=args.root.resolve()
  required=['manifest.ini','realvisor.lua','icon.png','material_settings.lua','native_glass_state.lua','native_glass_occlusion.lua','visor_optics.lua',
-  'rain_surface.lua','rain_birth_model.lua','rain_birth_gpu.lua','rain_environment.lua','rain_physics_units.lua','rain_film.lua','rain_trails.lua',
-  'shaders/rainVisorDynamicDrop.hlsl','shaders/rainTrailLine.hlsl','shaders/rainSurfaceMetric.hlsl',
+  'rain_surface.lua','shaders/rainSurfaceMetric.hlsl','visor_stack.lua','rainfx2/init.lua',
   'docs/prototypes/s152/s152_assets.lua','docs/prototypes/s152/s152_context.lua','docs/probes/s151/s151_engine_inputs.lua',
   'docs/prototypes/s278/s278_graph.lua','docs/prototypes/s268/s268_producer.lua','docs/prototypes/s239/s239_packet.lua']
  # Check every current product module, including modules added after an old install.

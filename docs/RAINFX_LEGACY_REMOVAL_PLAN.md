@@ -69,6 +69,7 @@ RainFX2가 자리를 잡았으므로 옛 RainFX(v1) 경로를 깨끗하게 걷�
 - 단계 0 목록의 v1 상태, 물 필드, 꼬리 / 마스크, smear, birth, splash, readback, 메시 테스트 함수를 지운다.
 - `rainfx2Arbitrate`와 `RAIN_ENABLED`, v1 셰이더 등록(`RAINFXDYNAMICDROP` 등)과 인라인 HLSL, 셰이더 파일, Lua 모듈 6개를 지운다.
 - 확인: 셰이더 목록에서 v1 ID가 사라지고 CSP 로그에 경고가 없다. 앱 로드 시간과 메모리 변화도 기록한다.
+- **구현(2026-12-10, TRAIL_REVIEW3 §265b):** realvisor.lua 22.5k → 12.1k 줄, 모듈 6개, 셰이더 30개, v1 텍스처 3개. `docs/tools/lua_blocks.py`로 문장 단위 판정과 남은 참조 검사를 했다. v1 표면 메시에 기대던 오버레이 실험과 v1 튜닝 팝업도 함께 지웠다(단계 4에서 옮겨 옴).
 
 ### 단계 3: 공유 기반 정리
 
