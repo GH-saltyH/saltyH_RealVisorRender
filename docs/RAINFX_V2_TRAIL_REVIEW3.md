@@ -8161,3 +8161,18 @@ change, an anchor change (cameraConfigUpdate re-applies once when the anchor fli
   - 모듈: `rain_birth_gpu`, `rain_birth_model`, `rain_film`, `rain_trails`는 한 번도 불리지 않았다. `rain_physics_units`(13/14), `rain_surface`(20/27), `rain_environment`(3/10)는 일부만 쓰인다(공유 기반, 단계 3).
   - v1 상태 준비(`updateRainGPUState`, `initializeRainGPUState`)가 한 번도 불리지 않았다. 그래서 `preparedFrame`은 늘 비어 있었고, 유리 스택은 모든 장면에서 `glassFallback`이 그렸다.
 
+## 265a. 단계 1: 유리 스택 구동 일원화 (2026-12-10)
+
+- **바꾼 것(realvisor.lua):**
+  - `glassFallback` → `glassFrame`으로 이름을 바꿨다. 유리 스택(visor layers 'pre', V-D 배경, RainFX2 색, 'post', RainFX2 깊이, V-D, E7)의 유일한 구동 경로다.
+  - 등록은 한 번만 한다. 전에는 두 번 등록했다. 첫째는 `preparedFrame`이 아닐 때만 불렀고, 둘째는 v1 콜백 뒤에서 조건 없이 불렀다(같은 viewKey라 두 번째는 건너뜀). 첫째 자리에 조건 없이 남겼으므로 순서가 같다.
+  - 등록 위치 키를 유리 스택 전용으로 옮겼다: `RAIN_GLASS_STACK_DRAW_AT_SMOKE`(true) / `_TRACK`(false). v1 키(`RAIN_DYNAMIC_DROP_DRAW_AT_*`)와 기본값이 같고(main.smoke), 저장되지 않는 키다.
+  - v1 물방울 콜백에서 유리 스택 호출('Glass pre', V-D 배경, 'Glass post', V-D, E7)을 뺐다. v1 그리기 자체는 단계 2에서 지운다.
+  - 'post' 끝의 v1 전용 분기(v1이 준비한 프레임이면 fallback 원본을 버림)를 지웠다.
+  - `rainfx2Arbitrate`: v1을 늘 끈다. 전에는 RainFX2가 꺼지면(GLASS_RAINFX 숨김) `RAIN_ENABLED`가 되살아났다. 이제 그때는 비가 그려지지 않는다.
+- **화면:** RainFX2가 켜진 경로는 바뀌지 않는다(기록상 v1 준비가 한 번도 없었다). 바뀌는 것은 RainFX2를 끈 경우뿐이다(v1 비 → 비 없음).
+- 검증: lupa 컴파일 OK. 게임 확인 전이다(콕핏 / 외부 / 미러 화면 불변, Render Stats의 'Glass/stack pre / post'가 한 번씩).
+- **사용자(게임) 확인:** 화면이 그대로다. Render Stats 보고서(`cache/performance-report-2.md`, 밤 폭우 장면, 1080×608 → 3240×1823 DLSS):
+  - 유리 스택은 `RV main.smoke L16355`(glassFrame) 한 곳에서만 돈다. CPU 1.31 / GPU 1.75 ms이고, 그 안에 'Glass/stack pre'(0.34 / 0.10)와 'post'(0.52 / 0.66)가 한 번씩 있다.
+  - v1 물방울 콜백(`main.smoke L16748`)은 0.001 ms로 바로 돌아간다(RAIN_ENABLED off). 단계 2에서 지운다.
+  - 우리 몫에서 가장 큰 것은 RainFX2 sim(CPU 2.16 / GPU 1.93 ms)이다.

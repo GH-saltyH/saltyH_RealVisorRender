@@ -1098,6 +1098,10 @@ local cfg = scriptSettings:mapConfig({
         -- source, the track stage no longer mixes rain streaks in, so the
         -- smoke-stage workaround is not needed any more.
         RAIN_DYNAMIC_DROP_DRAW_AT_SMOKE_DEBUG = true,
+        -- LEGACY-1 (removal plan stage 1): the glass stack (visor layers, RainFX2, V-D, E7) has one driver, glassFrame,
+        -- registered at this stage (same defaults as the v1 drop keys above: main.smoke). Read at load.
+        RAIN_GLASS_STACK_DRAW_AT_SMOKE = true,
+        RAIN_GLASS_STACK_DRAW_AT_TRACK = false,
         -- Depth test off for drops. Rejected in game (2026-10-02): drops of
         -- overlapping visor parts showed through each other. Kept as a
         -- diagnostic toggle only (docs/RAINFX_IMPACT_SPLASH.md §6).
@@ -15865,10 +15869,6 @@ rainDynamicSceneCopyState.visorSceneStack = function(phase)
     vl.err=nil
     vl[phase=='pre' and 'preFrame' or 'postFrame']=ac.getSim().frame
     vl[phase=='pre' and 'preViewKey' or 'postViewKey']=viewKey
-    if phase=='post' and vl.fallbackSource and vl.fallbackSourceFrame~=ac.getSim().frame
-        and st.preparedFrame==ac.getSim().frame then
-        vl.fallbackSource:dispose();vl.fallbackSource=nil;vl.fallbackSourceFrame=nil
-    end
     return true
 end
 
@@ -15877,7 +15877,7 @@ end
 -- V-D0 WHOLE-VISOR DEFOCUS (docs/RAINFX_V2_TRAIL_REVIEW3.md sections 139-142, roadmap 8): after every visor layer and the
 -- depth writes (RainFX2 water depth, O1 claim), copy the composed HDR frame and redraw the GLASS_INT_FX pixels with an
 -- image-space gather (shaders/visorDefocus.hlsl): engine-DOF-like result, our thin-lens CoC (A, zf, gain), the INT rim lens
--- body excluded. Called at the end of both visor paths (glassFallback / RainFX2 and the legacy dynamic-drop path).
+-- body excluded. Called at the end of the visor path (glassFrame).
 rainDynamicSceneCopyState.visorDefocus = {}
 -- V-D0b (section 143): 'dynamic::depth' read from a Lua shader is the depth BEFORE the transparent stage -- the water
 -- depth pass / O1 claim (written in it) were invisible to V-D0 (game: only the opaque rubber band classified near). The visor
@@ -16213,7 +16213,7 @@ rainDynamicSceneCopyState.glassFallbackSource = function(viewKey,sim)
         vl.fallbackSourceFrame=sim.frame;vl.fallbackSourceViewKey=viewKey
     end
 end
-rainDynamicSceneCopyState.glassFallback = function()
+rainDynamicSceneCopyState.glassFrame = function()   -- LEGACY-1: was glassFallback
     local st=rainDynamicSceneCopyState;local r=cfg.RUNTIME;local sim=ac.getSim()
     if (st.offscreenCaptureActive or 0)>0 then return end
     if not initialized or not visor or activeEnableMode~=1 or not sim
@@ -16270,7 +16270,7 @@ rainDynamicSceneCopyState.glassFallback = function()
             local okE,errE=pcall(st.cachedOptics.drawDeferred,st.cachedOptics)
             if not okE then st.cachedOptics.error='Optics composite (after V-D): '..tostring(errE) end
         end)
-        if not ok then st.visorLayer.err='Glass fallback: '..tostring(err) end
+        if not ok then st.visorLayer.err='Glass frame: '..tostring(err) end
     end
     if r.RAIN_VISOR_LAYER_E1_SURFACE_TEST and st.e1SurfaceTest.viewKey~=viewKey then
         st.e1SurfaceDraw('slot');st.e1SurfaceDraw('final')
@@ -16331,13 +16331,10 @@ rainDynamicSceneCopyState.rainfx2Active=function()
     return core
 end
 rainDynamicSceneCopyState.rainfx2Arbitrate=function()
-    local st=rainDynamicSceneCopyState;local r=cfg.RUNTIME
-    local core=st.rainfx2Get()
-    if core and core:enabled() then
-        if r.RAIN_ENABLED then st.rainfx2LegacyWasOn=true;r.RAIN_ENABLED=false end
-    elseif st.rainfx2LegacyWasOn then
-        st.rainfx2LegacyWasOn=nil;r.RAIN_ENABLED=true
-    end
+    -- LEGACY-1: v1 is retired (removal plan). It is held off for good, also with RainFX2 off (GLASS_RAINFX hidden):
+    -- before, RAIN_ENABLED came back then. Stage 2 deletes the v1 code this flag still gates.
+    cfg.RUNTIME.RAIN_ENABLED=false
+    rainDynamicSceneCopyState.rainfx2Get()
 end
 render.onSceneReady(function()
     local st=rainDynamicSceneCopyState
@@ -16351,13 +16348,11 @@ end)
 ac.onRelease(function()
     if rainDynamicSceneCopyState.rainfx2 then rainDynamicSceneCopyState.rainfx2:dispose() end
 end)
-render.on(cfg.RUNTIME.RAIN_DYNAMIC_DROP_DRAW_AT_SMOKE_DEBUG and 'main.smoke'
-    or (cfg.RUNTIME.RAIN_DYNAMIC_DROP_DRAW_AT_TRACK and 'main.track.transparent' or 'main.root.transparent'),
-    function() -- registered before rain; on a prepared rain frame the normal stack owns ordering
-        if rainDynamicSceneCopyState.preparedFrame~=ac.getSim().frame then
-            rainDynamicSceneCopyState.glassFallback()
-        end
-    end)
+-- LEGACY-1: the one driver of the glass stack (was 'glassFallback', also re-registered after the v1 drop callback,
+-- which owned the stack on v1-prepared frames). Same registration position as before (first of the two).
+render.on(cfg.RUNTIME.RAIN_GLASS_STACK_DRAW_AT_SMOKE and 'main.smoke'
+    or (cfg.RUNTIME.RAIN_GLASS_STACK_DRAW_AT_TRACK and 'main.track.transparent' or 'main.root.transparent'),
+    function() rainDynamicSceneCopyState.glassFrame() end)
 
 -- Called inside the overlay GeometryShot transparent callback.
 rainDynamicSceneCopyState.visorLayerDraw = function(ov)
@@ -17320,13 +17315,7 @@ float4 main(PS_IN pin)
         ..rainDynamicSceneCopyState.surface.shader..dropMeshParams.shader
     rainDynamicSceneCopyState.lastDropMeshParams = dropMeshParams
     local dynamicDrawn = false
-    local sceneStackOk,sceneStackResult = pcall(rainDynamicSceneCopyState.measure,'Glass pre',rainDynamicSceneCopyState.visorSceneStack,'pre')
-    if not sceneStackOk then rainDynamicSceneCopyState.visorLayer.err='Glass pre: '..tostring(sceneStackResult) end
-    sceneStackOk=sceneStackOk and sceneStackResult~=false
-    if sceneStackOk then   -- V-D0b (section 143): difference-layer background, after 'pre'
-        local okB,errB=pcall(rainDynamicSceneCopyState.measure,'Glass/V-D background',rainDynamicSceneCopyState.visorDefocusCaptureBg,drawViewKey)
-        if not okB then rainDynamicSceneCopyState.visorDefocus.status='V-D0 background error: '..tostring(errB) end
-    end
+    -- LEGACY-1: the glass stack ('pre' / V-D background / 'post' / V-D / E7) is driven by glassFrame only
     if not cfg.RUNTIME.RAIN_DYNAMIC_DROP_DEPTH_OFF and not cfg.RUNTIME.RAIN_DYNAMIC_DROP_UV_DEBUG then
         rainDynamicSceneCopyState.measure('Rain occlusion',rainDynamicSceneCopyState.rainOcclusionUpdate)
         dropMeshParams.textures.txDynamicOcclusion=rainDynamicSceneCopyState.rainOcclusion
@@ -17349,12 +17338,6 @@ float4 main(PS_IN pin)
         local vd=rainDynamicSceneCopyState.visorDefocus;vd.afterBg=(vd.afterBg or 0)+1   -- section 179
         if not okColour then rainDynamicSceneCopyState.rainDrawError='Rain colour: '..tostring(colourResult) end
     end
-    -- s53: glass in front of the rain (GLASS_EXT band, GLASS_INT), before
-    -- the drop depth pass so the same-surface GLASS_EXT is not rejected.
-    if sceneStackOk then
-        local okPost, errPost = pcall(rainDynamicSceneCopyState.measure,'Glass post',rainDynamicSceneCopyState.visorSceneStack,'post')
-        if not okPost then rainDynamicSceneCopyState.visorLayer.err = tostring(errPost) end
-    end
     -- Depth occlusion pass (docs/RAINFX_IMPACT_SPLASH.md §7): same mesh and
     -- shader in depth-only mode (alpha 0 output, clipped where the visor is
     -- bare), so car glass drawn later cannot blend over the drops.
@@ -17374,15 +17357,6 @@ float4 main(PS_IN pin)
         dropMeshParams.values.gDynamicDropDepthOnly = 0.0
         render.setDepthMode(render.DepthMode.ReadOnly)
         render.setBlendMode(render.BlendMode.BlendAccurate)
-    end
-    -- V-D0 (section 142): whole-visor defocus, last on this path too
-    if sceneStackOk then
-        local okV,errV=pcall(rainDynamicSceneCopyState.measure,'Glass/V-D defocus',rainDynamicSceneCopyState.visorDefocusDraw,drawViewKey)
-        if not okV then rainDynamicSceneCopyState.visorDefocus.status='V-D0 error: '..tostring(errV) end
-        -- R-1' (TRAIL_REVIEW3 section 215): E7 reflection composite after V-D
-        local co=rainDynamicSceneCopyState.cachedOptics
-        local okE,errE=pcall(co.drawDeferred,co)
-        if not okE then co.error='Optics composite (after V-D): '..tostring(errE) end
     end
     if cfg.RUNTIME.RAIN_DYNAMIC_DROP_DRAW_AT_SMOKE_DEBUG
         and dynamicDrawn
@@ -17412,9 +17386,6 @@ float4 main(PS_IN pin)
         rainDynamicManualDrawLogged = true
     end
 end)
-render.on(cfg.RUNTIME.RAIN_DYNAMIC_DROP_DRAW_AT_SMOKE_DEBUG and 'main.smoke'
-    or (cfg.RUNTIME.RAIN_DYNAMIC_DROP_DRAW_AT_TRACK and 'main.track.transparent' or 'main.root.transparent'),
-    rainDynamicSceneCopyState.glassFallback)
 
 
 render.on('main.track.transparent', function()
