@@ -117,29 +117,6 @@ float3 rainLayerNormal(float3 n, float3 p, float2 uv)
     return dot(rn, rn) > 1e-12 ? normalize(rn) : n;
 }
 
-// s49 scene-shadow probe: a second copy of the visor housing is drawn IN
-// THE SCENE with a dark, unlit-ambient, spec-free material, so CSP lights
-// it with its real shadow maps (trees, buildings, car). Its HDR pixels are
-// copied at the drop stage (txLayerProbe: rgb HDR, a = linear depth m).
-// shadow = probe luminance / (albedo x sun luminance x N.L).
-float rainLayerProbeShadow(float2 posH, float3 n)
-{
-    if (gLayerProbeOn < 0.5)
-        return 1.0;
-    float nl = dot(n, gLayerLightDir);
-    if (nl < gLayerProbeMinNL)
-        return 1.0;                 // grazing / back-facing: no signal
-    float2 uv = saturate(posH * gLayerInvShotSize);
-    float4 p = txLayerProbe.SampleLevel(samLinearClamp, uv, 0.0);
-    if (p.a > gLayerProbeMaxDepth)
-        return 1.0;                 // not the probe (edge / jitter)
-    float lum = dot(p.rgb, float3(0.2126, 0.7152, 0.0722));
-    float expected = gLayerProbeAlbedo * gLayerSunHDRLum * nl
-        * gLayerProbeGain;
-    float s = saturate(lum / max(expected, 1e-5));
-    return lerp(1.0, s, saturate(gLayerProbeStrength));
-}
-
 float3 rainLayerAmbient(float3 n, float frameLum)
 {
     float up = saturate(n.y * 0.5 + 0.5);
@@ -187,6 +164,11 @@ float3 rainLayerReferenceHousing(PS_IN pin,float3 ng,float3 view,float frameLum,
     return max(result,0);
 }
 
+// LEGACY-4 (TRAIL_REVIEW3 section 265d): fxc gives a false X4000 'potentially uninitialized variable' on the housing
+// returns below once the s49 probe debug return ahead of them is gone (texture sampling inside the early-return branch;
+// no variable here is uninitialised). Silenced for this function only.
+#pragma warning(push)
+#pragma warning(disable : 4000)
 float4 rvLayerMain(PS_IN pin)   // O1 (docs/RAINFX_V2_TRAIL_REVIEW3.md section 89): the colour path; main() below wraps it
 {
     if(gLayerNativeOn>.5 && gLayerKind>.5) {
@@ -209,12 +191,9 @@ float4 rvLayerMain(PS_IN pin)   // O1 (docs/RAINFX_V2_TRAIL_REVIEW3.md section 8
         ? rainLayerSample(txLayerDiffuse, pin.Tex)
         : float4(gLayerColor, 1.0);
 
-    // s50: the scene-shadow probe is the only shadow source (s48 self-
-    // shadow and ray shadow removed to avoid conflicts).
-    float shadow = rainLayerProbeShadow(pin.PosH.xy, ng);
-    float3 sunL = gLayerSun * shadow;
-    if (gLayerProbeDebug > 0.5 && gLayerKind < 0.5)
-        return float4(shadow, shadow, shadow, 1.0);
+    // LEGACY-4 (TRAIL_REVIEW3 section 265d): the s49 scene-shadow probe (its copy came from the v1 drop stage) is
+    // gone. Its shadow was 1 whenever the probe was off (always, since v1 stopped copying it), so this is the same.
+    float3 sunL = gLayerSun;
 
     if (gLayerKind < 0.5)
     {
@@ -580,6 +559,8 @@ float4 rvLayerMain(PS_IN pin)   // O1 (docs/RAINFX_V2_TRAIL_REVIEW3.md section 8
     float3 outC = (gLayerHDR > 0.5 ? max(c, 0.0) : saturate(c)) * a + scat;
     return float4(gLayerHDR > 0.5 ? outC : saturate(outC), a);
 }
+
+#pragma warning(pop)
 
 // O1 DEPTH CLAIM (docs/RAINFX_V2_TRAIL_REVIEW3.md sections 87-89): CSP draws the car glass (windscreen + its water) after every
 // stage we can hook, and this layer writes no depth -> the windscreen water blended over the visor optics. Like the RainFX2 drop

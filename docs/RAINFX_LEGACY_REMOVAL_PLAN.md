@@ -83,6 +83,7 @@ RainFX2가 자리를 잡았으므로 옛 RainFX(v1) 경로를 깨끗하게 걷�
 - `newTrailUI`와 v1 탭을 지운다. P0(`probeCapture`, `rainOverlayHud`, `s282ProductUI`)를 지우고, `docs/runtime` / `docs/probes` / `docs/prototypes`에서 실행 코드 의존을 끊는다.
 - `r2GlassProbe`(D2)는 진단 가치가 남았는지 사용자 판단으로 정한다.
 - README의 "docs 일부는 실행 코드" 주의를 지운다.
+- **구현(2026-12-10, TRAIL_REVIEW3 §265d):** stage probe, s49 그림자 프로브(셰이더 포함), `RAIN_VISOR_OVERLAY` 제거. `runtime_dependencies.json` / `check_project.py` / `check_installation.py`를 실제 실행 파일 기준으로 다시 썼다. `r2GlassProbe`(D2)는 남김(사용자 판단 대기).
 
 ### 단계 5: 설정 / 문서 마무리
 

@@ -1,5 +1,11 @@
-"""Read-only critical installation/asset check. Not a full dependency packager."""
-import argparse,hashlib,json,re,sys
+"""Read-only critical installation/asset check. Not a full dependency packager.
+
+LEGACY-4 (TRAIL_REVIEW3 section 265d): the file list is the runtime set (docs/development/runtime_dependencies.json)
+plus the assets the app verifies at load. --check-hashes compares the KN5 and the RainFX boundary mask with
+texture/RAIN_GEOMETRY/surface.verify, the same contract rainfx2/surface.lua checks in game (the old s152 asset
+manifest of the P0 path is gone).
+"""
+import argparse,hashlib,json,sys
 from pathlib import Path
 
 SOURCE=Path(__file__).resolve().parents[2]
@@ -11,21 +17,13 @@ def digest(path):
 def main():
  p=argparse.ArgumentParser(description=__doc__)
  p.add_argument('--root',type=Path,default=SOURCE,help='App folder containing realvisor.lua')
- p.add_argument('--check-hashes',action='store_true',help='Verify the current installed s152 asset manifest and KN5')
+ p.add_argument('--check-hashes',action='store_true',help='Verify the KN5 and boundary mask against surface.verify')
  args=p.parse_args();root=args.root.resolve()
- required=['manifest.ini','realvisor.lua','icon.png','material_settings.lua','native_glass_state.lua','native_glass_occlusion.lua','visor_optics.lua',
-  'rainfx2/surface.lua','visor_stack.lua','rainfx2/init.lua',
-  'docs/prototypes/s152/s152_assets.lua','docs/prototypes/s152/s152_context.lua','docs/probes/s151/s151_engine_inputs.lua',
-  'docs/prototypes/s278/s278_graph.lua','docs/prototypes/s268/s268_producer.lua','docs/prototypes/s239/s239_packet.lua']
- # Check every current product module, including modules added after an old install.
- required+=['docs/runtime/s282/'+x.name for x in sorted((SOURCE/'docs/runtime/s282').glob('*.lua'))]
- model='visors/visor_lando_2025Champion_maxquality_diet_face.kn5';required.append(model)
- manifest=root/'docs/prototypes/s152/s152_assets.lua'
- expected={};modelHash=None
- if manifest.is_file():
-  text=manifest.read_text(encoding='utf-8-sig');expected=dict(re.findall(r'\["([^"]+)"\]\s*=\s*"([0-9a-f]{64})"',text))
-  m=re.search(r'modelHash="([0-9a-f]{64})"',text);modelHash=m[1]if m else None
-  required+=list(expected)
+ runtime=json.loads((SOURCE/'docs/development/runtime_dependencies.json').read_text(encoding='utf-8'))['files']
+ geo='texture/RAIN_GEOMETRY/';mask='texture/RAINFX_ObjNormal_BoundaryMask.dds'
+ model='visors/visor_lando_2025Champion_maxquality_diet_face.kn5'
+ required=['manifest.ini','icon.png',model,mask,'texture/GLASS/FX/atlas.verify']+runtime
+ required+=[geo+n for n in('du.dds','dv.dds','position.dds','surface_bounds.lua','spawn_sites.dds','surface.verify','spawn.verify')]
  missing=[]
  for name in sorted(set(required)):
   path=root/name
@@ -33,14 +31,17 @@ def main():
   elif path.stat().st_size==0:missing.append(name+' (empty)')
  mismatches=[];verified=0
  if args.check_hashes:
-  if not expected or not modelHash:mismatches.append('invalid/missing s152 hash manifest')
-  for name,sha in {**expected,**({model:modelHash}if modelHash else{})}.items():
-   f=root/name
-   if f.is_file():
-    if digest(f)!=sha:mismatches.append(name)
-    else:verified+=1
+  verify=root/geo/'surface.verify'
+  lines=verify.read_text(encoding='utf-8').splitlines()if verify.is_file()else[]
+  if len(lines)<3 or lines[2].strip()!='rain-surface-v2':mismatches.append('invalid/missing surface.verify')
+  else:
+   for name,sha in((model,lines[0].strip()),(mask,lines[1].strip())):
+    f=root/name
+    if f.is_file():
+     if digest(f)!=sha:mismatches.append(name)
+     else:verified+=1
  report=dict(root=str(root),criticalFilesChecked=len(set(required)),missingOrEmpty=missing,hashesRequested=args.check_hashes,hashesVerified=verified,hashMismatches=mismatches,
   passed=not missing and not mismatches,
-  limits='Critical files and installed asset manifest only; not a closed dependency inventory, release attestation, CSP execution or visual/FPS test. Copy complete runtime/prototypes/probes trees.')
+  limits='Runtime Lua set and verified assets only; not shaders, textures in general, CSP execution or a visual/FPS test.')
  print(json.dumps(report,ensure_ascii=False,indent=2));return 0 if report['passed']else 1
 if __name__=='__main__':sys.exit(main())

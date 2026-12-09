@@ -8247,3 +8247,34 @@ change, an anchor change (cameraConfigUpdate re-applies once when the anchor fli
   - 표면 검증 문구는 RainFX 탭 맨 위 'RainFX v2 (cell-gather): …'에 실패할 때만 나온다. 성공하면 'running'이 보인다.
   - 검증이 실패하면 sim이 첫 줄에서 돌아가 비가 전혀 그려지지 않는다(init.lua 941). 비가 그대로 그려졌으므로 `rainfx2/surface.lua`의 검증은 통과한 것이다.
   - 사용자 기록: 런타임 테스트 중 그 줄은 'asleep' 또는 'running'이었다. 둘 다 검증을 지난 뒤의 상태다.
+
+## 265d. 단계 4: UI / 진단 / P0 정리 (2026-12-10)
+
+- **지운 것(realvisor.lua 11.1k → 10.9k 줄):**
+  - stage probe 전체: `probeStages`, `probeCapture`, 로드 때 등록되던 콜백, 'Render stage probe' 팝업, 키 4개(`RAIN_DYNAMIC_STAGE_PROBE*`).
+  - s49 장면 그림자 프로브: `rainVisorLayer.hlsl`의 `rainLayerProbeShadow`, Lua 바인딩(`txLayerProbe`, `gLayerProbe*`, `gLayerSunHDRLum`), 키 7개(`RAIN_VISOR_LAYER_SHADOW_PROBE`, `_PROBE_*`), 그림자 캐스터 점검의 프로브 분기.
+    - 프로브 사본은 v1 물방울 단계에서 찍혔다. 그래서 단계 2 이후로는 늘 꺼져 있었다. 꺼져 있으면 shadow = 1이므로 화면은 같다.
+    - 사용자 `settings_mats.ini`의 `SHADOW_PROBE=0`, `PROBE_*` 항목은 읽히지 않는다.
+  - P1 포스트 오버레이 스위치 `RAIN_VISOR_OVERLAY`(s53부터 보관, 기본 false): 기본값과 가드 6곳을 지웠다. 바이저 레이어는 장면 스택(`RAIN_VISOR_SCENE_STACK`)만 본다.
+- **docs 실행 의존 끊기:**
+  - 실행 코드는 `docs/runtime`, `docs/prototypes`, `docs/probes`를 읽지 않는다. 남아 있던 연결(`s282ProductUI`)은 단계 2에서 지웠다. 트리 자체는 기록으로 두고, 단계 5에서 보관 여부를 정한다.
+  - `docs/development/runtime_dependencies.json`: P0 파일 목록 → 앱이 실제로 읽는 Lua 13개(realvisor, material_settings, native_glass_*, neck_diag, visor_optics, visor_stack, rainfx2/* 5개, optics_materials).
+  - `check_project.py`:
+    - s282 메뉴 예외와 docs/prototypes 단계 로더 검사를 지웠다. 대신 실행 파일이 `docs/(runtime|prototypes|probes)/`를 읽으면 실패한다.
+    - BOM 요구를 뺐다. realvisor.lua에는 BOM이 없어서 0.10.0에서 이미 실패하던 검사다. 줄바꿈 검사는 남겼다.
+    - 결과: 13개 파일 구문 OK, 통과.
+  - `check_installation.py`: 실행 Lua 목록과 로드 때 검증하는 자산(RAIN_GEOMETRY, 경계 마스크, atlas.verify, KN5)을 본다. `--check-hashes`는 KN5와 마스크를 `surface.verify`와 비교한다(게임 안 `rainfx2/surface.lua`와 같은 계약). 게임 폴더 기준 25개 파일, 해시 2개 일치, 통과.
+  - README: "docs 일부는 실행 코드" 주의를 실행 Lua 목록 안내로 바꿨다.
+- **남긴 것:**
+  - `r2GlassProbe`(D2, RainFX2 탭의 자기 유리 샷 미리보기): 계획대로 사용자 판단으로 남긴다. 체크를 켰을 때만 돈다.
+  - e1 진단 함수들(E1 source / primary UI 등): v1이나 P0가 아니라서 이번 범위가 아니다.
+  - `RV_TRACE`(단계 0 기록기): 앞으로의 정리에도 쓸 수 있어 남긴다.
+- **검증:**
+  - lupa 컴파일 OK.
+  - `check_rainfx2_shaders.py` OK. `check_visor_optics_shaders.py`는 §265b와 같다.
+  - 게임 확인 1차(사용자): 바이저 요소는 그대로 보였고, 남은 팝업 2개(DLSS 시머 테스트, 바이저 장면 스택)가 열렸다. 앱 로드 때 CSP가 `RAINFXVISORLAYER.hlsl(198,9)`, `(252,5)`에 `warning X4000: use of potentially uninitialized variable (rvLayerMain)`을 3번(변형 3개) 냈다.
+- **X4000 경고:**
+  - FXC로 같은 템플릿을 오프라인 컴파일해 재현했다. 수정 전(c8dbea8) 셰이더는 경고가 없다. 프로브 디버그 return(`if (gLayerProbeDebug > 0.5 && gLayerKind < 0.5) return …`)만 지워도 같은 두 줄에서 경고가 난다.
+  - 좁혀 보니 하우징 분기 안의 텍스처 샘플(`rainLayerSample` / `rainLayerTextureRepeat`)과 조기 return이 함께 있을 때 나는 FXC 허위 경고다. 초기화되지 않은 변수는 없다. `float3 c` 초기화, GetDimensions 출력 초기화, `[branch]`, 참조 하우징 조기 탈출 이동, 함수 분리로는 사라지지 않았다.
+  - 조치: `rvLayerMain`에만 `#pragma warning(push)` / `disable : 4000` / `pop`을 둔다. 다른 함수의 경고는 그대로 보인다.
+  - 기본, `LAYER_DEPTH_CLAIM`, `LAYER_VD_COVER` 세 변형 모두 경고 없이 컴파일된다(오프라인). 게임 확인 2차(사용자): 경고가 사라졌다.

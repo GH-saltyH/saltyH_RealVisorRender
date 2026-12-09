@@ -384,27 +384,12 @@ local cfg = scriptSettings:mapConfig({
         -- registered at this stage (main.smoke by default). Read at load.
         RAIN_GLASS_STACK_DRAW_AT_SMOKE = true,
         RAIN_GLASS_STACK_DRAW_AT_TRACK = false,
-        -- Stage probe (docs/RAINFX_STAGE_PROBE.md): copies the chosen scene
-        -- texture at every hookable render stage into small thumbnails, to
-        -- see what each stage already contains (car, clouds, transparents)
-        -- and in which order the stages run. Diagnostic only.
-        RAIN_DYNAMIC_STAGE_PROBE = false,
-        RAIN_DYNAMIC_STAGE_PROBE_SOURCE = 1,   -- 1 dynamic::hdr, 2 dynamic::screen, 3 dynamic::depth
-        RAIN_DYNAMIC_STAGE_PROBE_EXPOSURE = 1.0,
-        RAIN_DYNAMIC_STAGE_PROBE_WIDTH = 320,
-        -- P1 (docs/RAINFX_POST_OVERLAY.md): the visor layer is drawn ONLY as
-        -- a post overlay: in-scene draw off, the final frame (dynamic::screen
-        -- in the HUD callback, before our draw) is the refraction source,
-        -- shader in LDR mode, composite with ui.renderShader (alpha blend).
-        RAIN_VISOR_OVERLAY = false, -- s53: archived (scene stack is the path)
-        -- Visor layer V1 (docs/RAINFX_VISOR_LAYER.md): the visor KN5 parts
-        -- are hidden in the scene and drawn in the overlay with our shaders.
-        -- Housing opaque with depth, then glass back to front (coating,
-        -- rain, GLASS_EXT, GLASS_INT), premultiplied. Needs RAIN_VISOR_OVERLAY.
+        -- Visor layer V1 (docs/RAINFX_VISOR_LAYER.md): the visor KN5 parts are hidden in the scene and drawn by our
+        -- shaders. Housing opaque with depth, then glass back to front (coating, rain, GLASS_EXT, GLASS_INT).
+        -- LEGACY-4: the P1 post-overlay path (RAIN_VISOR_OVERLAY, archived since s53) is gone.
         RAIN_VISOR_LAYER = true,
-        -- s53 (docs/RAINFX_VISOR_LAYER.md §17): the visor stack is drawn IN
-        -- THE SCENE (drop callback), not in the overlay. Housing opaque with
-        -- depth, then glass back to front around the rain mesh. HDR output.
+        -- s53 (docs/RAINFX_VISOR_LAYER.md §17): the visor stack is drawn IN THE SCENE (glassFrame). Housing opaque
+        -- with depth, then glass back to front around the rain mesh. HDR output.
         RAIN_VISOR_SCENE_STACK = true,
         RAIN_VISOR_LAYER_SUN_HDR = 1.01,       -- x sim.lightColor (HDR) in the scene stack
         RAIN_VISOR_LAYER_AMBIENT = 0.83,      -- x frame-mean luminance (s45)
@@ -427,16 +412,6 @@ local cfg = scriptSettings:mapConfig({
         -- s48: interior hemisphere / opening light keep this much sky chroma
         -- (0 = neutral grey; s47 tinted the interior with the sky tone).
         RAIN_VISOR_LAYER_INTERIOR_SKY_CHROMA = 1.0,
-        -- s49 scene-shadow probe (docs/RAINFX_VISOR_LAYER.md §13): a second
-        -- KN5 instance, housing only, dark probe material, drawn in the
-        -- scene so CSP shadow maps (trees, poles, buildings) reach it.
-        RAIN_VISOR_LAYER_SHADOW_PROBE = false,
-        RAIN_VISOR_LAYER_PROBE_ALBEDO = 0.05,  -- ksDiffuse of the probe
-        RAIN_VISOR_LAYER_PROBE_GAIN = 1.0,     -- calibration of sun HDR
-        RAIN_VISOR_LAYER_PROBE_STRENGTH = 1.0,
-        RAIN_VISOR_LAYER_PROBE_MIN_NL = 0.12,
-        RAIN_VISOR_LAYER_PROBE_MAX_DEPTH = 0.35, -- m: farther = not the probe
-        RAIN_VISOR_LAYER_PROBE_DEBUG = false,
         RAIN_VISOR_LAYER_AMBIENT_MIP = 10.0,
         RAIN_VISOR_LAYER_SUN = 0.50,          -- x light colour (normalised)
         RAIN_VISOR_LAYER_GLASS_ALPHA = 0.00,  -- faint film of the glass layers
@@ -5030,7 +5005,7 @@ rainDynamicSceneCopyState.e1SurfaceUI = function()
     if r.RAIN_VISOR_LAYER_E1_SURFACE_TEST then
         local editor = rainDynamicSceneCopyState.visorLayerEditor(name)
         if not r.RAIN_VISOR_LAYER then ui.textWrapped('Blocked: visor layer is off')
-        elseif not r.RAIN_VISOR_OVERLAY and not r.RAIN_VISOR_SCENE_STACK then
+        elseif not r.RAIN_VISOR_SCENE_STACK then
             ui.textWrapped('Blocked: no visor rendering path enabled')
         elseif not editor or not editor.targetMesh or #editor.targetMesh == 0 then
             ui.textWrapped('Blocked: target mesh missing')
@@ -5365,8 +5340,7 @@ rainDynamicSceneCopyState.visorLayerDrawItem = function(item, ov)
     item.params = item.params or {
         mesh = e.targetMesh, transform = 'original', shader = shader,
         textures = { txLayerDiffuse = false, txLayerSource = false,
-            txLayerNormal = false, txLayerMaps = false, txLayerOutline = false, txLayerLens = false, txLayerRim = false, txLayerScratch = false, txLayerBand = false, txLayerBandUV = false,
-            txLayerProbe = false },
+            txLayerNormal = false, txLayerMaps = false, txLayerOutline = false, txLayerLens = false, txLayerRim = false, txLayerScratch = false, txLayerBand = false, txLayerBandUV = false },
         values = {},
     }
     local p = item.params
@@ -5525,19 +5499,7 @@ rainDynamicSceneCopyState.visorLayerDrawItem = function(item, ov)
     v.gLayerBandUnlitBrightness = r.RAIN_VISOR_LAYER_BAND_UNLIT_BRIGHTNESS
     v.gLayerBandAlphaMin = r.RAIN_VISOR_LAYER_BAND_ALPHA_MIN or 0.90
     v.gLayerBandSDF = r.RAIN_VISOR_LAYER_BAND_SDF == false and 0 or 1   -- BAND-SDF-1
-    local probeOn = not r.RAIN_VISOR_LAYER_NATIVE_HOUSING and not ov.internalSource and item.mat ~= nil
-        and r.RAIN_VISOR_LAYER_SHADOW_PROBE and vl.probeReady and vl.probeCanvas ~= nil
-    p.textures.txLayerProbe = probeOn and vl.probeCanvas or ov.src
-    v.gLayerProbeOn = probeOn and 1.0 or 0.0
-    v.gLayerInvShotSize = vec2(1.0 / math.max(ov.w or 1, 1), 1.0 / math.max(ov.h or 1, 1))
-    v.gLayerProbeAlbedo = r.RAIN_VISOR_LAYER_PROBE_ALBEDO
-    local lcH = sim and sim.lightColor or rgb(1, 1, 1)
-    v.gLayerSunHDRLum = 0.2126 * lcH.r + 0.7152 * lcH.g + 0.0722 * lcH.b
-    v.gLayerProbeGain = r.RAIN_VISOR_LAYER_PROBE_GAIN
-    v.gLayerProbeStrength = r.RAIN_VISOR_LAYER_PROBE_STRENGTH
-    v.gLayerProbeMinNL = r.RAIN_VISOR_LAYER_PROBE_MIN_NL
-    v.gLayerProbeMaxDepth = r.RAIN_VISOR_LAYER_PROBE_MAX_DEPTH
-    v.gLayerProbeDebug = (probeOn and r.RAIN_VISOR_LAYER_PROBE_DEBUG) and 1.0 or 0.0
+    v.gLayerInvShotSize = vec2(1.0 / math.max(ov.w or 1, 1), 1.0 / math.max(ov.h or 1, 1))   -- LEGACY-4: shadow probe gone
     render.setCullMode(item.two and render.CullMode.None
         or (r.RAIN_VISOR_LAYER_CULL_FLIP and render.CullMode.Front
             or render.CullMode.Back))
@@ -5654,11 +5616,6 @@ rainDynamicSceneCopyState.shadowCasterAudit = function()
                 list[#list+1]=string.format('%s %dk',name,math.floor(math.max(st.tris[name],0)/1000+.5))
             end
         end
-    end
-    local probe=rainDynamicSceneCopyState.visorLayer.probe
-    if probe then
-        local pm=probe:findMeshes('*')
-        for i=1,#pm do if pm:isCastingShadows(i) then pm:at(i):setShadows(false);off=off+1 end end
     end
     st.status=string.format('Shadow casters: %d mesh(es), %dk tris | %d off | %s',#list,math.floor(total/1000+.5),off,table.concat(list,', '))
 end
@@ -7292,7 +7249,7 @@ rainDynamicSceneCopyState.nativeGlassPrepare=function()
     if (st.offscreenCaptureActive or 0)>0 then return false end
     st.nativeGlassPreparedFrame=nil
     if not initialized or not visor or activeEnableMode~=1 or not sim
-        or not r.RAIN_VISOR_LAYER or not r.RAIN_VISOR_SCENE_STACK or r.RAIN_VISOR_OVERLAY then return false end
+        or not r.RAIN_VISOR_LAYER or not r.RAIN_VISOR_SCENE_STACK then return false end
     if not st.nativeGlass then
         local factory,err=st.loadRuntimeModule('native_glass_occlusion.lua')
         if not factory then st.visorLayer.err=err;return false end
@@ -7432,7 +7389,7 @@ end
 rainDynamicSceneCopyState.visorSceneStack = function(phase)
     local r = cfg.RUNTIME
     if rainDynamicSceneCopyState.eyeOutside then return end   -- 263c
-    if not r.RAIN_VISOR_SCENE_STACK or r.RAIN_VISOR_OVERLAY then return end
+    if not r.RAIN_VISOR_SCENE_STACK then return end
     local vl = rainDynamicSceneCopyState.visorLayer
     local viewKey=rainDynamicSceneCopyState.renderViewKey();if not viewKey then return false end
     if not vl.shader then
@@ -7942,7 +7899,7 @@ rainDynamicSceneCopyState.glassFrame = function()   -- LEGACY-1: was glassFallba
     local st=rainDynamicSceneCopyState;local r=cfg.RUNTIME;local sim=ac.getSim()
     if (st.offscreenCaptureActive or 0)>0 then return end
     if not initialized or not visor or activeEnableMode~=1 or not sim
-        or not r.RAIN_VISOR_LAYER or not r.RAIN_VISOR_SCENE_STACK or r.RAIN_VISOR_OVERLAY then return end
+        or not r.RAIN_VISOR_LAYER or not r.RAIN_VISOR_SCENE_STACK then return end
     local size=render.getRenderTargetSize()
     st.mainTargetWidth,st.mainTargetHeight=math.floor(size.x),math.floor(size.y)
     local viewKey=st.renderViewKey();if not viewKey then return end
@@ -8072,78 +8029,6 @@ end)
 render.on(cfg.RUNTIME.RAIN_GLASS_STACK_DRAW_AT_SMOKE and 'main.smoke'
     or (cfg.RUNTIME.RAIN_GLASS_STACK_DRAW_AT_TRACK and 'main.track.transparent' or 'main.root.transparent'),
     function() rainDynamicSceneCopyState.glassFrame() end)
-
--- Stage probe (docs/RAINFX_STAGE_PROBE.md). Registered before the drop
--- draw callback: inside the drop stage it captures the frame BEFORE drops.
-rainDynamicSceneCopyState.probeStages = {
-    'main.track.opaque', 'main.root.opaque', 'main.track.transparent',
-    'main.root.transparent', 'main.smoke',
-}
-rainDynamicSceneCopyState.probe = {}
-rainDynamicSceneCopyState.probeCapture = function(stage, inScene)
-    local st = rainDynamicSceneCopyState
-    local r = cfg.RUNTIME
-    if not r.RAIN_DYNAMIC_STAGE_PROBE then return end
-    local sim = ac.getSim()
-    local frame = sim and sim.frame or 0
-    if st.probeFrame ~= frame then
-        st.probeFrame, st.probeSeq = frame, 0
-    end
-    st.probeSeq = (st.probeSeq or 0) + 1
-    local p = st.probe[stage]
-    local w = math.max(64, math.floor(r.RAIN_DYNAMIC_STAGE_PROBE_WIDTH))
-    local src = r.RAIN_DYNAMIC_STAGE_PROBE_SOURCE
-    local aspect = sim and sim.windowHeight and sim.windowWidth
-        and sim.windowWidth > 0 and sim.windowHeight / sim.windowWidth or 0.5625
-    local h = math.max(36, math.floor(w * aspect))
-    if not p or p.w ~= w or p.h ~= h then
-        if p and p.canvas then p.canvas:dispose() end
-        p = { w = w, h = h, canvas = ui.ExtraCanvas(vec2(w, h), 1,
-            render.AntialiasingMode.None, render.TextureFormat.R8G8B8A8.UNorm) }
-        st.probe[stage] = p
-    end
-    local params = {
-        async = true,
-        textures = { txInput = src == 3 and 'dynamic::depth'
-            or (src == 2 and 'dynamic::screen' or 'dynamic::hdr') },
-        values = { gMode = src, gExposure = r.RAIN_DYNAMIC_STAGE_PROBE_EXPOSURE },
-        shader = [[
-            float4 main(PS_IN pin)
-            {
-                float4 c = txInput.SampleLevel(samLinearClamp, pin.Tex, 0.0);
-                if (gMode > 2.5)
-                {
-                    // Non-linear depth: far = black, near = white.
-                    float d = saturate((1.0 - c.r) * 50.0 * gExposure);
-                    return float4(d, d, d, 1.0);
-                }
-                float3 x = c.rgb * gExposure;
-                if (gMode < 1.5)
-                    x = sqrt(x / (1.0 + x));   // HDR -> displayable
-                return float4(saturate(x), 1.0);
-            }
-        ]]
-    }
-    local ok, res = pcall(function()
-        if inScene then return p.canvas:updateSceneWithShader(params) end
-        return p.canvas:updateWithShader(params)
-    end)
-    p.ok = ok and res ~= false
-    p.err = not ok and tostring(res) or nil
-    p.order, p.frame = st.probeSeq, frame
-end
--- Diagnostic capture must be registered before the rain draw for source order.
--- It is opt-in at Lua load; no probe callbacks run in the release default.
-if cfg.RUNTIME.RAIN_DYNAMIC_STAGE_PROBE then
-    for _, stage in ipairs(rainDynamicSceneCopyState.probeStages) do
-        render.on(stage, function()
-            rainDynamicSceneCopyState.probeCapture(stage, true)
-        end)
-    end
-    render.onSceneReady(function()
-        rainDynamicSceneCopyState.probeCapture('sceneReady (prev frame)', false)
-    end)
-end
 
 ------------------------------------------------------------
 -- Initialize
@@ -9716,8 +9601,7 @@ function script.update(dt)
     -- Hide native DUMMY sheets before engine render-list/shadow preparation,
     -- independently of whether cached optics is enabled. Explicit draws scope
     -- visibility to their callback and restore this hidden state afterward.
-    local customStack=cfg.RUNTIME.RAIN_VISOR_LAYER and (cfg.RUNTIME.RAIN_VISOR_OVERLAY
-        or cfg.RUNTIME.RAIN_VISOR_SCENE_STACK)
+    local customStack=cfg.RUNTIME.RAIN_VISOR_LAYER and cfg.RUNTIME.RAIN_VISOR_SCENE_STACK
     rainDynamicSceneCopyState.visorLayerSceneHide(customStack or false)
     local state=rainDynamicSceneCopyState
     state.nativeGlassState=state.nativeGlassState or dofile(appFolder..'/native_glass_state.lua')({
@@ -10259,43 +10143,6 @@ rainDynamicSceneCopyState.rainUIPanels['visor_stack'] = function()
             local vl = rainDynamicSceneCopyState.visorLayer
             ui.text('stack: ' .. tostring(vl.status) .. (vl.err and ('  err ' .. vl.err) or ''))
             ui.text('Per-mesh parameters: KN5 tab -> "Click to Edit" on a *_OVERLAY mesh.')
-        end
-        ui.separator()
-end
-
-rainDynamicSceneCopyState.rainUIPanels['stage'] = function()
-    local tfSlider = rainDynamicSceneCopyState.rainUISlider
-    local tfCheck = rainDynamicSceneCopyState.rainUICheck
-        ui.text('Stage probe (RAINFX_STAGE_PROBE.md)')
-        tfCheck('Stage probe: capture every render stage (Lua reload)', 'RAIN_DYNAMIC_STAGE_PROBE')
-        if cfg.RUNTIME.RAIN_DYNAMIC_STAGE_PROBE then
-            local value, changed = ui.slider('Probe source (1 hdr, 2 screen, 3 depth)',
-                cfg.RUNTIME.RAIN_DYNAMIC_STAGE_PROBE_SOURCE, 1, 3, '%.0f')
-            if changed then cfg.RUNTIME.RAIN_DYNAMIC_STAGE_PROBE_SOURCE = math.floor(value + 0.5) end
-            tfSlider('Probe exposure', 'RAIN_DYNAMIC_STAGE_PROBE_EXPOSURE', 0.05, 8.0, '%.2f')
-            tfSlider('Probe width (px)', 'RAIN_DYNAMIC_STAGE_PROBE_WIDTH', 128, 640, '%.0f')
-            local st = rainDynamicSceneCopyState
-            local names = { 'sceneReady (prev frame)' }
-            for _, n in ipairs(st.probeStages) do names[#names + 1] = n end
-            local drawStage = cfg.RUNTIME.RAIN_GLASS_STACK_DRAW_AT_SMOKE and 'main.smoke'
-                or (cfg.RUNTIME.RAIN_GLASS_STACK_DRAW_AT_TRACK and 'main.track.transparent'
-                    or 'main.root.transparent')
-            local col = 0
-            for _, n in ipairs(names) do
-                local p = st.probe[n]
-                ui.beginGroup()
-                ui.text(string.format('%s%s', n, n == drawStage and '  [drops drawn here]' or ''))
-                if p then
-                    ui.text(string.format('order %s  frame %s  %s', tostring(p.order),
-                        tostring(p.frame), p.ok and 'ok' or ('FAIL ' .. tostring(p.err or 'pending'))))
-                    ui.image(p.canvas, vec2(p.w, p.h))
-                else
-                    ui.text('not called yet')
-                end
-                ui.endGroup()
-                col = col + 1
-                if col % 2 == 1 then ui.sameLine() end
-            end
         end
         ui.separator()
 end
@@ -11019,8 +10866,6 @@ function windowMain(dt)
     rainDynamicSceneCopyState.rainUIGroup('DLSS shimmer tests', 'depth')
     ui.nextColumn()
     rainDynamicSceneCopyState.rainUIGroup('Visor scene stack', 'visor_stack')
-    ui.nextColumn()
-    rainDynamicSceneCopyState.rainUIGroup('Render stage probe', 'stage')
     ui.nextColumn()
     ui.columns(1)
 

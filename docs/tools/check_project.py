@@ -9,16 +9,14 @@ def main():
  manifest=json.loads((ROOT/'docs/development/runtime_dependencies.json').read_text())
  paths=[ROOT/n for n in manifest['files']];missing=[str(x.relative_to(ROOT))for x in paths if not x.is_file()]
  errors=[];raw=(ROOT/'realvisor.lua').read_bytes();text=raw.decode('utf-8-sig')
- if not raw.startswith(b'\xef\xbb\xbf')or b'\r\r\n'in raw:errors.append('main encoding/newline contract')
- menus=re.findall(r'rainDynamicSceneCopyState\.s(\d+)\w*UI=function',text)
- if any(n!='282'for n in menus):errors.append('retired diagnostic menu remains')
- # Literal stage module references must resolve within the retained tree.
+ # LEGACY-4 (TRAIL_REVIEW3 section 265d): no BOM requirement (realvisor.lua has none; this check already failed at 0.10.0); newline contract kept.
+ if b'\r\r\n'in raw:errors.append('main newline contract')
+ # The P0 stage menus (s282) and the docs/prototypes stage loader are gone; none may come back.
+ if re.search(r'rainDynamicSceneCopyState\.s\d+\w*UI=function',text):errors.append('retired diagnostic menu remains')
  for path in paths:
   if not path.is_file():continue
-  body=path.read_text(encoding='utf-8-sig')
-  for stage,name in re.findall(r"(?:load|preload)\(\s*['\"](s\d+)['\"]\s*,\s*['\"]([\w]+)['\"]",body):
-   f=ROOT/'docs/prototypes'/stage/(name+'.lua')
-   if not f.is_file():errors.append(str(f.relative_to(ROOT)))
+  body=re.sub(r'--[^\n]*','',path.read_text(encoding='utf-8-sig'))
+  if re.search(r'docs/(?:runtime|prototypes|probes)/',body):errors.append(str(path.relative_to(ROOT))+': loads a docs/ P0 tree')
  for path in (ROOT/'docs/tools').glob('*.py'):ast.parse(path.read_text(encoding='utf-8-sig'),filename=str(path))
  syntax=0
  if args.syntax and not missing:

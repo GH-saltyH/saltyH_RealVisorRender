@@ -85,7 +85,7 @@ Assetto Corsa(CSP)용 Lua 앱이다. 운전자 시점의 헬멧 바이저를 KN5
 - **앱 경로:** `<Assetto Corsa>/apps/lua/RealVisor/`. 진입 파일은 `realvisor.lua`, 설정은 `settings_mats.ini`다.
 - **CSP:** lights-patch 0.3.1-preview2 이상에서 개발했다. 셰이더 오류는 조용히 실패하므로 `Documents/Assetto Corsa/logs/custom_shaders_patch.log`를 본다.
 - **기본 KN5:** Git의 `visors/` 분할 RAR에서 압축을 푼다. `.kn5`는 `.gitignore` 대상이라 clone만으로는 없다.
-- **함께 배포할 실행 파일:** `docs/runtime`, `docs/prototypes`, `docs/probes`의 일부는 실제 실행 코드다(이전 P0 경로). 앱과 함께 둔다.
+- **실행 파일:** 앱이 읽는 Lua 파일은 `docs/development/runtime_dependencies.json`에 있다. `docs/` 아래는 실행에 필요 없다(옛 P0 경로는 옛 RainFX 정리 단계 4, TRAIL_REVIEW3 §265d에서 끊었다).
 - **설치 산출물:** `Release/`는 현재 소스와 같다고 보장하지 않는다.
 - **설치 불필요:** `lights-patch-*`, 외부 셰이더 소스, 영상, 실험 산출물은 설치에 필요 없다.
 - **라이선스:** 저장소의 MIT 라이선스는 외부 CSP 바이너리나 제3자 자산의 재배포 권리를 대신하지 않는다.
@@ -96,7 +96,7 @@ Assetto Corsa(CSP)용 Lua 앱이다. 운전자 시점의 헬멧 바이저를 KN5
 python docs/tools/check_installation.py --root 'D:/Games/Assetto Corsa/apps/lua/RealVisor' --check-hashes
 ```
 
-이 검사는 핵심 파일과 물리 자산 manifest만 본다. 게임 동작, 화면 품질, FPS를 보증하지 않는다.
+이 검사는 실행 Lua 파일과 로드 때 검증하는 자산만 본다. `--check-hashes`는 KN5와 경계 마스크를 `texture/RAIN_GEOMETRY/surface.verify`와 비교한다. 게임 동작, 화면 품질, FPS를 보증하지 않는다.
 
 ## 문서
 
@@ -104,7 +104,7 @@ python docs/tools/check_installation.py --root 'D:/Games/Assetto Corsa/apps/lua/
 |---|---|
 | 버전과 기준 커밋 | [개발 버전 이력](docs/VERSION_HISTORY.md) |
 | 기능 목록, 남은 작업, 점검 사항 | [기능 목록과 남은 작업 검토](docs/RAINFX_V2_FEATURES_AND_PLAN.md) |
-| 0.7.5 이후 전체 작업 기록(§1–265c) | [TRAIL_REVIEW3](docs/RAINFX_V2_TRAIL_REVIEW3.md) |
+| 0.7.5 이후 전체 작업 기록(§1–265d) | [TRAIL_REVIEW3](docs/RAINFX_V2_TRAIL_REVIEW3.md) |
 | 물방울 외형 채택 상태와 빗물 로드맵 | [DROP_LOOK_STATE](docs/RAINFX_V2_DROP_LOOK_STATE.md) |
 | 고스트 모델 조사 | [GHOST_MODEL_STUDY](docs/RAINFX_V2_GHOST_MODEL_STUDY.md) |
 | 성능 측정과 지침 | [PERF](docs/RAINFX_V2_PERF.md), [PERF_GUIDELINES](docs/RAINFX_V2_PERF_GUIDELINES.md) |
