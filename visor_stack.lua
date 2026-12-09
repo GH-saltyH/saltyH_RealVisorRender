@@ -13,7 +13,15 @@ return function(d)
         {name='Iridium blue',tint={.45,.45,.45},mirrorOut={.10,.16,.34},mirrorIn={.05,.06,.08}},
         {name='Iridium gold',tint={.45,.45,.45},mirrorOut={.38,.28,.10},mirrorIn={.08,.07,.05}},
         {name='User RGB',user=true},
+        -- section 263: appended (saved indices stay valid). ext = exterior-only extras (GLASS_EXT_MRR tint pass): a mirror
+        -- gradient top -> bottom along the visor's v; the stack LUT (first person) uses mirrorOut (the mean).
+        {name='Iridium red',tint={.28,.22,.22},mirrorOut={.34,.08,.12},mirrorIn={.06,.04,.04}},
+        {name='Golden rose',tint={.38,.30,.26},mirrorOut={.42,.24,.15},mirrorIn={.07,.06,.05},
+            ext={top={.48,.34,.10},bottom={.40,.13,.20}}},
+        {name='Clear tone (blue)',tint={.86,.90,.97}},
     }
+    -- Config tab order (UX): clear first, then light -> dark, then mirrors, user last
+    M.ORDER={1,9,2,3,4,7,5,8,6}
     local K='RAIN_VISOR_OPTICS_STACK_'
     function M.presetIndex() return math.max(1,math.min(#M.PRESETS,math.floor((r[K..'PRESET'] or 1)+.5))) end
     function M.coated() return M.presetIndex()>1 end
@@ -22,9 +30,37 @@ return function(d)
         if p.user then
             return {tint={r[K..'TINT_R'] or .5,r[K..'TINT_G'] or .5,r[K..'TINT_B'] or .5},
                 mirrorOut=(r[K..'MIRROR'] or 0)>0 and {r[K..'MIRROR_R'] or .2,r[K..'MIRROR_G'] or .2,r[K..'MIRROR_B'] or .2} or nil,
-                mirrorIn=(r[K..'MIRROR'] or 0)>0 and {r[K..'MIRROR_IN'] or .06,r[K..'MIRROR_IN'] or .06,r[K..'MIRROR_IN'] or .06} or nil}
+                mirrorIn=(r[K..'MIRROR'] or 0)>0 and {r[K..'MIRROR_IN'] or .06,r[K..'MIRROR_IN'] or .06,r[K..'MIRROR_IN'] or .06} or nil,
+                ext=(r[K..'MIRROR'] or 0)>0 and (r[K..'MIRROR_GRAD'] or 0)>0 and {
+                    top={r[K..'MIRROR_R'] or .2,r[K..'MIRROR_G'] or .2,r[K..'MIRROR_B'] or .2},
+                    bottom={r[K..'MIRROR2_R'] or .2,r[K..'MIRROR2_G'] or .2,r[K..'MIRROR2_B'] or .2}} or nil}
         end
         return p
+    end
+    M.preset=preset
+    -- section 263: exterior view (GLASS_EXT_MRR tint pass). tint = body T at normal incidence (RGB), top / bottom = outer
+    -- mirror reflectance at normal incidence (RGB; no coating -> the bare PC surface). nil = clear (pass skipped).
+    -- 264: always = the clear visor too (the native EXT glass is cleared to alpha 0 outside; the pass owns its look).
+    function M.exterior(always)
+        if not always and not M.coated() then return nil end
+        local p=preset();local n=r[K..'PC_N'] or 1.586;local t=r[K..'PC_T'] or .98
+        local f=((n-1)/(n+1))^2
+        local bare={f,f,f}
+        local tint=p.tint or {1,1,1}
+        local top=p.ext and p.ext.top or p.mirrorOut or bare
+        local bottom=p.ext and p.ext.bottom or top
+        return {tint={t*tint[1],t*tint[2],t*tint[3]},top=top,bottom=bottom,bare=f,n=n}
+    end
+    -- swatch colour for the Config tab: the mirror (as seen from outside) if any, else the tint
+    function M.swatch(i)
+        local p=M.PRESETS[i]
+        if p.user then p=preset() end
+        local c=p.ext and {(p.ext.top[1]+p.ext.bottom[1])*.5,(p.ext.top[2]+p.ext.bottom[2])*.5,(p.ext.top[3]+p.ext.bottom[3])*.5}
+            or p.mirrorOut or p.tint
+        if not c then return rgbm(.85,.88,.9,.35) end
+        local m=math.max(c[1],c[2],c[3],1e-3)
+        local k=p.mirrorOut and 1/m or 1
+        return rgbm(c[1]*k,c[2]*k,c[3]*k,1)
     end
     -- layer list, eye -> outside. kind 1 interface (to index n), 2 absorber (a = normal T), 3 coating (a = R in, b = R out)
     function M.layers(coat)

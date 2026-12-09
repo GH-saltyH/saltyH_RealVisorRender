@@ -2,7 +2,7 @@
 
 Assetto Corsa(CSP)용 Lua 앱이다. 운전자 시점의 헬멧 바이저를 KN5 메시로 그리고, 그 위에 GPU 빗물 시뮬레이션(RainFX2)과 바이저 광학을 더한다. 바이저 광학은 디포커스, 내부 반사상, 고스트, 코팅 / 스크래치, 테두리 렌즈를 포함한다.
 
-- **버전:** 0.9.0 (2026-12-09). 버전별 내용과 기준 커밋은 [개발 버전 이력](docs/VERSION_HISTORY.md)에 있다.
+- **버전:** 0.10.0 (2026-12-10). 버전별 내용과 기준 커밋은 [개발 버전 이력](docs/VERSION_HISTORY.md)에 있다.
 - **목표:** 실제 헬멧 캠 / 바이저 레퍼런스에 맞는 장면이다. 물리 크기 / 질량과 표현용 배율을 분리하고, 눈(먼 초점, 동공)으로 보는 광학을 기준으로 삼는다. 수치 검사 통과와 화면 품질 통과는 따로 판정한다.
 - **기준 상태:** 투명 바이저가 기준이고 틴트는 동적으로 바뀐다.
 
@@ -104,7 +104,7 @@ python docs/tools/check_installation.py --root 'D:/Games/Assetto Corsa/apps/lua/
 |---|---|
 | 버전과 기준 커밋 | [개발 버전 이력](docs/VERSION_HISTORY.md) |
 | 기능 목록, 남은 작업, 점검 사항 | [기능 목록과 남은 작업 검토](docs/RAINFX_V2_FEATURES_AND_PLAN.md) |
-| 0.7.5 이후 전체 작업 기록(§1–262) | [TRAIL_REVIEW3](docs/RAINFX_V2_TRAIL_REVIEW3.md) |
+| 0.7.5 이후 전체 작업 기록(§1–264) | [TRAIL_REVIEW3](docs/RAINFX_V2_TRAIL_REVIEW3.md) |
 | 물방울 외형 채택 상태와 빗물 로드맵 | [DROP_LOOK_STATE](docs/RAINFX_V2_DROP_LOOK_STATE.md) |
 | 고스트 모델 조사 | [GHOST_MODEL_STUDY](docs/RAINFX_V2_GHOST_MODEL_STUDY.md) |
 | 성능 측정과 지침 | [PERF](docs/RAINFX_V2_PERF.md), [PERF_GUIDELINES](docs/RAINFX_V2_PERF_GUIDELINES.md) |

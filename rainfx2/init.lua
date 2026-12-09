@@ -1395,7 +1395,10 @@ function R2:prepareSource(src)
   v.gR2CompressK = self.p.compressK or 0.01
   v.gR2Near = near
   v.gR2Far = math.max(sim.cameraClipFar or 5000, near + 1)
-  v.gR2HousingM = p.housingM
+  -- 263e: eye outside the visor (RealVisor external cameras) -> no housing removal at all (H-mask nor depth floor): the
+  -- housing is behind the visor, not between the eye and the water
+  local outside = self.ctx.eyeOutside and self.ctx.eyeOutside()
+  v.gR2HousingM = outside and 0 or p.housingM
   -- H-mask (docs/RAINFX_V2_TRAIL_REVIEW3.md section 59): housing-only coverage shot from realvisor.lua (nil -> depth rule only)
   local hm, hmStatus, hmSize = nil, nil, nil
   if p.housingMask ~= false and self.ctx.housingMask then hm, hmStatus, hmSize = self.ctx.housingMask() end

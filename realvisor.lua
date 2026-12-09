@@ -1,9 +1,9 @@
-﻿------------------------------------------------------------
+------------------------------------------------------------
 -- Real Visor Overlay
 local strDisplayName = 'Real Visor Overlay'
 local strAppNameInternal = 'RealVisor'
--- Version: 0.9.0
-local strVersion= '0.9.0'
+-- Version: 0.10.0
+local strVersion= '0.10.0'
 local appNameDebug = '[RealVisor_v' .. strVersion .. ']'
 
 ------------------------------------------------------------
@@ -1273,6 +1273,41 @@ local cfg = scriptSettings:mapConfig({
         RAIN_VISOR_OPTICS_STACK_MIRROR_G = 0.2,
         RAIN_VISOR_OPTICS_STACK_MIRROR_B = 0.2,
         RAIN_VISOR_OPTICS_STACK_MIRROR_IN = 0.06,
+        -- section 263: Config tab tint (LAST = preset restored by 'Tinted visor'), user gradient, exterior tint pass
+        RAIN_VISOR_OPTICS_STACK_LAST = 3,
+        RAIN_VISOR_OPTICS_STACK_MIRROR_GRAD = 0,
+        RAIN_VISOR_OPTICS_STACK_MIRROR2_R = 0.2,
+        RAIN_VISOR_OPTICS_STACK_MIRROR2_G = 0.08,
+        RAIN_VISOR_OPTICS_STACK_MIRROR2_B = 0.12,
+        RAIN_VISOR_DESIGN = 'default',
+        RAIN_VISOR_OPTICS_TINT_EXT = true,
+        RAIN_VISOR_OPTICS_TINT_EXT_AMOUNT = 1.0,
+        RAIN_VISOR_OPTICS_TINT_EXT_GAIN = 1.0,
+        RAIN_VISOR_OPTICS_TINT_EXT_MIP = 0.5,
+        RAIN_VISOR_OPTICS_TINT_EXT_NATIVE_SUB = 1.0,
+        RAIN_VISOR_OPTICS_TINT_EXT_CLEAR_T = 1.0,
+        -- 263f: GLASS_EXT_MRR UVs are NEGATIVE (v -0.975 top .. -0.017 bottom edge, read from the KN5; the band takes the
+        -- top ~20 %). Renamed keys so the old 0 / 1 saved in settings_mats.ini do not override the new range.
+        RAIN_VISOR_OPTICS_TINT_EXT_GRAD_TOP_V = -0.78,
+        RAIN_VISOR_OPTICS_TINT_EXT_GRAD_BOTTOM_V = -0.05,
+        RAIN_VISOR_OPTICS_TINT_EXT_NORMAL_SIGN = 1,
+        RAIN_VISOR_OPTICS_TINT_EXT_USE_BAND = true,
+        RAIN_VISOR_OPTICS_TINT_EXT_DEBUG = false,
+        RAIN_VISOR_OPTICS_TINT_EXT_DEPTH_OFF = false,
+        RAIN_VISOR_OPTICS_TINT_EXT_PUSH = 0.0,
+        -- section 264: exterior glass look for every preset (clear included) + clean *_MRR surfaces (outside only)
+        RAIN_VISOR_OPTICS_MRR_CLEAN = true,              -- texture/GLASS/MRR swaps (COAT / INT / EXT)
+        RAIN_VISOR_OPTICS_MRR_CLEAN_COCKPIT = true,      -- 264a: also in the cockpit (car mirrors); false = outside only
+        RAIN_VISOR_OPTICS_TINT_EXT_PATH_K = 2.0,         -- through-view transmission: in and back out (2) / single (1)
+        RAIN_VISOR_OPTICS_TINT_EXT_SHADE = 0.55,         -- the helmet shell's shade on the interior seen from outside
+        RAIN_VISOR_OPTICS_TINT_EXT_NATIVE_SUB_CLEAR = 0.0,   -- native reflection to subtract under the clear EXT texture
+        RAIN_VISOR_OPTICS_TINT_EXT_SUN_GAIN = 1.0,
+        RAIN_VISOR_OPTICS_TINT_EXT_SUN_EXP = 600.0,
+        RAIN_VISOR_OPTICS_MRR_INT_SPEC = 0.6,            -- GLASS_INT_MRR gloss outside (shows the riser normal)
+        RAIN_VISOR_OPTICS_MRR_INT_SPEC_EXP = 300.0,
+        RAIN_VISOR_OPTICS_MRR_INT_FRESNEL_MAX = 0.3,
+        RAIN_VISOR_OPTICS_EYE_GATE = true,       -- 263c: eye stack only with the eye inside the visor
+        RAIN_VISOR_OPTICS_EYE_INSIDE_M = 0.3,
         RAIN_VISOR_OPTICS_STACK_TRANSMIT = true,
         RAIN_VISOR_OPTICS_EXTERIOR = true,        -- R-3 (section 227): exterior in the escaping reflected rays
         RAIN_VISOR_OPTICS_EXTERIOR_GAIN = 1.0,
@@ -13218,6 +13253,7 @@ rainDynamicSceneCopyState.visorLayerParamUI = function(editor, item)
         ck('Top band responds to external light', 'RAIN_VISOR_LAYER_BAND_EXTERNAL_LIGHT')
         sl('Top band brightness with external light off', 'RAIN_VISOR_LAYER_BAND_UNLIT_BRIGHTNESS', 0.0, 1.0, '%.3f')
         sl('Top band starts at texture alpha', 'RAIN_VISOR_LAYER_BAND_ALPHA_MIN', 0.0, 0.99, '%.2f')
+        rainDynamicSceneCopyState.tintExtDevUI(sl, ck)   -- section 263
     elseif item.kind == 2 then
         sl('Glass film alpha (shared by coating / inner glass)', 'RAIN_VISOR_LAYER_GLASS_ALPHA', 0.0, 0.5, '%.3f')
         ui.separator()
@@ -14931,6 +14967,7 @@ rainDynamicSceneCopyState.r2HousingMaskUpdate = function()
     local st=rainDynamicSceneCopyState.r2HousingMask
     local core=rainDynamicSceneCopyState.rainfx2Active and rainDynamicSceneCopyState.rainfx2Active()
     if not core or (core.p and core.p.housingMask==false) then st.ready=false;return end
+    if rainDynamicSceneCopyState.eyeOutside then return end   -- 263e: not used from outside; the shot waits (kept)
     if core.drySkipDraw and core:drySkipDraw() then return end   -- D3 (section 205): asleep, no RainFX2 draw -> the shot waits (kept)
     local sim=ac.getSim()
     if not sim or not axisRollNode then st.ready=false;return end
@@ -15627,6 +15664,7 @@ rainDynamicSceneCopyState.visorLayerCoverDraw = function()
 end
 rainDynamicSceneCopyState.visorSceneStack = function(phase)
     local r = cfg.RUNTIME
+    if rainDynamicSceneCopyState.eyeOutside then return end   -- 263c
     if not r.RAIN_VISOR_SCENE_STACK or r.RAIN_VISOR_OVERLAY then return end
     local vl = rainDynamicSceneCopyState.visorLayer
     local viewKey=rainDynamicSceneCopyState.renderViewKey();if not viewKey then return false end
@@ -16118,6 +16156,26 @@ rainDynamicSceneCopyState.visorDefocusDraw = function(viewKey)
         srcNote,gDrawn,nCover,water,v.gVDCoverMode>0 and 'real coverage' or 'estimated coverage',
         v.gVDApertureMM,v.gVDFocusM,v.gVDGain,v.gVDMaxPx,v.gVDTaps,v.gVDFocalPx))
 end
+-- Rain-off/pending glass (and 263d the outside view) gets a stable copy of the current frame (+ mips), once per view.
+rainDynamicSceneCopyState.glassFallbackSource = function(viewKey,sim)
+    local st=rainDynamicSceneCopyState
+    local vl=st.visorLayer
+    if vl.fallbackSourceViewKey~=viewKey then
+        local w,h=st.mainTargetWidth,st.mainTargetHeight
+        if not vl.fallbackSource or vl.fallbackW~=w or vl.fallbackH~=h then
+            if vl.fallbackSource then vl.fallbackSource:dispose() end
+            vl.fallbackSource=ui.ExtraCanvas(vec2(w,h),math.floor(math.log(math.max(w,h))/math.log(2))+1,
+                render.AntialiasingMode.None,render.TextureFormat.R16G16B16A16.Float)
+            vl.fallbackSource:setName('Glass rain-off/pending source')
+            vl.fallbackW,vl.fallbackH=w,h
+        end
+        -- PERF-6 probe: profiling-only Render Stats entries (st.measure is a plain call when profiling is off)
+        if st.measure('Glass/fallback copy+mips',function()
+            return vl.fallbackSource:copyFrom('dynamic::hdr')~=false and vl.fallbackSource:mipsUpdate()~=false
+        end)==false then error('Glass source pending') end
+        vl.fallbackSourceFrame=sim.frame;vl.fallbackSourceViewKey=viewKey
+    end
+end
 rainDynamicSceneCopyState.glassFallback = function()
     local st=rainDynamicSceneCopyState;local r=cfg.RUNTIME;local sim=ac.getSim()
     if (st.offscreenCaptureActive or 0)>0 then return end
@@ -16126,26 +16184,33 @@ rainDynamicSceneCopyState.glassFallback = function()
     local size=render.getRenderTargetSize()
     st.mainTargetWidth,st.mainTargetHeight=math.floor(size.x),math.floor(size.y)
     local viewKey=st.renderViewKey();if not viewKey then return end
+    -- 263d: eye outside the visor -> no eye stack (263c), but the rain on the visor stays: exterior tint first (the drops
+    -- refract the tinted visor behind them), then the frame copy and RainFX2 colour + depth. Once per view.
+    if st.eyeOutside then
+        local vl=st.visorLayer
+        if vl.outsideViewKey==viewKey then return end
+        vl.outsideViewKey=viewKey
+        local okT,errT=pcall(st.tintExtDraw,false)
+        if not okT then st.tintExt.status='error: '..tostring(errT) end
+        st.tintExt.viewKey=viewKey
+        local rfx2=st.rainfx2Active()
+        if not rfx2 then return end
+        local ok,err=pcall(function()
+            st.glassFallbackSource(viewKey,sim)
+            local okR,errR=pcall(render.measure,'RainFX2 draw',rfx2.draw,rfx2,vl.fallbackSource,viewKey,false)
+            if not okR then rfx2.err='Draw: '..tostring(errR) end
+            local okD,errD=pcall(render.measure,'RainFX2 draw/depth',rfx2.draw,rfx2,vl.fallbackSource,viewKey,true)
+            if not okD then rfx2.err='Depth: '..tostring(errD) end
+        end)
+        if not ok then vl.err='Glass outside: '..tostring(err) end
+        return
+    end
     if st.visorLayer.postViewKey~=viewKey then
         local ok,err=pcall(function()
             -- Rain-off/pending glass gets a stable current frame, rather than
             -- an old world capture or a read from its own live colour target.
             local vl=st.visorLayer
-            if vl.fallbackSourceViewKey~=viewKey then
-                local w,h=st.mainTargetWidth,st.mainTargetHeight
-                if not vl.fallbackSource or vl.fallbackW~=w or vl.fallbackH~=h then
-                    if vl.fallbackSource then vl.fallbackSource:dispose() end
-                    vl.fallbackSource=ui.ExtraCanvas(vec2(w,h),math.floor(math.log(math.max(w,h))/math.log(2))+1,
-                        render.AntialiasingMode.None,render.TextureFormat.R16G16B16A16.Float)
-                    vl.fallbackSource:setName('Glass rain-off/pending source')
-                    vl.fallbackW,vl.fallbackH=w,h
-                end
-                -- PERF-6 probe: profiling-only Render Stats entries (st.measure is a plain call when profiling is off)
-                if st.measure('Glass/fallback copy+mips',function()
-                    return vl.fallbackSource:copyFrom('dynamic::hdr')~=false and vl.fallbackSource:mipsUpdate()~=false
-                end)==false then error('Glass source pending') end
-                vl.fallbackSourceFrame=sim.frame;vl.fallbackSourceViewKey=viewKey
-            end
+            st.glassFallbackSource(viewKey,sim)
             if st.visorLayer.preViewKey~=viewKey then st.measure('Glass/stack pre',st.visorSceneStack,'pre') end
             -- V-D0b (section 143): background for the difference layer = the frame after 'pre' (housing, COAT tint), before
             -- the water and the 'post' layers
@@ -16185,10 +16250,14 @@ rainDynamicSceneCopyState.rainfx2Get=function()
             ok,core=pcall(core,{folder=appFolder,targetMesh=function() return rainTargetMesh end,
                 surface=st.surface,maskPath=textureRainBoundaryMask,
                 housingMask=function()   -- H-mask (section 59): housing-only coverage shot at the main view, or nil
+                    -- 263e: from outside the housing is not in front of the water -- removing it erased the visor itself
+                    -- (exterior tint, band) from the refraction source
+                    if rainDynamicSceneCopyState.eyeOutside then return nil,'off: eye outside the visor' end
                     local hm=rainDynamicSceneCopyState.r2HousingMask
                     if not (hm and hm.ready and hm.shot) then return nil,hm and hm.status end
                     return hm.shot,hm.status,vec2(hm.w,hm.h)   -- H-mask3: colour alpha = covered
                 end,
+                eyeOutside=function() return rainDynamicSceneCopyState.eyeOutside==true end,   -- 263e
                 glassProbe=function()   -- D2 (section 88): car glass shot of our own (diagnostic preview), or nil + status
                     local gp=rainDynamicSceneCopyState.r2GlassProbe
                     return gp and gp.ready and gp.shot or nil,gp and gp.status
@@ -16646,6 +16715,7 @@ render.on(cfg.RUNTIME.RAIN_DYNAMIC_DROP_DRAW_AT_SMOKE_DEBUG
         and 'main.track.transparent'
         or 'main.root.transparent'), function()
     if (rainDynamicSceneCopyState.offscreenCaptureActive or 0)>0 then return end
+    if rainDynamicSceneCopyState.eyeOutside then return end   -- 263c
     if not cfg.RUNTIME.RAIN_ENABLED
         or not cfg.RUNTIME.RAIN_DYNAMIC_SURFACE_STATE_ENABLED
     then
@@ -18033,7 +18103,376 @@ rainDynamicSceneCopyState.cameraConfigUpdate = function()
         else ac.overrideCameraClipPlanes(activeNearclip, ac.getSim().cameraClipFar) end
     end
     activeEnableMode = (cfg.GENERAL.ENABLE == 1 and not hidden) and 1 or 2
+    -- 263c: the eye stack (visor layers, V-D, E7 composite, rain on the visor, its captures) models an eye INSIDE the
+    -- visor. From outside (F6, chase, replay, free) it painted the visor with first-person optics on some frames and
+    -- not on others (rain-prepared vs fallback path, per-frame dropped composites) -> the whole-visor flicker, and it
+    -- covered the exterior tint. Outside = not the cockpit camera and the camera farther than EYE_INSIDE_M from the visor.
+    local sim = ac.getSim()
+    local outside = false
+    if sim and sim.cameraMode ~= ac.CameraMode.Cockpit and axisRollNode and #axisRollNode > 0 then
+        local pv = axisRollNode:getWorldTransformationRaw().position
+        outside = sim.cameraPosition:distance(pv) > (cfg.RUNTIME.RAIN_VISOR_OPTICS_EYE_INSIDE_M or 0.3)
+    end
+    st.eyeOutside = outside and cfg.RUNTIME.RAIN_VISOR_OPTICS_EYE_GATE ~= false
+    if st.mrrCleanUpdate then
+        local okM, errM = pcall(st.mrrCleanUpdate)   -- section 264
+        if not okM then st.mrrClean.status = 'error: ' .. tostring(errM) end
+    end
     if st.neckDiag then st.neckDiag:update() end   -- section 257 (read only)
+end
+-- Section 263: visor tint for the user (Config tab) + the exterior tint pass on GLASS_EXT_MRR.
+-- One source of truth: the R-2' stack preset (RAIN_VISOR_OPTICS_STACK_*, visor_stack.lua). First person reads it through
+-- the stack LUT (unchanged); external cameras get shaders/visorTintExterior.hlsl drawn twice over the native mesh
+-- (multiply = coloured transmission, add = coloured mirror), only where the band leaves glass (band priority).
+-- Idle cost: clear visor, first person, hidden visor or hidden mesh -> one table lookup, no draw.
+rainDynamicSceneCopyState.tintExt = { status = 'idle' }
+-- Section 264: clean surfaces for the native exterior meshes (*_MRR): external cameras, replays and (264a) the car
+-- mirrors seen from the cockpit. Built by docs/tools/build_glass_mrr_clean.py into texture/GLASS/MRR:
+--   COAT: centre colour / alpha / detail noise flattened, edge patterns kept (from the INT riser ends out), film lip bevel
+--   INT : solid diffuse + detail (the grunge and painted riser line go), riser normal kept, more gloss (props below);
+--         264a: alpha / specular / reflection 0 under the band (INT is drawn after EXT and painted over the band)
+--   EXT : glass alpha 0 under the band -> the exterior tint pass draws the glass for every preset, clear included
+-- The replaced originals sit in MRR/orig (A/B and the way back inside without reloading the KN5).
+rainDynamicSceneCopyState.mrrClean = { status = 'idle' }
+rainDynamicSceneCopyState.mrrCleanUpdate = function()
+    local st = rainDynamicSceneCopyState
+    local m, r = st.mrrClean, cfg.RUNTIME
+    local coat, int, ext = st.visorLayerEditor('GLASS_COAT_MRR'), st.visorLayerEditor('GLASS_INT_MRR'),
+        st.visorLayerEditor('GLASS_EXT_MRR')
+    local ref = ext and ext.targetMesh
+    if not ref or #ref == 0 then m.status = 'GLASS_EXT_MRR not loaded'; m.extClear = false; return end
+    -- 264a: the car mirrors show the helmet from the cockpit too -> on in the cockpit as well (the *_MRR faces point
+    -- outward: culled for the eye inside, so the first-person view does not see them). COCKPIT=false = outside only.
+    local want = r.RAIN_VISOR_OPTICS_MRR_CLEAN ~= false
+        and (st.eyeOutside == true or r.RAIN_VISOR_OPTICS_MRR_CLEAN_COCKPIT ~= false)
+    local key = (want and 'on' or 'off') .. string.format('|%.3f|%.1f|%.3f', r.RAIN_VISOR_OPTICS_MRR_INT_SPEC or .6,
+        r.RAIN_VISOR_OPTICS_MRR_INT_SPEC_EXP or 300, r.RAIN_VISOR_OPTICS_MRR_INT_FRESNEL_MAX or .3)
+    if m.key == key and m.ref == ref then return end
+    local D = appFolder .. '/texture/GLASS/MRR/'
+    if m.meta == nil then
+        local f = io.open(D .. 'mrr_clean.json', 'rb')
+        local ok, meta = false, nil
+        if f then ok, meta = pcall(JSON.parse, f:read('*a')); f:close() end
+        m.meta = ok and type(meta) == 'table' and meta or false
+    end
+    local meta = m.meta
+    local model = tostring(r.MODEL_PATH or '')
+    if not meta or not meta.kn5 or not model:lower():find(meta.kn5:lower(), 1, true) then
+        m.key, m.ref, m.extClear = key, ref, false
+        m.status = meta and ('built for ' .. tostring(meta.kn5) .. ', not this model: KN5 originals') or 'mrr_clean.json missing'
+        return
+    end
+    if m.ref ~= ref then m.applied = false end
+    if not want and not m.applied then m.key, m.ref, m.extClear = key, ref, false; m.status = 'KN5 originals (eye inside)'; return end
+    m.key, m.ref = key, ref
+    local O = D .. 'orig/'
+    local function tex(e, slot, file)
+        if not (e and e.targetMesh and #e.targetMesh > 0) then return end
+        if type(file) == 'string' and not io.fileExists(file) then return end
+        pcall(function() e.targetMesh:setMaterialTexture(slot, file) end)
+    end
+    local function c(t, a) return rgbm(t[1] / 255, t[2] / 255, t[3] / 255, (a or t[4]) / 255) end
+    tex(coat, 'txDiffuse', want and D .. 'coat_diffuse_clean.png' or O .. 'COAT_reflective_diffuse.dds')
+    tex(coat, 'txNormal', want and D .. 'coat_normal_clean.png' or O .. 'COAT_normal.dds')
+    tex(coat, 'txDetail', want and D .. 'coat_detail_clean.png' or O .. 'GLASS_COAT_NOISE1.png')
+    -- 264a: INT flat diffuse with alpha 0 under the band + no specular / reflection there (int_*_band.png)
+    tex(int, 'txDiffuse', want and D .. 'int_diffuse_band.png' or O .. 'INT_txDiffuse.dds')
+    tex(int, 'txMaps', want and D .. 'int_maps_band.png' or O .. 'STICKER_balanced_maps.dds')
+    tex(int, 'txDetail', want and c(meta.int_detail_rgba) or O .. 'GLASS_INT_txDetail.png')
+    tex(ext, 'txDiffuse', want and D .. 'ext_diffuse_clear.png' or O .. 'EXT_dark_diffuse.dds')
+    if int and int.targetMesh and #int.targetMesh > 0 then
+        local props = { ksSpecular = r.RAIN_VISOR_OPTICS_MRR_INT_SPEC or .6, ksSpecularEXP = r.RAIN_VISOR_OPTICS_MRR_INT_SPEC_EXP or 300,
+            fresnelMaxLevel = r.RAIN_VISOR_OPTICS_MRR_INT_FRESNEL_MAX or .3 }
+        for name, value in pairs(props) do
+            local saved = int.values and int.values[name] and int.values[name].value
+            local v = want and value or saved
+            if type(v) == 'number' then pcall(function() int.targetMesh:setMaterialProperty(name, v) end) end
+        end
+    end
+    m.applied = want
+    m.extClear = want
+    m.swaps = (m.swaps or 0) + 1
+    m.status = (want and 'clean' or 'KN5 originals') .. ' | eye ' .. (st.eyeOutside and 'outside' or 'inside')
+        .. ' | swaps ' .. m.swaps
+end
+-- Helmet design profile (future: designs/<name>/design.ini swaps band / frame_main / fabric per car). Today only the
+-- band mask is read from it; a missing folder or key falls back to the built-in textures.
+rainDynamicSceneCopyState.helmetDesign = function()
+    local st = rainDynamicSceneCopyState
+    local name = cfg.RUNTIME.RAIN_VISOR_DESIGN or 'default'
+    if st.helmetDesignCache and st.helmetDesignCache.name == name then return st.helmetDesignCache end
+    local d = { name = name, bandMask = appFolder .. '/texture/GLASS/FX/ext_txBand_sdf.png', bandSDF = true }
+    local dir = appFolder .. '/designs/' .. name .. '/'
+    local ok, ini = pcall(ac.INIConfig.load, dir .. 'design.ini')
+    if ok and ini then
+        local function file(key)
+            local v = ini:get('DESIGN', key, '')
+            if v ~= '' and io.fileExists(dir .. v) then return dir .. v end
+        end
+        local m = file('BAND_MASK')
+        if m then d.bandMask = m; d.bandSDF = ini:get('DESIGN', 'BAND_MASK_SDF', 1) ~= 0 end
+        d.title = ini:get('DESIGN', 'NAME', name)
+    end
+    st.helmetDesignCache = d
+    return d
+end
+-- 263a: the exterior look is for external cameras and car mirrors only. It does not depend on the cockpit pipeline
+-- (optics bakes, captures, V-D): its own visor_stack instance (preset maths only, no LUT), no shadow, no light blocking.
+-- Offscreen GeometryShots (bakes / probes / overlay) re-enter main.* callbacks: skipped, as every other main.* hook.
+rainDynamicSceneCopyState.tintStack = function()
+    local st = rainDynamicSceneCopyState
+    if st.tintStackObj == nil then
+        local ok, f = pcall(dofile, appFolder .. '/visor_stack.lua')
+        st.tintStackObj = ok and type(f) == 'function' and f({ runtime = cfg.RUNTIME, shader = function() end }) or false
+    end
+    return st.tintStackObj or nil
+end
+rainDynamicSceneCopyState.tintExtDraw = function(mirror)
+    local st = rainDynamicSceneCopyState
+    local t, r = st.tintExt, cfg.RUNTIME
+    if (st.offscreenCaptureActive or 0) > 0 then t.skipCapture = (t.skipCapture or 0) + 1; return end
+    if r.RAIN_VISOR_OPTICS_TINT_EXT == false then t.status = 'off'; return end
+    local stack = st.tintStack()
+    local clearExt = st.mrrClean.extClear == true   -- 264a: cockpit too (mirrors), unless MRR_CLEAN_COCKPIT = false
+    local ex = stack and stack.exterior(clearExt)   -- 264: under the cleared EXT texture the clear visor is drawn too
+    if not ex then t.status = 'clear visor: nothing to draw'; return end
+    if not mirror then
+        local sim = ac.getSim()
+        if not st.eyeOutside and not r.RAIN_VISOR_OPTICS_TINT_EXT_DEBUG then
+            t.status = 'eye inside the visor: the visor stack tints the view (mirrors: ' .. (t.mirrorStatus or 'not drawn yet') .. ')'
+            return
+        end
+        if st.camHidden then t.status = 'visor hidden for this camera'; return end
+    end
+    local e = st.visorLayerEditor('GLASS_EXT_MRR')
+    if not e or not e.targetMesh or #e.targetMesh == 0 then t.status = 'GLASS_EXT_MRR not found'; return end
+    if e.visible == false then t.status = 'GLASS_EXT_MRR hidden (Visible off)'; return end
+    if not t.p then
+        local f = io.open(appFolder .. '/shaders/visorTintExterior.hlsl', 'rb')
+        if not f then t.status = 'shader file missing'; return end
+        local src = f:read('*a'); f:close()
+        t.p = {}
+        for pass = 0, 1 do
+            t.p[pass + 1] = { transform = 'original', async = true, shader = src, textures = { txTintBand = false },
+                values = { gTintPass = pass } }
+        end
+    end
+    local dz = st.helmetDesign()
+    -- 263b: the same surface as the native glass -> z-fighting (frame-to-frame flicker black / clear in F6). Main view:
+    -- the copy is moved toward the camera by PUSH metres (world translation = row 4), so the depth test is stable and
+    -- occluders still cut it. Mirrors keep 'original' + LessEqual (stable there).
+    local push = r.RAIN_VISOR_OPTICS_TINT_EXT_PUSH or 0.002
+    local xf = 'original'
+    if not mirror and push > 0 then
+        t.xf = t.xf or mat4x4()
+        t.xf:set(e.targetMesh:getWorldTransformationRaw())
+        local cam = ac.getSim().cameraPosition
+        local dir = cam - t.xf.position
+        local len = dir:length()
+        if len > 1e-4 then t.xf.position = t.xf.position + dir * (push / len) end
+        xf = t.xf
+    end
+    for i = 1, 2 do
+        local p = t.p[i]
+        local v = p.values
+        p.mesh = e.targetMesh
+        p.transform = xf
+        p.textures.txTintBand = dz.bandMask
+        v.gTintBandSDF = dz.bandSDF and 1 or 0
+        v.gTintBandLo = r.RAIN_VISOR_LAYER_BAND_ALPHA_MIN or 0.06
+        v.gTintUseBand = r.RAIN_VISOR_OPTICS_TINT_EXT_USE_BAND == false and 0 or 1
+        v.gTintDebug = r.RAIN_VISOR_OPTICS_TINT_EXT_DEBUG and 1 or 0
+        v.gTintNormalSign = (r.RAIN_VISOR_OPTICS_TINT_EXT_NORMAL_SIGN or 1) < 0 and -1 or 1
+        v.gTintAmount = r.RAIN_VISOR_OPTICS_TINT_EXT_AMOUNT or 1
+        v.gTintGain = r.RAIN_VISOR_OPTICS_TINT_EXT_GAIN or 1
+        v.gTintMip = r.RAIN_VISOR_OPTICS_TINT_EXT_MIP or 0.5
+        v.gTintNativeSub = clearExt and (r.RAIN_VISOR_OPTICS_TINT_EXT_NATIVE_SUB_CLEAR or 0)
+            or (r.RAIN_VISOR_OPTICS_TINT_EXT_NATIVE_SUB or 1)
+        v.gTintClearT = clearExt and 1 or (r.RAIN_VISOR_OPTICS_TINT_EXT_CLEAR_T or 1)
+        v.gTintPathK = r.RAIN_VISOR_OPTICS_TINT_EXT_PATH_K or 2
+        v.gTintShade = r.RAIN_VISOR_OPTICS_TINT_EXT_SHADE or 0.55
+        local sim = ac.getSim()
+        local L = sim and sim.lightDirection or vec3(0, -1, 0)
+        if r.RAIN_VISOR_LAYER_LIGHT_FLIP ~= false then L = -L end
+        v.gTintSunDir = L:clone():normalize()
+        local lc = sim and sim.lightColor or rgb(1, 1, 1)
+        v.gTintSunColor = vec3(lc.r, lc.g, lc.b)
+        v.gTintSunGain = r.RAIN_VISOR_OPTICS_TINT_EXT_SUN_GAIN or 1
+        v.gTintSunExp = r.RAIN_VISOR_OPTICS_TINT_EXT_SUN_EXP or 600
+        v.gTintGradV = vec2(r.RAIN_VISOR_OPTICS_TINT_EXT_GRAD_TOP_V or -0.78, r.RAIN_VISOR_OPTICS_TINT_EXT_GRAD_BOTTOM_V or -0.05)
+        v.gTintN = ex.n
+        v.gTintBare = ex.bare
+        v.gTintBody = vec3(ex.tint[1], ex.tint[2], ex.tint[3])
+        v.gTintMirrorTop = vec3(ex.top[1], ex.top[2], ex.top[3])
+        v.gTintMirrorBottom = vec3(ex.bottom[1], ex.bottom[2], ex.bottom[3])
+    end
+    -- 263a: the native glass writes depth; the same surface drawn again needs LessEqual (ReadOnly = Less failed in the
+    -- main view and only showed inside captures). 'off' is a dev fallback (draws through occluders).
+    render.setCullMode(render.CullMode.None)
+    render.setDepthMode(r.RAIN_VISOR_OPTICS_TINT_EXT_DEPTH_OFF and render.DepthMode.Off or render.DepthMode.ReadOnlyLessEqual)
+    render.setBlendMode(render.BlendMode.BlendMultiply)
+    local ok, res = pcall(render.mesh, t.p[1])
+    local ok2, res2 = true, nil
+    if ok and res ~= false then
+        render.setBlendMode(render.BlendMode.BlendAdd)
+        ok2, res2 = pcall(render.mesh, t.p[2])
+    end
+    render.setBlendMode(render.BlendMode.BlendPremultiplied)
+    render.setDepthMode(render.DepthMode.ReadOnly)
+    local msg = not ok and ('draw error: ' .. tostring(res)) or not ok2 and ('draw error: ' .. tostring(res2))
+        or (res == false or res2 == false) and 'compiling shader (or failed: see custom_shaders_patch.log)'
+        or ('drawn on GLASS_EXT_MRR (' .. (dz.title or dz.name) .. ')')
+    if mirror then t.mirrorStatus = msg else t.status = msg; t.mainDraws = (t.mainDraws or 0) + 1 end
+end
+render.on('main.root.transparent', function()
+    local st = rainDynamicSceneCopyState
+    if st.tintExt.viewKey and st.tintExt.viewKey == st.renderViewKey() then return end   -- 263d: drawn before the rain
+    local ok, err = pcall(rainDynamicSceneCopyState.tintExtDraw, false)
+    if not ok then rainDynamicSceneCopyState.tintExt.status = 'error: ' .. tostring(err) end
+end)
+render.on('mirror.root.transparent', function()
+    local ok, err = pcall(rainDynamicSceneCopyState.tintExtDraw, true)
+    if not ok then rainDynamicSceneCopyState.tintExt.mirrorStatus = 'error: ' .. tostring(err) end
+end)
+-- dev knobs (Visor layer -> EXT item)
+rainDynamicSceneCopyState.tintExtDevUI = function(sl, ck)
+    ui.separator()
+    ui.text('Exterior tint pass (section 263; external cameras, GLASS_EXT_MRR)')
+    ck('  draw the exterior tint pass', 'RAIN_VISOR_OPTICS_TINT_EXT')
+    sl('  tint amount (0 = native clear glass)', 'RAIN_VISOR_OPTICS_TINT_EXT_AMOUNT', 0.0, 1.0, '%.2f')
+    sl('  mirror gain', 'RAIN_VISOR_OPTICS_TINT_EXT_GAIN', 0.0, 4.0, '%.2f')
+    sl('  mirror cubemap mip (gloss)', 'RAIN_VISOR_OPTICS_TINT_EXT_MIP', 0.0, 6.0, '%.1f')
+    sl('  subtract the native clear reflection (x)', 'RAIN_VISOR_OPTICS_TINT_EXT_NATIVE_SUB', 0.0, 1.0, '%.2f')
+    sl('  native clear glass transmittance (T is divided by it)', 'RAIN_VISOR_OPTICS_TINT_EXT_CLEAR_T', 0.3, 1.0, '%.2f')
+    ui.text('  section 264 (outside only):')
+    ck('  clean *_MRR surfaces + clear EXT glass (texture/GLASS/MRR; off = KN5 originals)', 'RAIN_VISOR_OPTICS_MRR_CLEAN')
+    ck('  also in the cockpit (car mirrors; off = outside cameras only)', 'RAIN_VISOR_OPTICS_MRR_CLEAN_COCKPIT')
+    sl('  through-view path (2 = in and back out; 1 = single pass)', 'RAIN_VISOR_OPTICS_TINT_EXT_PATH_K', 1.0, 3.0, '%.2f')
+    sl('  helmet interior shade (lower = mirror hides the housing more)', 'RAIN_VISOR_OPTICS_TINT_EXT_SHADE', 0.05, 1.0, '%.2f')
+    sl('  subtract native reflection under the clear EXT texture', 'RAIN_VISOR_OPTICS_TINT_EXT_NATIVE_SUB_CLEAR', 0.0, 1.0, '%.2f')
+    sl('  sun glint gain', 'RAIN_VISOR_OPTICS_TINT_EXT_SUN_GAIN', 0.0, 4.0, '%.2f')
+    sl('  sun glint exponent', 'RAIN_VISOR_OPTICS_TINT_EXT_SUN_EXP', 50.0, 3000.0, '%.0f')
+    sl('  GLASS_INT_MRR specular (riser)', 'RAIN_VISOR_OPTICS_MRR_INT_SPEC', 0.0, 2.0, '%.2f')
+    sl('  GLASS_INT_MRR specular exponent', 'RAIN_VISOR_OPTICS_MRR_INT_SPEC_EXP', 20.0, 1000.0, '%.0f')
+    sl('  GLASS_INT_MRR fresnel max', 'RAIN_VISOR_OPTICS_MRR_INT_FRESNEL_MAX', 0.0, 1.0, '%.2f')
+    ui.text('  MRR surfaces: ' .. (rainDynamicSceneCopyState.mrrClean.status or 'idle'))
+    sl('  gradient top colour at texture v (GLASS_EXT v: -0.975 top .. -0.017 bottom)', 'RAIN_VISOR_OPTICS_TINT_EXT_GRAD_TOP_V', -1.0, 0.0, '%.3f')
+    sl('  gradient bottom colour at texture v', 'RAIN_VISOR_OPTICS_TINT_EXT_GRAD_BOTTOM_V', -1.0, 0.0, '%.3f')
+    sl('  normal sign (-1 flips; use if nothing draws from outside)', 'RAIN_VISOR_OPTICS_TINT_EXT_NORMAL_SIGN', -1.0, 1.0, '%.0f')
+    ck('  band mask (off = whole glass)', 'RAIN_VISOR_OPTICS_TINT_EXT_USE_BAND')
+    ck('  debug: magenta = glass part, also in first person', 'RAIN_VISOR_OPTICS_TINT_EXT_DEBUG')
+    sl('  push toward the camera (main view; z-fighting with the native glass)', 'RAIN_VISOR_OPTICS_TINT_EXT_PUSH', 0.0, 0.01, '%.4f m')
+    ck('  depth test off (fallback if nothing shows; draws through occluders)', 'RAIN_VISOR_OPTICS_TINT_EXT_DEPTH_OFF')
+    ck('Eye stack only with the eye inside the visor (section 263c; off = old behaviour, flickers outside)', 'RAIN_VISOR_OPTICS_EYE_GATE')
+    sl('  eye inside: camera within (m of the visor pivot)', 'RAIN_VISOR_OPTICS_EYE_INSIDE_M', 0.1, 1.0, '%.2f m')
+    ui.text('  eye: ' .. (rainDynamicSceneCopyState.eyeOutside and 'outside -> native visor + exterior tint' or 'inside -> eye stack'))
+    ui.text(string.format('  main draws %d | skipped inside captures %d | mirror: %s', rainDynamicSceneCopyState.tintExt.mainDraws or 0,
+        rainDynamicSceneCopyState.tintExt.skipCapture or 0, rainDynamicSceneCopyState.tintExt.mirrorStatus or 'not drawn'))
+    ui.text('  ' .. (rainDynamicSceneCopyState.tintExt.status or ''))
+end
+-- Config tab (UX): tint on / off, preset swatches, user colours
+rainDynamicSceneCopyState.tintStrength = function(r, p)   -- stored rgb = hue x strength
+    local K = 'RAIN_VISOR_OPTICS_STACK_'
+    local c = rgb(r[K .. p .. '_R'] or .2, r[K .. p .. '_G'] or .2, r[K .. p .. '_B'] or .2)
+    local s = math.max(c.r, c.g, c.b, 1e-4)
+    return rgb(c.r / s, c.g / s, c.b / s), s
+end
+rainDynamicSceneCopyState.tintConfigUI = function()
+    local st = rainDynamicSceneCopyState
+    local r = cfg.RUNTIME
+    local stack = st.tintStack()
+    ui.text('Visor tint')
+    if not stack then ui.textWrapped('  the optics module is not loaded'); return end
+    local K = 'RAIN_VISOR_OPTICS_STACK_'
+    local changed = false
+    local cur = stack.presetIndex()
+    local on = cur > 1
+    if ui.checkbox('Tinted visor##tinton', on) then
+        if on then r[K .. 'LAST'] = cur; r[K .. 'PRESET'] = 1
+        else local last = math.floor(r[K .. 'LAST'] or 3); r[K .. 'PRESET'] = last > 1 and last <= #stack.PRESETS and last or 3 end
+        changed = true
+    end
+    if ui.itemHovered() then
+        ui.setTooltip('Off = the clear visor (baseline). On = the chosen tint, in first person and seen from outside.')
+    end
+    if on then
+        local n = 0
+        for _, i in ipairs(stack.ORDER) do
+            if i > 1 then
+                local p = stack.PRESETS[i]
+                if n % 3 ~= 0 then ui.sameLine(0, 14) end
+                if ui.colorButton('##tsw' .. i, stack.swatch(i), ui.ColorPickerFlags.NoPicker + ui.ColorPickerFlags.NoTooltip
+                    + ui.ColorPickerFlags.NoDragDrop + ui.ColorPickerFlags.NoAlpha, vec2(16, 16)) and cur ~= i then
+                    r[K .. 'PRESET'] = i; changed = true
+                end
+                ui.sameLine(0, 4)
+                if ui.radioButton(p.name .. '##tpr' .. i, cur == i) then r[K .. 'PRESET'] = i; changed = true end
+                n = n + 1
+            end
+        end
+        if stack.PRESETS[cur].user then
+            -- 263d: persistent colour objects. A fresh rgb per frame (normalised to max 1) lost the picker's edits (stuck
+            -- at white). Each picker edits the stored colour itself (value = strength); it re-syncs from the runtime only
+            -- when the runtime changed elsewhere (slider, preset), and writes back whenever the object differs.
+            local pick = ui.ColorPickerFlags.NoAlpha + ui.ColorPickerFlags.PickerHueBar + ui.ColorPickerFlags.DisplayRGB
+            st.tintPick = st.tintPick or {}
+            local function picker(id, p)
+                local kr, kg, kb = K .. p .. '_R', K .. p .. '_G', K .. p .. '_B'
+                local e = st.tintPick[p]
+                if not e then e = { c = rgb(), last = rgb(-1, -1, -1) }; st.tintPick[p] = e end
+                local rr, gg, bb = r[kr] or .2, r[kg] or .2, r[kb] or .2
+                local function diff(c, x, y, z) return math.abs(c.r - x) + math.abs(c.g - y) + math.abs(c.b - z) > 1e-4 end   -- rgb is float32
+                if diff(e.last, rr, gg, bb) then e.c:set(rr, gg, bb); e.last:set(rr, gg, bb) end
+                ui.colorButton(id, e.c, pick, vec2(40, 18))
+                if diff(e.last, e.c.r, e.c.g, e.c.b) then
+                    local c = e.c
+                    r[kr], r[kg], r[kb] = math.clamp(c.r, 0, 1), math.clamp(c.g, 0, 1), math.clamp(c.b, 0, 1)
+                    e.last:set(r[kr], r[kg], r[kb])
+                    return true
+                end
+                return false
+            end
+            local function scale(p, from, to)   -- keep the hue, change the strength (max channel)
+                local f = to / math.max(from, 1e-4)
+                for _, ch in ipairs({ '_R', '_G', '_B' }) do r[K .. p .. ch] = math.clamp((r[K .. p .. ch] or .2) * f, 0, 1) end
+            end
+            if picker('##ttint', 'TINT') then changed = true end
+            ui.sameLine(0, 8)
+            local _, s = st.tintStrength(r, 'TINT')
+            ui.setNextItemWidth(200)
+            local ns, e = ui.slider('tint: light through##tts', s * 100, 2, 100, '%.0f %%')
+            if e then scale('TINT', s, ns / 100); changed = true end
+            local mOn = (r[K .. 'MIRROR'] or 0) > 0
+            if ui.checkbox('Mirror coating##tmir', mOn) then r[K .. 'MIRROR'] = mOn and 0 or 1; changed = true; mOn = not mOn end
+            if mOn then
+                if picker('##tmc', 'MIRROR') then changed = true end
+                ui.sameLine(0, 8)
+                local _, ms = st.tintStrength(r, 'MIRROR')
+                ui.setNextItemWidth(200)
+                local nm, em = ui.slider('mirror strength##tms', ms * 100, 2, 80, '%.0f %%')
+                if em then
+                    local _, m2 = st.tintStrength(r, 'MIRROR2')
+                    scale('MIRROR', ms, nm / 100); scale('MIRROR2', m2, nm / 100 * m2 / math.max(ms, 1e-4))
+                    changed = true
+                end
+                local gOn = (r[K .. 'MIRROR_GRAD'] or 0) > 0
+                if ui.checkbox('Gradient to a second colour (bottom, seen from outside)##tgr', gOn) then
+                    r[K .. 'MIRROR_GRAD'] = gOn and 0 or 1; changed = true; gOn = not gOn
+                end
+                if gOn then
+                    if picker('##tmc2', 'MIRROR2') then changed = true end
+                    ui.sameLine(0, 8)
+                    ui.text('bottom colour')
+                end
+            end
+        end
+        local s, x = stack.normal(true), stack.exterior()
+        local m = x and x.top or { 0, 0, 0 }
+        ui.text(string.format('  light through %.0f / %.0f / %.0f %% | mirror outside %.0f / %.0f / %.0f %%',
+            s.t[1] * 100, s.t[2] * 100, s.t[3] * 100, m[1] * 100, m[2] * 100, m[3] * 100))
+    end
+    ui.textWrapped('  outside view: ' .. (st.tintExt.status or ''))
+    if changed then st.materialSettings:markDirty() end
 end
 rainDynamicSceneCopyState.configTabUI = function()
     local st = rainDynamicSceneCopyState
@@ -18063,6 +18502,8 @@ rainDynamicSceneCopyState.configTabUI = function()
         local na, changed = ui.combo('##camanc_' .. key, av, st.camAnchorNames)
         if changed and na and na ~= av then s['anchor_' .. key] = na end
     end
+    ui.separator()
+    rainDynamicSceneCopyState.tintConfigUI()   -- section 263
     ui.separator()
     ui.text('Driver neck anchor')
     ui.setNextItemWidth(220)
