@@ -3,7 +3,7 @@
 local strDisplayName = 'Real Visor Overlay'
 local strAppNameInternal = 'RealVisor'
 -- Version: 0.10.0
-local strVersion= '0.10.0'
+local strVersion= '0.11.0'
 local appNameDebug = '[RealVisor_v' .. strVersion .. ']'
 
 ------------------------------------------------------------
