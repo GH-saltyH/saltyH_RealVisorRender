@@ -28,9 +28,11 @@ PASSES = [  # name, template, defines, files, textures
     ('vdgbuf', 'mesh.fx', '#define VD_GBUFFER 1\n', ['visorDefocus.hlsl'], ['txVDRim']),
     ('tintext', 'mesh.fx', '', ['visorTintExterior.hlsl'], ['txTintBand', 'txTintInterior']),   # sections 263, 266
     ('film', 'mesh.fx', '', ['visorStickerFilm.hlsl'], ['txFilmMask', 'txFilmPattern', 'txFilmNormal']),   # section 266b
+    ('framerain', 'mesh.fx', '', ['frameRainCSP.hlsl'], ['txRfxDiffuse', 'txRfxLatch']),   # sections 268c, 268d
+    ('rainlatch', 'fullscreen.fx', '', ['frameRainLatch.hlsl'], []),   # section 268d
 ]
 MATRIX = re.compile(r'^gOpt(Pose|PoseInverse|BakePose|BakeView|BakeProjection|BakeProjectionInverse|BakeViewInverse|BakePoseInverse|(%s)Inverse)$' % '|'.join(MESHES))
-FLOAT3 = re.compile(r'^(gH2CamPos|gH2CamLook|gH2CamUp|gH2CamSide|gOptEye|gOptBakeEye|gOptEyeLocal|gOpt(%s)Records|gH2LightWorld|gH2LightW|gH2Sun|gTintBody|gTintMirrorTop|gTintMirrorBottom|gTintSunColor|gTintSunDir|gFilmSunColor|gFilmSunDir)$' % '|'.join(MESHES))
+FLOAT3 = re.compile(r'^(gH2CamPos|gH2CamLook|gH2CamUp|gH2CamSide|gOptEye|gOptBakeEye|gOptEyeLocal|gOpt(%s)Records|gH2LightWorld|gH2LightW|gH2Sun|gTintBody|gTintMirrorTop|gTintMirrorBottom|gTintSunColor|gTintSunDir|gFilmSunColor|gFilmSunDir|gRfxCarPosC|gRfxOriginShift|gRfxCarSide|gRfxCarUp|gRfxCarLook|gRfxOrigin|gRfxAxX|gRfxAxY|gRfxAxZ)$' % '|'.join(MESHES))
 
 
 FLOAT2 = {'gH2SunSize', 'gVDInvSize', 'gTintGradV', 'gTintScreenInv'}
@@ -38,7 +40,7 @@ FLOAT2 = {'gH2SunSize', 'gVDInvSize', 'gTintGradV', 'gTintScreenInv'}
 
 def values(code):
     out = []
-    names = set(re.findall(r'\bg(?:Opt|Fill|H2|VD|Tint|Film)[A-Za-z0-9]+\b', code))
+    names = set(re.findall(r'\bg(?:Opt|Fill|H2|VD|Tint|Film|Probe|Rfx)[A-Za-z0-9]+\b', code))
     if 'OPT_MESH(' in code:   # gOpt##KEY##Visible / Records / Inverse are built by the OPT_MESH macro
         names |= {'gOpt%s%s' % (m, k) for m in MESHES for k in ('Visible', 'Records', 'Inverse')}
     for n in sorted(names):

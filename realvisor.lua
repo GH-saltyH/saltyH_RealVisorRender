@@ -594,6 +594,11 @@ local cfg = scriptSettings:mapConfig({
         RAIN_VISOR_OPTICS_STICKER_FILM_INK = 2.0,        -- 266c/d: engraved logo on the sheet (mask G): clearer than the film
         RAIN_VISOR_OPTICS_COAT_FILM_ADHESION = 1.0,      -- 266d/h: sheet centre adhesion pattern (0 = clean centre, 1 = full)
         RAIN_VISOR_OPTICS_COAT_FILM_NORMAL = 1.03,        -- 266h: sheet normal map strength (user-baked, COAT_MRR UV)
+        RAIN_VISOR_OPTICS_FRAME_RAIN = true,             -- 268c: CSP car rain (drops, streaks, tiny) on FRAME_MAIN
+        RAIN_VISOR_OPTICS_FRAME_RAIN_EXPOSURE = 1.0,     -- 268c: x the car wetness (CSP per-vertex rain occlusion stand-in)
+        RAIN_VISOR_OPTICS_FRAME_RAIN_SHADOW = true,      -- 268c: CSP rain shadow map (no drops under cover)
+        RAIN_VISOR_OPTICS_FRAME_RAIN_DEBUG = false,      -- 268c: show the drop mask (green) instead
+        RAIN_VISOR_HEAD_SHRINK = 0.40,                   -- 268r/268w: 'Hide driver head' scale of the RIG_Head child nodes (CSP stops drawing it below ~0.38)
         RAIN_VISOR_OPTICS_MRR_INT_SPEC = 0.6,            -- GLASS_INT_MRR gloss outside (shows the riser normal)
         RAIN_VISOR_OPTICS_MRR_INT_SPEC_EXP = 300.0,
         RAIN_VISOR_OPTICS_MRR_INT_FRESNEL_MAX = 0.3,
@@ -4425,6 +4430,19 @@ rainDynamicSceneCopyState.helmetHideRestore = function()
     end
     h.orig = {}
     h.boneHidden = false
+    rainDynamicSceneCopyState.helmetShrinkRestore()
+end
+-- 268r: put the shrunk RIG_Head child nodes (helmet, face) back to their own transforms, shadows back on
+rainDynamicSceneCopyState.helmetShrinkRestore = function()
+    local h = rainDynamicSceneCopyState.helmetHide
+    if h.shrunk and h.shrinkNodes then
+        for i = 1, #h.shrinkNodes do
+            local t = h.shrinkNodes:at(i):getTransformationRaw()
+            if t and h.shrinkOrig and h.shrinkOrig[i] then t:set(h.shrinkOrig[i]) end
+        end
+        if h.meshes and h.shrinkShadowsOff then pcall(function() h.meshes:setShadows(true) end) end
+    end
+    h.shrinkOrig, h.shrunk, h.shrinkShadowsOff = {}, false, nil
 end
 rainDynamicSceneCopyState.helmetHideRefs = function()
     local h = rainDynamicSceneCopyState.helmetHide
@@ -4473,10 +4491,48 @@ rainDynamicSceneCopyState.helmetHideRefs = function()
                 end
             end
         end
-        h.meshes = #list > 0 and list or nil
         local bones = root:findNodes('DRIVER:RIG_Head')
         h.bones = bones and #bones > 0 and bones or nil
         h.nBones = h.bones and #h.bones or 0
+        -- 268p: walk the RIG_Head subtree first (children of children, class per entry); meshes found there are the
+        -- head's own (helmet parts parented to the bone) and come before the name search. Skinned meshes are not
+        -- children of a bone (they only reference it), so a skinned head still needs the name search.
+        h.subtree, h.nHeadMeshes = {}, 0
+        local headList = ac.emptySceneReference()
+        -- 268r/268u: first-level child nodes of RIG_Head that hold head meshes (DRIVER:HELMET, DRIVER:GEO_Driver_FACE)
+        -- are the shrink targets; taken from this walk (268r searched them again with findMeshes and found none)
+        local sl = ac.emptySceneReference()
+        h.shrinkNames = {}
+        local function walk(ref, depth)   -- returns the number of head meshes below ref
+            if depth > 8 or #h.subtree >= 60 then return 0 end
+            local ch = ref:getChildren()
+            local total = 0
+            for ci = 1, #ch do
+                local nm, cl = ch:name(ci) or '?', ch:class(ci)
+                local kind = cl == ac.ObjectClass.Mesh and 'mesh' or cl == ac.ObjectClass.SkinnedMesh and 'skin' or 'node'
+                h.subtree[#h.subtree + 1] = string.rep('>', depth) .. nm .. ' [' .. kind .. (own[nm] and ', visor' or '') .. ']'
+                if kind ~= 'node' then
+                    if not own[nm] then headList:append(ch:at(ci)); h.nHeadMeshes = h.nHeadMeshes + 1; total = total + 1 end
+                else
+                    local n = walk(ch:at(ci), depth + 1)
+                    if depth == 1 and n > 0 then sl:append(ch:at(ci)); h.shrinkNames[#h.shrinkNames + 1] = nm end
+                    total = total + n
+                end
+            end
+            return total
+        end
+        if h.bones then walk(h.bones:at(1), 1) end
+        h.shrinkNodes = #sl > 0 and sl or nil
+        h.shrinkOrig = {}
+        if #headList > 0 then
+            h.meshSource = 'RIG_Head subtree'
+            h.names = {}
+            for i = 1, #headList do h.names[#h.names + 1] = headList:name(i) or '?' end
+            h.meshes = headList
+        else
+            h.meshSource = #list > 0 and 'name match' or 'none'
+            h.meshes = #list > 0 and list or nil
+        end
         h.ready = h.meshes ~= nil or h.bones ~= nil
     end)
     if not ok then h.status = 'driver head hide: search failed: ' .. tostring(err)
@@ -4488,18 +4544,70 @@ local function updateHelmetVisibility()
     local h = rainDynamicSceneCopyState.helmetHide
     local want = p.HIDE_DRIVER_HELMET == 1
     if not want then
-        if h.meshHidden or h.boneHidden then rainDynamicSceneCopyState.helmetHideRestore() end
+        if h.meshHidden or h.boneHidden or h.shrunk then rainDynamicSceneCopyState.helmetHideRestore() end
         h.status = 'driver head shown'
         return
     end
     if not rainDynamicSceneCopyState.helmetHideRefs() then return end
-    if h.meshes then
-        h.meshes:setVisible(false)   -- re-applied every frame (cheap), in case something else shows them
-        h.meshHidden = true
-        h.status = string.format('driver head hidden by mesh (%d of %d skinned + %d static under %s): %s', #h.names,
-            h.nSkinned or 0, h.nStatic or 0, h.top or '?', table.concat(h.names, ', '))
+    -- 268m (superseded by 268r below when the RIG_Head subtree holds the head meshes): bone scale first. A hidden mesh (setVisible false) is not drawn at all, so CSP's driver-helmet rain draw
+    -- (the last _cbRainParams of this car before our hooks, origin 0.73 m) drops out and b5 is left with a set from
+    -- another camera pass: the FRAME_MAIN rain latch then never updates in F6. A head bone scaled ~0 still draws
+    -- (zero-size triangles), so b5 keeps the helmet set. Mesh hiding stays for a visor anchored on RIG_Head (it
+    -- would shrink with the bone) and for drivers without the bone.
+    local cs = rainDynamicSceneCopyState.camStore
+    local useBones = h.bones ~= nil and not (cs and (cs.anchorBone or 1) == 2)
+    -- 268r: head meshes in the RIG_Head subtree: their parent nodes are shrunk (RAIN_VISOR_HEAD_SHRINK) at the head
+    -- pivot, inside our helmet (268w: x0.40; CSP stops drawing it below ~0.38). Still drawn with a sound transform, so CSP's helmet rain params stay in b5 (0.73 m,
+    -- live flow); the bone is untouched (no stretched neck); shadows off. Switching the meshes off loses that draw,
+    -- the bone at 1e-5 breaks the helmet transform numerically (192 m, 35.7 deg).
+    local method = h.shrinkNodes and 'shrink' or useBones and 'bone' or h.meshes and 'mesh' or 'bone'
+    if method ~= 'shrink' and h.shrunk then rainDynamicSceneCopyState.helmetShrinkRestore() end
+    if method == 'shrink' then
+        if h.meshHidden and h.meshes then pcall(function() h.meshes:setVisible(true) end); h.meshHidden = false end
+        if h.boneHidden then
+            for i = 1, #(h.bones or {}) do
+                local t = h.bones:at(i):getTransformationRaw()
+                if t and h.orig[i] and t.side:length() < 0.01 then t:set(h.orig[i]) end
+            end
+            h.orig, h.boneHidden = {}, false
+        end
+        local f = math.max(cfg.RUNTIME.RAIN_VISOR_HEAD_SHRINK or 0.40, 0.001)
+        for i = 1, #h.shrinkNodes do
+            local t = h.shrinkNodes:at(i):getTransformationRaw()
+            if t then
+                if not h.shrinkOrig[i] then h.shrinkOrig[i] = t:clone() end
+                local o = h.shrinkOrig[i]
+                local m = o:clone()
+                m.side:set(o.side * f); m.up:set(o.up * f); m.look:set(o.look * f)
+                t:set(m)
+            end
+        end
+        if h.meshes and not h.shrinkShadowsOff then
+            pcall(function() h.meshes:setShadows(false) end)
+            h.shrinkShadowsOff = true
+        end
+        h.shrunk = true
+        h.status = string.format('driver head hidden by shrinking %d RIG_Head child node(s) x%.3f (still drawn: CSP helmet '
+            .. 'rain params stay in b5, section 268r)', #h.shrinkNodes, f)
         return
     end
+    useBones = method == 'bone'
+    if h.meshes and not useBones then
+        if h.boneHidden then   -- switched from bone scale (anchor moved to RIG_Head): put the bones back first
+            for i = 1, #(h.bones or {}) do
+                local t = h.bones:at(i):getTransformationRaw()
+                if t and h.orig[i] and t.side:length() < 0.01 then t:set(h.orig[i]) end
+            end
+            h.orig, h.boneHidden = {}, false
+        end
+        h.meshes:setVisible(false)   -- re-applied every frame (cheap), in case something else shows them
+        h.meshHidden = true
+        h.status = string.format('driver head hidden by mesh (%s: %d; %d skinned + %d static under %s): %s', h.meshSource or '?',
+            #h.names, h.nSkinned or 0, h.nStatic or 0, h.top or '?', table.concat(h.names, ', '))
+        return
+    end
+    if not h.bones then return end
+    if h.meshHidden and h.meshes then pcall(function() h.meshes:setVisible(true) end); h.meshHidden = false end
     for i = 1, #h.bones do
         local t = h.bones:at(i):getTransformationRaw()
         if t then
@@ -4512,7 +4620,9 @@ local function updateHelmetVisibility()
         end
     end
     h.boneHidden = true
-    h.status = string.format('driver head hidden by bone scale in place: DRIVER:RIG_Head found x%d; no head / helmet mesh name '
+    h.status = h.meshes and string.format('driver head hidden by bone scale (DRIVER:RIG_Head x%d; still drawn, so the CSP '
+        .. 'helmet rain params stay in b5 for the FRAME_MAIN rain, section 268m)', h.nBones or 0)
+        or string.format('driver head hidden by bone scale in place: DRIVER:RIG_Head found x%d; no head / helmet mesh name '
         .. 'under %s (%d skinned + %d static meshes): %s', h.nBones or 0, h.top or '?', h.nSkinned or 0, h.nStatic or 0,
         (#(h.all or {}) > 0) and table.concat(h.all, ', ') or '(none)')
 end
@@ -8354,8 +8464,24 @@ rainDynamicSceneCopyState.f6CamApply = function(i)
     local ok_ = carId .. '#' .. (i - 1)
     local o = f.orig[ok_]
     if not o then
-        local t = cam.transform
-        o = { pos = t.position:clone(), side = t.side:clone(), up = t.up:clone(), look = t.look:clone(), fov = cam.fov }
+        -- 267a: an app reload empties f.orig while the car camera keeps the corrected transform, so the original is
+        -- kept in the session store (ac.store, lives until AC closes): a reload finds the true original, not the last
+        -- corrected one (which made the correction add up on every reload)
+        local skey = '.realvisor.f6orig.' .. ok_
+        local saved = ac.load(skey)
+        local n = {}
+        if type(saved) == 'string' then for v in saved:gmatch('[^,]+') do n[#n + 1] = tonumber(v) end end
+        if #n == 13 then
+            o = { pos = vec3(n[1], n[2], n[3]), side = vec3(n[4], n[5], n[6]), up = vec3(n[7], n[8], n[9]),
+                look = vec3(n[10], n[11], n[12]), fov = n[13] }
+        else
+            local t = cam.transform
+            o = { pos = t.position:clone(), side = t.side:clone(), up = t.up:clone(), look = t.look:clone(), fov = cam.fov }
+            ac.store(skey, string.format('%.9g,%.9g,%.9g,%.9g,%.9g,%.9g,%.9g,%.9g,%.9g,%.9g,%.9g,%.9g,%.9g',
+                o.pos.x, o.pos.y, o.pos.z, o.side.x, o.side.y, o.side.z, o.up.x, o.up.y, o.up.z,
+                o.look.x, o.look.y, o.look.z, o.fov))
+        end
+        o.idx, o.car = i - 1, carId
         f.orig[ok_] = o
     end
     local s = st.f6CamStore(carId)
@@ -8388,6 +8514,22 @@ rainDynamicSceneCopyState.f6CamApply = function(i)
     f.applied[ok_] = key
     return true
 end
+-- 267a: app closed or reloaded: every touched camera goes back to its original (the session store keeps it as well)
+ac.onRelease(function()
+    local f = rainDynamicSceneCopyState.f6Cam
+    local _, carId = rainDynamicSceneCopyState.f6CamCar()
+    for _, o in pairs(f.orig) do
+        pcall(function()
+            if o.car ~= carId then return end   -- accessCarCamera() reaches the focused car only
+            local cam = ac.accessCarCamera(o.idx)
+            if not cam then return end
+            local t = cam.transform
+            t.position:set(o.pos); t.side:set(o.side); t.up:set(o.up); t.look:set(o.look)
+            cam.transform = t
+            cam.fov = o.fov
+        end)
+    end
+end)
 -- per frame: the F6 camera in use gets its correction when entered or changed
 rainDynamicSceneCopyState.f6CamUpdate = function()
     local st = rainDynamicSceneCopyState
@@ -8436,6 +8578,162 @@ rainDynamicSceneCopyState.f6CameraTabUI = function()
             if changed then pcall(st.f6CamApply, i) end
         end
     end
+end
+------------------------------------------------------------
+-- Section 268: CSP car rain on FRAME_MAIN. Car rain (drops, streaks, tiny drops) is the wed_fx shader mode of the car
+-- renderer (txRainDrops / txRainStreaks / txRainShadow / txRainTiny + _cbRainParams b5). frameRainCSP.hlsl is a port of
+-- its RAINFX_USE_DROPS path; the per-car values come from b5 via the latch below (the 268a/b probes are gone, 268z).
+------------------------------------------------------------
+rainDynamicSceneCopyState.frameRain = { status = 'idle' }
+-- 268d/268e/268i: copy b5 into fr.latch (17x1 float) when it holds this car's _cbRainParams (shaders/frameRainLatch.hlsl).
+-- Main view only (the check uses the main camera). 'tag' counts where the copy is tried.
+rainDynamicSceneCopyState.frameRainLatchTags = { ['track.opaque'] = 0, opaque = 1, ['track.transparent'] = 2, transparent = 3, smoke = 4 }
+rainDynamicSceneCopyState.frameRainLatch = function(tag)
+    local st = rainDynamicSceneCopyState
+    local r = cfg.RUNTIME
+    local fr = st.frameRain
+    if r.RAIN_VISOR_OPTICS_FRAME_RAIN == false or activeEnableMode ~= 1 then return end
+    if (st.offscreenCaptureActive or 0) > 0 then return end
+    local sim = ac.getSim()
+    if (sim.rainIntensity or 0) <= 0 and (sim.rainWetness or 0) <= 0 then return end
+    local car = ac.getCar(math.max(sim.focusedCar or 0, 0))
+    if not car then return end
+    if not fr.latch then
+        fr.latch = ui.ExtraCanvas(vec2(17, 1), 1, render.AntialiasingMode.None, render.TextureFormat.R32G32B32A32.Float)
+        fr.latch:setName('RealVisor frame rain latch')
+        fr.latch:clear(rgbm(0, 0, 0, 0))
+    end
+    if not fr.latchSrc then
+        local f = io.open(appFolder .. '/shaders/frameRainLatch.hlsl', 'rb')
+        if not f then fr.latchStatus = 'latch shader file missing'; return end
+        fr.latchSrc = f:read('*a'); f:close()
+        fr.latchP = { async = true, blendMode = render.BlendMode.Opaque, shader = fr.latchSrc, textures = {},
+            values = { gRfxTagIdx = 0, gRfxOriginShift = vec3(), gRfxOrientMin = 0.9995, gRfxCarPosC = vec3(), gRfxCarSide = vec3(), gRfxCarUp = vec3(), gRfxCarLook = vec3(), gRfxMaxOffset = 4, gRfxFrame = 0 } }
+    end
+    local v = fr.latchP.values
+    v.gRfxCarPosC:set(car.position):sub(sim.cameraPosition)
+    v.gRfxCarSide:set(car.side)
+    if sim.originShift then v.gRfxOriginShift:set(sim.originShift) end
+    v.gRfxOrientMin = 0.9995   -- 268r: ~1.8 deg always (the 268o 30 deg took a wrong set with the head hidden)
+    v.gRfxCarUp:set(car.up)
+    v.gRfxCarLook:set(car.look)
+    v.gRfxFrame = fr.frame or 0
+    fr.latchTries = (fr.latchTries or 0) + 1
+    fr.latchTag = tag
+    v.gRfxTagIdx = st.frameRainLatchTags[tag] or 0
+    if fr.latch:updateWithShader(fr.latchP) == false then fr.latchStatus = 'latch shader compiling (or failed)'; return end
+end
+-- 268c: CSP car rain on FRAME_MAIN (shaders/frameRainCSP.hlsl): pass 0 multiplies (k), pass 1 adds (CSP water layer)
+rainDynamicSceneCopyState.frameRainDraw = function(mirror)
+    local st = rainDynamicSceneCopyState
+    local r = cfg.RUNTIME
+    local fr = st.frameRain
+    if r.RAIN_VISOR_OPTICS_FRAME_RAIN == false or not visor then fr.status = 'off'; return end
+    local sim = ac.getSim()
+    if (sim.rainIntensity or 0) <= 0 and (sim.rainWetness or 0) <= 0 then fr.status = 'dry: nothing to draw'; return end
+    local mesh = visor:findMeshes('FRAME_MAIN')
+    if mesh:size() == 0 then fr.status = 'FRAME_MAIN not found'; return end
+    if not fr.src then
+        local f = io.open(appFolder .. '/shaders/frameRainCSP.hlsl', 'rb')
+        if not f then fr.status = 'shader file missing'; return end
+        fr.src = f:read('*a'); f:close()
+    end
+    if not fr.p then
+        local okT, tex = pcall(function() local d = mesh:getTextureSlotDetails(1, 'txDiffuse'); return d and d.filename end)
+        local diffuse = okT and tex and tex ~= '' and tex or nil
+        fr.diffuse = diffuse or 'color::#ffffff'
+        fr.p = {}
+        for pass = 0, 1 do
+            fr.p[pass] = { transform = 'original', async = true, shader = fr.src, xf = mat4x4(),
+                values = { gRfxPass = pass, gRfxOrigin = vec3(), gRfxAxX = vec3(), gRfxAxY = vec3(), gRfxAxZ = vec3(), gRfxFrame = 0 },
+                textures = { txRfxDiffuse = fr.diffuse, txRfxLatch = 'color::#000000' } }
+        end
+    end
+    local car = ac.getCar(math.max(sim.focusedCar or 0, 0))
+    if not mirror then st.frameRainLatch('transparent') end
+    if not fr.latch then fr.status = 'waiting for the rain parameter latch'; return end
+    -- 268d: rain space = the helmet frame, each car axis (side, up, look) matched to the closest signed helmet axis
+    -- (kept while it still matches, dot > 0.6), so the drops stay on the shell and the CSP wind keeps its car meaning
+    local hw = mesh:getWorldTransformationRaw()
+    fr.hAx = fr.hAx or { vec3(), vec3(), vec3() }
+    fr.hAx[1]:set(hw.side):normalize(); fr.hAx[2]:set(hw.up):normalize(); fr.hAx[3]:set(hw.look):normalize()
+    fr.axMap = fr.axMap or {}
+    -- 268x: reference = car axes; the rain axes then follow the latched Q snapped to a signed permutation (268y).
+    -- (268v/268w used the helmet mesh axes: they already hold the flip, so the flow stayed reversed)
+    local cAx = car and { car.side, car.up, car.look } or { vec3(1, 0, 0), vec3(0, 1, 0), vec3(0, 0, 1) }
+    local remap = false
+    for k = 1, 3 do
+        local m = fr.axMap[k]
+        if not m or fr.hAx[m[1]]:dot(cAx[k]) * m[2] < 0.6 then remap = true end
+    end
+    if remap then
+        for k = 1, 3 do
+            local bi, bs, bd = 1, 1, -2
+            for i = 1, 3 do
+                local dd = fr.hAx[i]:dot(cAx[k])
+                if math.abs(dd) > bd then bi, bs, bd = i, dd < 0 and -1 or 1, math.abs(dd) end
+            end
+            fr.axMap[k] = { bi, bs }
+        end
+    end
+    local ok, res = true, nil
+    for pass = 0, 1 do
+        local p = fr.p[pass]
+        p.textures.txRfxLatch = fr.latch
+        local vv = p.values
+        vv.gRfxOrigin:set(hw.position)
+        -- 268w: rain axis j = our axis matched to reference axis rainMap[j].k, times its sign (from the latched Q:
+        -- where CSP's extTransform sends the helmet mesh axes; identity until known)
+        do   -- 268y: keep the rain axis map current without the editor (1 Hz latch readback)
+            local now = os.clock()
+            if fr.latch and not fr.qBusy and (not fr.qT or now - fr.qT > 1) then
+                fr.qT, fr.qBusy = now, true
+                fr.latch:accessData(function(err, data)
+                    fr.qBusy = false
+                    if err or not data then return end
+                    local c = rgbm()
+                    data:colorTo(c, 2, 0)
+                    local lf = c.mult
+                    rainDynamicSceneCopyState.frameRainQMap(fr, data, lf)
+                    data:dispose()
+                    fr.latchStatus = lf <= 0 and 'latch: no valid rain params yet (b5 never matched this car)'
+                        or string.format('latch: %d frames old', (fr.frame or 0) - lf)
+                end)
+            end
+        end
+        local rm = fr.rainMap or { { 1, 1 }, { 2, 1 }, { 3, 1 } }
+        if not fr.rainMap then fr.status = 'waiting for the rain axes (latch readback)'; return end   -- 268z
+        for j, dst in ipairs({ vv.gRfxAxX, vv.gRfxAxY, vv.gRfxAxZ }) do
+            local k, sg = rm[j][1], rm[j][2]
+            dst:set(fr.hAx[fr.axMap[k][1]]):scale(fr.axMap[k][2] * sg)
+        end
+        vv.gRfxFrame = fr.frame or 0
+        p.mesh = mesh
+        p.transform = 'original'
+        if not mirror then
+            p.xf:set(mesh:getWorldTransformationRaw())
+            local dir = sim.cameraPosition - p.xf.position
+            local len = dir:length()
+            if len > 1e-4 then p.xf.position = p.xf.position + dir * (0.001 / len) end
+            p.transform = p.xf
+        end
+        local v = p.values
+        v.gRfxWetMap = car and car.bodyWetness or 1
+        v.gRfxExposure = r.RAIN_VISOR_OPTICS_FRAME_RAIN_EXPOSURE or 1
+        v.gRfxUseShadow = r.RAIN_VISOR_OPTICS_FRAME_RAIN_SHADOW == false and 0 or 1
+        v.gRfxDebug = r.RAIN_VISOR_OPTICS_FRAME_RAIN_DEBUG and 1 or 0
+        render.setBlendMode(pass == 0 and render.BlendMode.BlendMultiply or render.BlendMode.BlendAdd)
+        render.setDepthMode(render.DepthMode.ReadOnlyLessEqual)
+        if r.RAIN_VISOR_OPTICS_FRAME_RAIN_DEBUG and pass == 0 then
+        else
+            ok, res = pcall(render.mesh, p)
+            if not ok or res == false then break end
+        end
+    end
+    local msg = not ok and ('draw error: ' .. tostring(res)) or res == false and 'compiling (or failed: custom_shaders_patch.log)'
+        or string.format('drawn (body wetness %.2f, diffuse %s)', car and car.bodyWetness or -1,
+            fr.diffuse == 'color::#ffffff' and 'white fallback' or 'KN5')
+    if mirror then fr.mirrorStatus = msg else fr.status = msg end
 end
 rainDynamicSceneCopyState.camAnchorNames = { 'Game camera + offset', 'Driver neck', 'Hidden (visor off)' }
 -- Profile switch without writing settings.ini: GENERAL.ACTIVE (the manual choice) stays as saved.
@@ -8757,10 +9055,15 @@ rainDynamicSceneCopyState.tintExtDraw = function(mirror)
     local st = rainDynamicSceneCopyState
     local t, r = st.tintExt, cfg.RUNTIME
     if (st.offscreenCaptureActive or 0) > 0 then t.skipCapture = (t.skipCapture or 0) + 1; return end
-    if r.RAIN_VISOR_OPTICS_TINT_EXT == false then t.status = 'off'; return end
     -- 266e: the fallback / mirror callbacks run whatever the app state: 'Enable Real Visor' off (or the camera anchor
     -- 'Hidden') must leave no exterior glass behind
     if activeEnableMode ~= 1 then t.status = 'off (Real Visor disabled)'; if mirror then t.mirrorStatus = t.status end; return end
+    if mirror or st.eyeOutside then   -- 268c: the helmet shell is not seen from inside
+        pcall(st.frameRainDraw, mirror)
+        render.setBlendMode(render.BlendMode.BlendPremultiplied)
+        render.setDepthMode(render.DepthMode.ReadOnly)
+    end
+    if r.RAIN_VISOR_OPTICS_TINT_EXT == false then t.status = 'off'; return end
     local stack = st.tintStack()
     local clearExt = st.mrrClean.extClear == true   -- 264a: cockpit too (mirrors), unless MRR_CLEAN_COCKPIT = false
     local ex = stack and stack.exterior(clearExt)   -- 264: under the cleared EXT texture the clear visor is drawn too
@@ -8879,6 +9182,21 @@ rainDynamicSceneCopyState.tintExtDraw = function(mirror)
         or ('drawn on GLASS_EXT_MRR (' .. (dz.title or dz.name) .. ')')
     if mirror then t.mirrorStatus = msg else t.status = msg; t.mainDraws = (t.mainDraws or 0) + 1 end
 end
+-- 268i: in some cameras (F6 onboard) this car's body rain params are never the last b5 at the two hooks below, so the
+-- latch also tries at every other main-view hook (which one takes it: FRAME_MAIN editor, debug)
+for _, hk in ipairs({ { 'main.track.opaque', 'track.opaque' }, { 'main.track.transparent', 'track.transparent' },
+    { 'main.smoke', 'smoke' } }) do
+    render.on(hk[1], function()
+        local ok, err = pcall(rainDynamicSceneCopyState.frameRainLatch, hk[2])
+        if not ok then rainDynamicSceneCopyState.frameRain.latchStatus = 'latch error: ' .. tostring(err) end
+    end)
+end
+render.on('main.root.opaque', function()   -- 268d: second chance to catch this car's rain params in b5
+    local fr = rainDynamicSceneCopyState.frameRain
+    fr.frame = (fr.frame or 0) + 1
+    local ok, err = pcall(rainDynamicSceneCopyState.frameRainLatch, 'opaque')
+    if not ok then fr.latchStatus = 'latch error: ' .. tostring(err) end
+end)
 render.on('main.root.transparent', function()
     local st = rainDynamicSceneCopyState
     if st.tintExt.viewKey and st.tintExt.viewKey == st.renderViewKey() then return end   -- 263d: drawn before the rain
@@ -8982,7 +9300,58 @@ do
         ui.text('  film: ' .. (st.tintExt.filmStatus or ((st.mrrClean.film or st.mrrClean.coatFilm) and 'waiting'
             or 'off (MRR clean off or no mask)')))
     end
+    -- 268y: rain axis map from the latched Q (texels 8..10), from the draw's 1 Hz latch readback (268x only updated it
+    -- while the editor was open, so the flow ran backwards until then)
+    rainDynamicSceneCopyState.frameRainQMap = function(fr, data, lf)
+        local c = rgbm()
+        -- 268w: Q (texels 8..10) = rain-space images of the car side / up / look. The reference axes
+        -- (helmet mesh, or car) go through it to find which rain axis (and sign) each one becomes
+        local Q = {}
+        for qi = 1, 3 do data:colorTo(c, 7 + qi, 0); Q[qi] = vec3(c.rgb.r, c.rgb.g, c.rgb.b) end
+        local simQ = ac.getSim()
+        local carQ = ac.getCar(math.max(simQ.focusedCar or 0, 0))
+        if carQ and Q[1]:length() > 0.5 and Q[2]:length() > 0.5 and Q[3]:length() > 0.5
+            and lf > 0 then
+            -- 268x: reference = car axes (as in 268q, the only state with the right direction): the map is
+            -- Q snapped to its nearest signed permutation, so the head turn inside Q is left out
+            local ref = { carQ.side, carQ.up, carQ.look }
+            local img = {}
+            for k = 1, 3 do
+                local n = ref[k]
+                img[k] = Q[1] * n:dot(carQ.side) + Q[2] * n:dot(carQ.up) + Q[3] * n:dot(carQ.look)
+            end
+            local map, txt = {}, {}
+            for j = 1, 3 do
+                local bk, bs, bv = 1, 1, -1
+                for k = 1, 3 do
+                    local v = j == 1 and img[k].x or j == 2 and img[k].y or img[k].z
+                    if math.abs(v) > bv then bk, bs, bv = k, v < 0 and -1 or 1, math.abs(v) end
+                end
+                map[j] = { bk, bs }
+                txt[j] = ({ 'x', 'y', 'z' })[j] .. '=' .. (bs < 0 and '-' or '+') .. ({ 'side', 'up', 'look' })[bk]
+            end
+            fr.rainMap = map
+            fr.rainMapText = table.concat(txt, ' ') .. ' (car axes, Q snapped)'
+        end
+    end
     rainDynamicSceneCopyState.mrrEditorUI = {
+        FRAME_MAIN = function()   -- 268c
+            local st = rainDynamicSceneCopyState
+            local r = cfg.RUNTIME
+            ui.text('CSP car rain on the shell (section 268; outside cameras + car mirrors)')
+            ck('  draw CSP car rain (drops, streaks, tiny drops; CSP maps and wind)', 'RAIN_VISOR_OPTICS_FRAME_RAIN')
+            sl('  exposure (x car body wetness)', 'RAIN_VISOR_OPTICS_FRAME_RAIN_EXPOSURE', 0.0, 2.0, '%.2f')
+            ck('  CSP rain shadow (no drops under cover)', 'RAIN_VISOR_OPTICS_FRAME_RAIN_SHADOW')
+            sl('  hidden driver head: helmet / face scale (CSP rain needs >= ~0.38)', 'RAIN_VISOR_HEAD_SHRINK', 0.01, 1.0, '%.3f')
+            ck('  debug: drop mask (green; red = latched rain params older than 30 frames)', 'RAIN_VISOR_OPTICS_FRAME_RAIN_DEBUG')
+            local fr = st.frameRain
+            ui.text('  outside: ' .. tostring(fr.status) .. ' | mirror: ' .. tostring(fr.mirrorStatus or '-'))
+            if r.RAIN_VISOR_OPTICS_FRAME_RAIN_DEBUG then
+                ui.textWrapped('  head hide: ' .. tostring(st.helmetHide.status))
+                ui.text('  ' .. tostring(fr.latchStatus or 'latch: -'))
+                ui.text('  rain axes (from latched Q): ' .. tostring(fr.rainMapText or 'not known yet'))
+            end
+        end,
         GLASS_EXT_MRR = function()
             local st = rainDynamicSceneCopyState
             mrrCommon()

@@ -8604,3 +8604,479 @@ change, an anchor change (cameraConfigUpdate re-applies once when the anchor fli
 - **업데이트:** `cameraConfigUpdate` 다음에 매 프레임 `f6CamUpdate`를 pcall로 부른다.
 - **검증:** lupa 컴파일 OK, `check_project.py` 통과.
 - **게임 확인(사용자):** 각 F6 카메라 원점 기준으로 side + = 오른쪽, up + = 위, forward + = 전방. 월드나 차량 기준으로는 카메라마다 방향이 다르지만, 카메라 원점 기준으로는 일관되고 정상이다.
+
+## 268. 검토: CSP 차량 빗방울 효과를 FRAME_MAIN에 복제할 수 있는가 (2026-12-10)
+
+- **요청:** CSP 비 효과는 드라이버 헬멧에도 빗방울과 바람에 의한 흐름을 그린다(차량 표면과 같은 방식). 이 효과를 우리 헬멧 FRAME_MAIN에 그대로 복제할 수 있는지 검토한다.
+- **CSP 쪽 사실(조사):**
+  - 차량 빗방울과 젖음은 CSP의 컴파일된 차량 셰이더 안에서 처리된다. `extension/shaders.zip`은 172바이트 빈 껍데기이고, 소스는 배포되지 않는다.
+  - 공개 설정에서 보이는 연결점은 재질 속성뿐이다(예: `materials_interior.ini`의 `RainFX.WindscreenExclude`). 차량 config에서 카 KN5 재질에만 붙는다.
+  - Lua SDK에 노출된 것은 수치뿐이다: `car.bodyWetness`("실제 젖음은 2D 맵"), `sim.rainWetness`. 그 2D 맵이나 빗방울 텍스처를 Lua 메쉬 셰이더에 바인딩하는 문서화된 이름은 없다. `carN::dynamic::X`가 차량 동적 텍스처를 열지만 키 목록이 문서화되어 있지 않다.
+  - `loadKN5`로 올린 우리 KN5에는 차량 RainFX 셰이더 변형이 붙지 않는다. `render.mesh` 템플릿(`tmp/visor_optics_shaders/*.hlsl`)에도 비/젖음 입력이 없다.
+  - 사용할 수 있는 자원: `extension/textures/rain_fx/drops.dds`, `hits.dds`(CSP 빗방울/충돌 텍스처, 게임 로컬 파일).
+- **결론:** CSP 효과를 "그대로" 연결(같은 셰이더, 같은 젖음 맵 공유)하는 길은 공개 API로는 없다. 남는 길은 시각적으로 같은 방식을 우리 셰이더로 다시 만드는 것이다.
+  - **A. CSP식 절차 텍스처 방식(권장):** FRAME_MAIN 위에 오버레이 패스 하나(film 패스처럼 `render.mesh`, premultiplied).
+    - 헬멧 로컬 triplanar로 drops 텍스처를 깔아 UV 이음새를 피한다.
+    - 노출 마스크: 위/정면을 향한 면(헬멧 프레임의 월드 업, 진행 방향)만 맺힌다.
+    - 흐름: 속도에 비례한 바람 방향(헬멧 로컬로 변환한 차량 진행 반대 방향)과 중력을 섞은 방향으로 줄무늬를 늘린다.
+    - 젖음: `sim.rainWetness` / `car.bodyWetness`로 거칠기와 어두움을 조절하고, 반사는 기존 틴트/필름처럼 큐브맵으로.
+    - 비용: 오버레이 1회(외부, 미러). 시뮬레이션 없음. 고정비가 작다.
+  - **B. RainFX v2 시뮬레이션 재사용:** 셀 시뮬레이션을 FRAME_MAIN 표면에 하나 더 돌린다. 개별 방울의 합쳐짐과 흐름이 물리적으로 맞지만, FRAME_MAIN 전용 지오메트리 베이크(du/dv/position/spawn)가 필요하고, 매 프레임 P1/P2 고정비가 거의 두 배가 된다. 헬멧 셸은 화면에서 작게 보여서 비용 대비 이득이 작다.
+- **결정 대기:** A로 프로토타입을 만들지 사용자 확인.
+
+## 268a. CSP 차량 비 효과 분석(dwrite.dll, 0.3.1 preview2)과 FRAME_MAIN 프로브 (2026-12-10)
+
+- **사용자 결정:** CSP 방식으로 만들고 차량과 차이가 없도록 똑같이 따라한다(차량과 다른 느낌이 나면 안 된다). 필요하면 dwrite.dll을 조사한다.
+- **방법:** `docs/tools/csp_shader_inventory.py`의 리더로 dwrite.dll 내장 `shaders.zip`의 RDEF를 전수 조사했다(14,046개). 대상 셰이더는 `docs/tools/dxbc_disasm.py`로 역어셈블해 `docs/diagnostics/2026-12-10/wed_fx__*.fxo.asm`에 두었다.
+- **찾은 것:**
+  - 차량(과 트랙 일부)의 빗방울·흐름은 셰이더 모드 **`wed_fx`**(`wed_fs`, `_l` 변형 포함)다. 일반 모드 `main_fx`에는 비 리소스가 없다. 같은 셰이더(예: `smCarPaint`, `ksPerPixelMultiMap`)가 비가 오면 `wed` 변형으로 바뀐다.
+  - 리소스: `txRainDrops`(t27), `txRainStreaks`(t28), `txRainShadow`(t29, 2D 배열, 비 그림자), `txRainTiny`(t30), cbuffer `_cbRainParams`(b5).
+  - `_cbRainParams`에서 PS가 쓰는 값: `extRotate0/1`(2D 회전), `extRotateMix`, `extRainMult`, `extStreamMult`, `extDir0/1`(표면 접선 방향), `extShadowTransformG`. VS가 쓰는 값: `extTransform`(월드 → 비 공간), `extCarWetness`, `extCarWetnessTransformC`, `extRainHeatingK`.
+  - **VS:** `(월드 위치 − 카메라)`와 법선을 `extTransform`으로 비 공간에 옮겨 PS에 넘긴다(o8, o9).
+  - **PS 구조(명령 요약):**
+    1. 거리 페이드(20–30 m 밖은 생략).
+    2. 비 그림자: `extShadowTransformG`로 `txRainShadow`를 3탭 PCF. 지붕 아래 등은 젖지 않는다.
+    3. 두 회전(`extRotate0`, `extRotate1`, `extRotateMix`로 혼합)마다:
+       - 위를 향한 면(법선 성분 > 0.4): `txRainDrops`를 비 공간 xz × 3.6으로 두 번 샘플링한다. 무작위 오프셋은 노이즈 × 8 프레임 인덱스의 sincos(3, 7)이고, smoothstep으로 섞어 방울이 생기고 사라지게 한다. 노멀 xy와 마스크를 얻는다.
+       - 옆면(< 0.8): `txRainStreaks`를 4방향(0.7071 대각) 투영 중 하나로 샘플링한다. 흐름 줄무늬다.
+       - 두 결과를 법선 성분 0.4–0.8 사이에서 섞는다.
+    4. `txRainTiny`: 위/옆 투영 2.4–2배 스케일의 작은 방울.
+    5. 최종: 물 마스크로 표면 법선을 기울이고, 광택(스펙)을 키운다. 결과는 그 셰이더의 원래 조명 계산에 그대로 들어간다.
+  - 값(`extRotate`, `extDir`, `extRainMult` 등)은 CSP가 실행 중 채운다. 정적 분석으로는 알 수 없다.
+- **판단:** "차량과 똑같이"를 가장 확실하게 얻는 길은 CSP가 우리 FRAME_MAIN도 `wed` 모드로 그리게 만드는 것이다. 그러면 텍스처, 파라미터, 조명이 모두 CSP 그대로다. 공개 API로 시험할 수 있는 지렛대:
+  - 앵커가 차량 트리 안에 있을 때(neck 모드, `cameraAnchor:setParent(neck)`): 이미 차량 노드 아래에서 그려진다.
+  - `cameraAnchor:setVirtualCarFlag(true)`: `carsRoot:yes` 아래 노드를 차량으로 취급하는 플래그.
+  - 셰이더 설정 비교: `dumpShaderReplacements()`로 FRAME_MAIN과 차량 헬멧 메쉬를 나란히 덤프한다.
+- **프로브(RainFX 탭 → "FRAME_MAIN CSP car rain probe"):**
+  - 현재 앵커가 차량 트리에 있는지 표시.
+  - 체크박스: 앵커의 가상 차량 플래그.
+  - 버튼: `tmp/rainprobe_<시각>.txt`로 덤프(차 ID, 비 강도·젖음, 앵커 상태, FRAME_MAIN과 차량 헬멧/첫 메쉬의 머티리얼·셰이더·replacement 덤프).
+- **다음:** 비 오는 외부 시점에서 (1) neck 모드, (2) 가상 차량 플래그로 FRAME_MAIN에 방울이 붙는지 본다. 붙지 않으면 덤프를 비교해 다른 지렛대를 찾고, 그래도 안 되면 위 PS 구조를 FRAME_MAIN 오버레이로 이식한다(CSP 텍스처 `textures/rain_fx/drops.dds` 등을 쓰고, `extRotate`/`extDir`/`extTransform` 값은 차량과 같은 기준으로 우리가 계산).
+- **검증:** lupa 컴파일 OK, `check_project.py` 통과. 게임 확인 전이다.
+
+## 268b. 프로브 결과와 슬롯 프로브 (2026-12-10)
+
+- **게임 확인(사용자, 덤프 `tmp/rainprobe_20261210_145447.txt`, `..._145517.txt`):**
+  - 비 오는 외부 시점이고, 차량에는 빗방울이 맺힌다. neck 모드(앵커가 드라이버 목 뼈 아래)였다.
+  - 가상 차량 플래그를 끈 경우와 켠 경우 모두 FRAME_MAIN에는 방울이 없다.
+  - 덤프: FRAME_MAIN(`ksPerPixelMultiMap`)과 차량 헬멧(`bell_hp7_v4a:*`, `ksPerPixelMultiMap_NMDetail`)의 shader replacement에 비 관련 키나 플래그 차이가 없다. 차이는 재질 값과 텍스처뿐이다.
+  - 결론: `wed` 모드 선택은 CSP 내부(차량 KN5 로드 시)에서 정해진다. 노드 위치와 공개 플래그로는 켤 수 없다.
+- **비 맵의 출처:** `txRainDrops/Streaks/Tiny`는 파일이 아니다. `textures/rain_fx/drops.dds`는 1024² 8bpp(단일 채널)라 RGBA로 샘플링되는 `txRainDrops`와 다르다. CSP가 실행 중 `accRainMap_*` 셰이더(`dropsStateSpawn/Update/Finalize`, `streaksFade/Finalize`, `tiny/tinyStateUpdate/tinySmooth`, `wetSpot/wetDim/wetCopy`)로 매 프레임 생성한다.
+- **"똑같이"의 길:**
+  1. **슬롯 재사용(가장 정확):** Lua 메쉬 템플릿은 b5, t27–t30을 쓰지 않는다. 차량 비 패스가 묶어 둔 리소스가 우리 그리기 시점까지 남아 있으면, CSP의 실제 맵과 파라미터를 그대로 읽어 wed PS 블록을 FRAME_MAIN 오버레이로 옮길 수 있다. 차량과 같은 맵, 같은 값이다.
+  2. 남아 있지 않으면: `accRainMap_*` 파이프라인을 역어셈블해 우리 쪽에서 맵을 생성해야 한다(작업량이 크다).
+- **슬롯 프로브(`shaders/frameRainProbe.hlsl`, RainFX 탭):** FRAME_MAIN을 불투명으로 덮어 다음 중 하나를 보여 준다.
+  - drops t27, streaks t28, tiny t30(`extTransform`으로 옮긴 비 공간 xz, wed와 같은 배율).
+  - cbuffer 값: R = `extRainMult`, G = `extStreamMult`, B = `extRotateMix` / `|extDir0|`, `|extDir1|`, `|extRotate0|`.
+  - 비 공간 위치의 frac(`extTransform`이 정상인지).
+  - 자홍색 = 그 슬롯이 모두 0(비어 있음). gain 슬라이더로 밝기를 키운다.
+  - 그리기 위치: `tintExtDraw` 끝(외부 시점, 미러). 눈이 바이저 안이거나 TINT_EXT가 꺼져 있으면 그리지 않는다.
+- **검증:** lupa 컴파일 OK, 오프라인 컴파일 `rainprobe OK`. 게임 확인 전이다.
+
+## 268c. 슬롯 프로브 결과와 CSP 차량 비 이식 (2026-12-10)
+
+- **게임 확인(사용자, 비 오는 외부 시점, 6개 모드 스크린샷):** 모든 슬롯이 살아 있다.
+  - drops t27: 방울 자리에만 값이 있고 나머지는 0(자홍)이다. 방울 맵이 맞다.
+  - streaks t28: 흐름 줄무늬 노멀(노랑 바탕에 세로 줄).
+  - tiny t30: 작은 방울 노멀(파랑 바탕).
+  - cbuffer: `extStreamMult`가 크고 `extRainMult`, `extRotateMix`는 작다. `|extDir0|`, `|extDir1|`, `|extRotate0|`은 모두 1 이상(흰색)으로 단위 벡터다.
+  - 비 공간 위치 frac: 정상적인 연속 값이다.
+  - 결론: 차량 비 패스가 묶어 둔 CSP 맵과 파라미터를 우리 그리기에서 그대로 읽을 수 있다.
+- **원본 소스 발견:** 저장소의 `acc-shaders-master/custom_objects/common/rainFX.hlsl`(+ `rainFX_consts.hlsl`, `rainFX_impl.hlsl`)가 `wed` 모드의 원본이다. 역어셈블(§268a)과 구조가 일치한다(플래그 16 = `FLAG_IS_TRACK_MATERIAL`, 1024 = `FLAG_RAINFX_NO_RUNNING_WATER`, Poisson 3탭 표가 icb와 같다).
+- **차량 경로(`RAINFX_USE_DROPS`)에서 CSP가 하는 일:**
+  - 표면 색은 그대로다(dimming 1, `RAINFX_SHINY`/`RAINFX_REFLECTIVE`는 바로 반환).
+  - `_rainFx_rainMap` → `_rainFx_rainMapDrops`: 비 그림자, 두 회전의 방울/줄무늬 혼합, 작은 방울, 거리 페이드로 방울 법선과 알파, 가장자리 음영(occlusion)을 만든다.
+  - `_rainFx_water_impl`: 최종 색에 큐브맵 반사(mip 2), 태양 스펙(exp 200), 가장자리 어둡게를 더한다. 식은 `out = (base + a1)·k + amb·0.03·(1 − k) + spec·α`, `k = lerp(1, occlusion, α·0.8)`.
+- **이식(`shaders/frameRainCSP.hlsl`):** 위 함수들을 원본 그대로 옮겼다.
+  - 리소스: t27/t28/t29/t30, b5를 원본 이름으로 선언해 차량 패스가 남긴 것을 읽는다. cbLighting(b2)의 `extSceneRain`(`_pad5.z`), `extSceneWetness`(`_pad5.w`), `extLODDistanceMult`(`_pad12`), `extSpecularColor`(`gSpecularColor`)는 템플릿 이름으로 연결했다(오프셋 확인).
+  - 차량 재질 값: 트랙 플래그 0(스케일 0.75, 그림자 슬라이스 0), 흐르는 물 허용.
+  - 두 패스: pass 0 `BlendMultiply`로 k, pass 1 `BlendAdd`로 더하는 항. FRAME_MAIN 위에 `ReadOnlyLessEqual`로 그린다(외부 시점은 카메라 쪽으로 1 mm).
+  - `reflColorMult`는 FRAME_MAIN 디퓨즈에서 계산한다(`getTextureSlotDetails`로 KN5 텍스처를 찾고, 없으면 흰색).
+- **원본과 다른 점(대체한 입력):**
+  - 차량 KN5의 정점별 젖음(`vsLoadWet` × `extCarWetness`, 2면 차량 젖음 맵)은 우리 메쉬에 없다. 대신 `car.bodyWetness`(차량 젖음 맵의 근사)를 쓴다: `vao = 2 · bodyWetness · EXPOSURE`(`extCarWetness == 2`일 때).
+  - 태양 그림자: CSP 전체 그림자 대신 템플릿의 `getApproximateSceneShadow`.
+  - 동적 조명(헤드라이트 등)의 비 스펙(LIGHTINGFX)은 없다.
+  - 앰비언트 항(×0.03)은 `gAmbientColor`로 대체했다.
+- **위치와 설정:** `tintExtDraw` 앞부분(외부 시점과 미러, Real Visor 켜짐일 때, 틴트 설정과 무관). FRAME_MAIN 편집기(KN5 탭 → FRAME_MAIN)에 켜기, exposure, 비 그림자, 디버그(방울 마스크 초록), 상태 표시.
+  - 키: `RAIN_VISOR_OPTICS_FRAME_RAIN`, `..._EXPOSURE`(1.0), `..._SHADOW`(true), `..._DEBUG`(false).
+- **위험:** 슬롯 재사용은 그리기 순서에 기대는 방법이다. 차량 비 패스보다 먼저 그리거나 다른 객체가 슬롯을 덮으면 값이 달라진다(프로브에서는 외부, 미러 모두 정상). 비 그림자 t29는 프로브로 직접 보지 않았다: 방울이 전혀 안 보이면 SHADOW를 꺼서 확인한다.
+- **검증:** lupa 컴파일 OK, 오프라인 컴파일 `framerain OK`, `check_project.py` 통과. 게임 확인 전이다.
+
+## 268d. 첫 게임 확인: 흔들림과 깜빡임 수정 (2026-12-10)
+
+- **사용자 확인(디버그 영상 2개):**
+  - 위치에 고정된 방울 패턴이 그려지고, 차량이 젖고 마르는 흐름을 함께 따라간다.
+  - 차량 같은 흐름 패턴은 보이지 않는다.
+  - 문제 1: 패턴이 바이저에 고정되지 않고 주행 중 차량 움직임에 따라 흔들린다.
+  - 문제 2: 카메라 거리와 구도에 따라 보였다 안 보였다 하고, 어떤 지점에서는 강하게 깜빡인다. 가까울 때나 카메라가 실내에 들어갈 때 주로 보인다.
+- **원인 1:** 비 공간으로 차량 패스의 `extTransform`(차체 좌표)을 썼다. 머리와 헬멧은 차체에 대해 움직이므로 방울 패턴이 헬멧 위에서 미끄러진다.
+- **원인 2:** b5는 비 전용이 아니다. 원본 소스에서 파티클, 나무(`cbTreeMeshData`), 와이퍼, WFX 스프라이트와 구름, 계기판, 실내 마스크 등이 모두 b5를 쓴다. `main.root.transparent` 시점의 b5는 그 직전에 그린 객체의 것이라, 카메라 위치와 구도(그리기 순서)에 따라 우리 차의 비 파라미터가 아닐 때가 많다. 그러면 `extRainMult`/`extStreamMult`가 엉뚱한 값이 되어 방울이 사라지거나 깜빡인다. 흐름 패턴이 없던 것도 같은 원인일 가능성이 높다. t27–t30은 비 전용 슬롯이라 안정적이다.
+- **수정 1, 헬멧 좌표계:** FRAME_MAIN 월드 변환의 축(side, up, look)을 차량 축(`car.side`, `car.up`, `car.look`)에 가장 가까운 부호 있는 축으로 대응시킨다. 대응이 유지되는 동안(dot > 0.6) 바꾸지 않는다. 비 공간을 `posL = (d·X, d·Y, d·Z)`(`d` = 월드 위치 − 헬멧 원점)로 만든다. 방울은 헬멧에 고정되고, CSP 바람과 회전 값은 차량 축 의미 그대로 쓴다.
+- **수정 2, 비 파라미터 래치(`shaders/frameRainLatch.hlsl`):**
+  - 8×1 R32G32B32A32 캔버스에 `updateWithShader`로 복사한다.
+  - b5가 이 차의 `_cbRainParams`일 때만 쓰고, 아니면 discard해서 직전 값을 유지한다. 검사 항목:
+    - `extTransform`이 차량 up을 +Y(> 0.97), look을 ±Z(> 0.97)로 보낸다.
+    - 차량 원점(메인 카메라 기준)이 비 공간 원점에서 4 m 안에 있다.
+    - `extRotate0/1`, `extDir0/1`이 단위 길이이고, 배수가 정상 범위이며, 유한한 값이다.
+  - 시도 시점: `main.root.opaque`와 `main.root.transparent`(빗방울 그리기 직전). 메인 뷰만 쓴다.
+  - 텍셀 배치: 0 = reg 12(회전 2개), 1 = reg 13(rainMult, streamMult, heatingK, rotateMix), 2 = (dir0, 래치 프레임), 3 = (dir1, carWetness), 4..7 = `extShadowTransformG`.
+  - `frameRainCSP.hlsl`은 이제 b5를 직접 읽지 않고 래치만 읽는다. 미러도 같은 래치를 쓴다.
+- **진단:**
+  - 디버그 모드에서 빨강은 래치가 30프레임보다 오래되었다는 뜻이다(최근 b5가 이 차 것이 아니었음).
+  - FRAME_MAIN 편집기에 1 Hz 래치 상태를 표시한다(나이, rainMult, streamMult, rotateMix, carWetness). "no valid rain params yet"가 계속 나오면 검사 조건(축 또는 4 m)이 CSP 비 공간과 맞지 않는 것이다.
+- **남은 위험:**
+  - 비 그림자 변환은 래치 시점의 것이라, 래치가 오래되면 차량 이동만큼 어긋난다. 디버그의 빨강으로 확인한다.
+  - 다른 차가 4 m 안에서 같은 방향으로 달리면 그 차의 값이 들어갈 수 있다.
+- **검증:** lupa OK, 오프라인 컴파일 `framerain OK`, `rainlatch OK`(검사기의 float3 이름 목록에 추가). `sunvis`, `fill` 실패는 HEAD 검사기에서도 같아서 이번 변경과 무관하다. 게임 확인 전이다.
+
+## 268e. 운동 방향 흐름: 비 공간 기울기 반영 (2026-12-10)
+
+- **사용자 확인:** 흔들림과 깜빡임은 없어졌고 흐름 패턴이 나온다. 다만 CSP가 차량이나 드라이버 바이저에 그리는 운동 방향으로 밀리는 흐름이 아니라, 기본적인 아래쪽 흐름만 보인다.
+- **분석:**
+  - CSP 맵 생성 셰이더(`custom/rain/accRainMap_*`)에는 속도 입력이 없다. 흐름 줄무늬는 맵 안에서 항상 비 공간의 −Y로 흐른다.
+  - 표면 셰이더의 회전은 `extRotate0/1`(yz 평면, 앞뒤 기울기)뿐이다. 코너의 옆 흐름까지 포함한 운동 방향은 `extTransform`의 회전, 즉 비 공간 자체의 기울기에 들어 있다고 판단했다.
+  - 268d의 래치 검사(차량 up이 비 공간 +Y와 0.97 이상 일치)는 이 기울기가 있는 프레임을 모두 버리고 정지 또는 저속 프레임만 받았다. 그래서 아래로만 흘렀다.
+- **수정:**
+  - 래치 검사에서 축 정렬 조건을 뺐다. 차량 축의 상(像)이 직교하고 길이가 같은지(3%)와, 차량 원점이 4 m 안인지로 검사한다.
+  - 래치에 차량 side/up/look이 비 공간으로 가는 상 Q(스케일 포함, 텍셀 8..10)를 저장한다. 캔버스는 12×1이다.
+  - 빗방울 셰이더는 헬멧 좌표(차량 축 기준) c에 Q를 곱해 `posL = c.x·Q_side + c.y·Q_up + c.z·Q_look`로 만든다. 법선도 같다. `extTransform`이 순수 차체 변환이면 Q는 단위 행렬이라 268d와 같다.
+- **진단:** 텍셀 11에 비 공간 기울기 각도(비 공간 +Y와 차량 up 사이), 차량 원점 오프셋, rotate0/1 각도를 넣었다. FRAME_MAIN 편집기 상태 줄 2번째에 표시한다.
+  - 달리는 중에도 기울기가 0°로 남으면 운동 방향은 `extTransform`이 아닌 다른 곳에서 온다는 뜻이다. 그러면 다음 조사 대상은 `extRotate`와 `extDir`이다.
+- **검증:** lupa OK, `framerain OK`, `rainlatch OK`, `check_project.py` 통과. 게임 확인 전이다.
+
+## 268f. 운동 방향 흐름 조사: 래치 조건별 진단 (2026-12-10)
+
+- **사용자 확인:** 운동 방향으로 밀리지 않는다. 상태 줄이 항상 같다: `rain-space tilt 0.0 deg | car origin offset 0.00 m | rotate0 0.0 deg rotate1 23.3 deg`.
+- **해석:**
+  - 기울기 0°, 오프셋 0.00 m: `extTransform`은 순수 차체 변환이다. 268e의 비 공간 기울기 가설은 틀렸다(Q는 단위 행렬로 남아 무해하다).
+  - CSP 맵 생성(`accRainMap_dropsStateUpdate`, `streaksFade`, `dropsStateSpawn_vs`)에는 속도 입력이 없다. 원본 표면 셰이더에서 흐름 방향을 바꾸는 값은 `extRotate0/1` + `extRotateMix`(두 회전을 섞어 전환)뿐이다.
+  - 값이 계속 같고 오프셋이 정확히 0인 것은, 래치가 정지 상태에서 한 번 맞은 뒤 주행 중에는 거부되고 있다는 신호로 본다. 주행 중에는 Lua 위치와 렌더 위치 사이에 작은 차이가 보여야 한다. 가장 의심되는 조건은 `extDir0/1` 단위 길이(속도에 따라 늘어날 수 있음)다.
+- **수정:**
+  - `extDir` 길이 조건을 뺐다.
+  - 조건마다 비트를 둔다: scale, axis length, orthogonal, origin, rotate unit, mult range, finite.
+  - 디버그를 켜면 빗방울 직전 시도마다 3×1 진단 캔버스에 판정과 원값을 쓴다. FRAME_MAIN 편집기에 0.5 Hz로 표시한다.
+    - `last try`: 판정, 오프셋, `|dir0|`, `|dir1|`
+    - `b5 now`: 회전 길이와 각도, mix, rain, stream
+- **다음 단계:** 주행 중 진단 줄을 보고 판단한다.
+  - 거부 이유가 보이면 그 조건을 고친다.
+  - b5가 받아들여지는데도 rotate가 변하지 않으면, CSP 운동 방향 흐름은 b5 밖(드라이버 모델 전용 상수 또는 별도 패스)에 있다는 뜻이다.
+- **검증:** lupa OK, `framerain OK`, `rainlatch OK`(discard 경로 미초기화 경고 1개, 무해), `check_project.py` 통과.
+
+## 268g / 267a. 편집기 UI 오류와 F6 보정 누적 (2026-12-10)
+
+- **268g:** FRAME_MAIN 편집기 함수에서 `r`(`cfg.RUNTIME`)을 선언하지 않아 `Exterior UI error: attempt to index global 'r'`가 났다. 그래서 268f 진단 줄이 나오지 않았다. 함수 안에 `local r = cfg.RUNTIME`를 추가했다.
+- **267a (사용자 보고):** F6 카메라 보정을 켠 상태로 앱을 리로드하면, 보정이 마지막 위치에 다시 더해져 점점 누적된다. 게임을 재시작해야 원점으로 돌아온다.
+  - 원인: 원본 변환을 앱 메모리(`f6Cam.orig`)에만 두었다. 리로드 후 첫 적용에서 이미 보정된 카메라 변환을 원본으로 다시 잡았다.
+  - 수정 1: 원본을 세션 저장소 `ac.store('.realvisor.f6orig.<car>#<idx>')`에 둔다. 이 저장소는 AC를 끌 때까지 유지되므로, 리로드 후에도 처음 원본을 다시 읽는다.
+  - 수정 2: `ac.onRelease`에서, 손댄 카메라 중 포커스된 차의 것을 원본으로 되돌린다(`accessCarCamera`는 포커스된 차만 다룬다).
+- **검증:** lupa OK, `check_project.py` 통과. 게임 확인 전이다.
+
+## 268h. 흐름이 사라진 원인: 차량의 두 번째 비 파라미터 세트 (2026-12-10)
+
+- **사용자 확인:**
+  - F6 리로드 누적은 해결되었다(267a).
+  - 진단 값:
+    - `last try: b5 = this car (taken) | offset 0.71~0.73 m | |dir0| 0.00 |dir1| 0.00`
+    - `latch: 9 frames old | rainMult 1.00 streamMult 0.00 rotateMix 0.00/1.00 carWetness 2.00`
+    - tilt와 rotate 각도는 변한다.
+  - 이번 빌드에서 흐름 패턴이 보이지 않았다. 흐름은 F7(free cam)로 바꾼 뒤에 생기고, F6으로 돌아와도 유지된다. 다른 F6 카메라로 바꾸면 다시 사라진다.
+- **원인:** 차량에는 b5 비 파라미터 세트가 둘 이상 있다.
+  - 차체: 원점 오프셋 0, `extDir0/1` 단위 길이, `streamMult` > 0.
+  - 흐르는 물이 없는 차량 객체(실내 또는 드라이버로 추정): 오프셋 약 0.72 m, `extDir` = 0, `streamMult` 0. 원점이 다르고 비 공간 기울기도 있다.
+  - 268f에서 `extDir` 길이 조건을 빼면서 두 번째 세트가 래치되었다. CSP 원본의 `bigMult × saturate(extStreamMult)` = 0이 되어 큰 방울과 흐름이 꺼지고, 작은 방울만 남았다.
+  - 어느 세트가 마지막으로 그려지는지는 카메라에 따라 달라진다(F7에서는 차체가 마지막). 그래서 F7 이후 흐름이 생기고, F6 카메라를 바꾸면 사라졌다.
+  - 268d 이전에 보이던 "정지 상태 값만 래치"도, 차체 세트가 이 카메라에서 드물게 마지막이었던 탓으로 보인다.
+- **수정:** `|extDir0|`, `|extDir1|` > 0.5를 다시 요구한다(비트 128, `no flow dirs`). 길이 상한은 두지 않는다. 이제 차체 세트만 래치된다.
+- **다음 확인:** 흐름이 F6에서도 계속 나오는지, 그리고 그 흐름이 운동 방향으로 밀리는지. 차체 세트의 rotate와 mix가 속도에 따라 변하는지는 진단 줄 `b5 now`로 본다. 래치가 거부한 시도의 값도 나온다.
+- **검증:** lupa OK, `framerain OK`, `rainlatch OK`, `check_project.py` 통과.
+
+## 268i. F6 온보드에서 래치 정지: 모든 메인 훅에서 시도 (2026-12-10)
+
+- **사용자 확인(스크린샷 2장):**
+  - F6을 전환해도 흐름이 유지된다(268h).
+  - F6 온보드에서는 디버그가 자홍이고 운동 방향이 반영되지 않는다.
+  - F7(free cam)을 누르면 바로 파랑/청록이 된다. 가속 직진 뒤 F6으로 돌아오면 뒤로 밀리는 흐름이 그 방향으로 고정된 채 유지된다. 기본은 아래로 흐른다.
+- **해석:** 자홍 = 디버그 빨강(래치가 30프레임 넘게 갱신 안 됨) + 파랑(젖음) + 초록(방울).
+  - 이 F6 카메라에서는 `main.root.opaque`와 `main.root.transparent` 시점에 차체 세트가 한 번도 마지막 b5가 되지 않는다. 그래서 래치가 멈추고, F7에서 마지막으로 받은 rotate 값이 고정된다.
+  - 이로써 운동 방향 흐름이 `extRotate0/1` + `extRotateMix`에서 온다는 것도 확인되었다(F7에서 가속하며 래치한 값은 뒤로 밀린 흐름).
+- **수정:**
+  - `main.track.opaque`, `main.track.transparent`, `main.smoke`에서도 래치를 시도한다(이제 메인 뷰 훅 5개).
+  - 래치 캔버스를 17×1로 늘렸다. 텍셀 12..16에는 훅마다 b5를 마지막으로 받은 프레임을 쓴다(그 시도의 텍셀만 쓰고 나머지는 discard).
+  - FRAME_MAIN 편집기에 `frames since each hook took b5: ...` 줄을 추가했다.
+- **다음:** F6 온보드에서 어느 훅이 차체 세트를 받는지 본다. 모든 훅이 `never`이거나 숫자가 계속 커지면, 이 카메라에서는 차체 비 패스가 다른 차량 객체보다 먼저 그려진다는 뜻이다. 그때는 미러 패스에서 래치하는 방법(미러 카메라 기준 검사 필요)을 검토한다.
+- **검증:** lupa OK, `framerain OK`, `rainlatch OK`, `check_project.py` 통과.
+
+## 268j. F6에서 거부되는 b5: 원점 오프셋 307.6 m (2026-12-10)
+
+- **사용자 확인(스크린샷 3장 + 진단):**
+  - 리로드 직후 F6: 빨강, `latch: no valid rain params yet`, 모든 훅 `never`.
+  - 마지막 시도: `rejected: origin | offset 307.61 m | |dir0| 1.00 |dir1| 1.00`, `b5 now: rotate 0/0, mix 0, rain 0.57, stream 1.00`.
+  - F7 직후: 파랑, `root.opaque 9`(오프셋 0.00으로 받음).
+  - F6 복귀 후: 자홍, `root.opaque 2352`(그 뒤로는 받지 못함).
+- **해석:** F6에서 남는 b5는 흐름 방향이 있는 정상 차체 세트(단위 방향 벡터, stream 1)다. 원점만 307.6 m 떨어져 있어 거부된다. 차가 정지해 있으니 오프셋이 일정한 것은 다음 둘 중 하나로 설명된다.
+  - (a) 세션의 다른 차.
+  - (b) CSP "Origin shift": `ac.StateSim.originShift`, 그래픽 공간 오프셋(m). 카메라 모드에 따라 Lua 위치 중 하나가 이동된 공간 값이면, 우리 차 세트가 정확히 `|originShift|`만큼 어긋나 보인다.
+- **수정:**
+  - 래치 검사에서 차량 원점을 그대로, 그리고 `±originShift`로 이동해 세 번 시도하고 가장 가까운 것을 쓴다. (b)라면 F6에서도 래치된다.
+  - 진단 캔버스를 4×1로 늘렸다. 텍셀 3 = b5 객체 원점(카메라 기준, `extTransform(p) = 0`의 해).
+  - FRAME_MAIN 편집기에 `b5 object origin: nearest car #i (id) at d m (with shift xk) | originShift |s| m | focused | cars`를 표시한다. Lua에서 원점에 이동 −1/0/+1을 적용하고 모든 차 위치와 대조한다.
+- **판단 기준:**
+  - `originShift`가 약 307 m이고 F6에서 래치가 갱신되면 (b)로 확정되고 해결된다.
+  - nearest car가 focused가 아닌 다른 번호라면 (a)다. 이 카메라에서는 다른 차가 늘 마지막에 그려지므로 다른 방법이 필요하다.
+- **검증:** lupa OK, `framerain OK`, `rainlatch OK`, `check_project.py` 통과.
+
+## 268k. F6의 b5는 우리 차, 다른 카메라 패스 (2026-12-10)
+
+- **사용자 확인(스크린샷 3장):** 최초 로드 빨강, F7 파랑, F6 복귀 자홍. 세 경우 모두 `b5 object origin: nearest car #0 (f1_2026_mcl40) at 578 m | originShift |0.0| m | focused #0 | cars 1`이다(이번 세션은 578 m, 이전 세션은 307 m).
+- **결론:**
+  - 세션에 차가 한 대이고 원점 이동이 0이므로, 268j의 (a) 다른 차와 (b) 원점 이동은 모두 아니다.
+  - F6에서 남는 b5는 우리 차 차체 세트다. 그 `extTransform`이 메인 카메라가 아닌 다른 카메라 기준인 패스(반사 큐브맵이나 그림자 등 별도 카메라로 추정)에서 남은 것이다.
+  - 비 파라미터(rotate, mix, dir, rain, stream, 비 그림자 변환 `extShadowTransformG`)는 차량과 월드 기준이라 카메라와 무관하다. 그 세트를 써도 된다.
+- **수정:**
+  - 원점 검사가 실패해도 `extTransform` 회전이 차량 방향과 일치하면 받아들인다(`|side→X|`, `up→Y`, `|look→Z|`).
+  - 차가 한 대면 0.999, 여러 대면 0.9995(약 1.8°) 이상을 요구한다. 여러 대일 때 같은 방향으로 나란히 달리는 다른 차가 섞일 위험은 남는다.
+- **진단:**
+  - `last try`에 `taken by orientation`과 `(orientation match)` 표시를 추가했다.
+  - 새 줄 `b5 pass camera vs this car: side/up/fwd, height`: 그 패스 카메라가 차 기준 어디 있는지 보여 준다. 높이가 크면 그림자·하늘 쪽 카메라, 고정 위치면 큐브맵 카메라로 판단한다.
+- **검증:** lupa OK, `framerain OK`, `rainlatch OK`, `check_project.py` 통과.
+
+## 268l. 단서: 드라이버 머리 숨김과 b5 (2026-12-10)
+
+- **사용자 발견:** `Hide driver head&helmet`을 끄면 디버그가 계속 파랑이고 흐름도 자연스럽다. 이때 `b5 object origin: nearest car #0 at 0.73 m | originShift 0 | cars 1`.
+- **해석:**
+  - 숨김(§260)은 드라이버 머리·헬멧 메쉬를 `setVisible(false)`로 끈다. CSP는 그 메쉬의 비 패스를 그리지 않는다.
+  - 숨김을 끄면 우리 훅 직전의 마지막 비 객체가 CSP 드라이버 헬멧이다(차량 원점에서 0.73 m, 단위 방향 벡터). 그래서 메인 카메라 기준 원점 검사를 통과해 매 프레임 래치된다.
+  - 숨기면 그 그리기가 빠지고, 다른 카메라 패스의 차체 세트(오프셋 307/578 m)가 남는다. 268j 이전 검사는 이것을 거부했다.
+  - 숨김을 끈 상태에서 흐름이 자연스럽다는 것은, 값이 매 프레임 들어오면 이식한 CSP 계산이 차량과 같게 동작한다는 확인이다.
+- **조치:** 268k(회전 일치로 수락)가 숨김 상태의 다른 카메라 세트를 받아들인다. 숨김 상태에서도 래치가 갱신되는지 게임에서 확인해야 한다. 실패하면 숨김 방식을 바꾸는 방법이 있다(메쉬는 보이게 둔 채 그리기만 무력화).
+
+## 268m. 드라이버 머리 숨김: 뼈 스케일 우선 (2026-12-10)
+
+- **사용자 확인:**
+  - 클린 재시작 + 숨김 켬 → 자홍으로 시작, 원점 거리 532.87 m. 268k의 회전 일치 수락은 이 세트를 받지 못했다.
+  - 요청: 거리 판정을 유지할 수 있는 숨김 방식으로 바꾼다. 이전처럼 스케일 조절이 나을 수 있다.
+- **검토:**
+  - `setVisible(false)`: 그리기 자체가 빠지므로 CSP 헬멧 비 패스와 그 b5가 없어진다(268l).
+  - 재질 블렌드·깊이·컬 모드(`setBlendMode`/`setDepthMode`/`setCullMode`): 완전히 투명하게 만드는 모드가 없다.
+  - 뼈 스케일(§260의 대체 경로, `DRIVER:RIG_Head` 축 × 1e-5): 그리기 호출은 남고 삼각형만 0 크기로 접힌다. CSP가 헬멧 비 패스에서 b5를 묶으므로 원점 0.73 m 판정이 유지된다. 그림자와 조명 충돌도 생기지 않는다.
+- **수정:** `updateHelmetVisibility`가 뼈를 찾으면 뼈 스케일을 먼저 쓴다.
+  - 메쉬 숨김은 바이저 앵커가 `RIG_Head`인 경우(뼈와 함께 바이저가 줄어듦)와 뼈가 없는 드라이버에만 쓴다.
+  - 방식이 바뀔 때는 반대쪽을 먼저 되돌린다(뼈 → 메쉬 전환 시 뼈 원래 값 복원, 메쉬 → 뼈 전환 시 메쉬 표시).
+  - 상태 문구에 268m 이유를 표시한다.
+- **검증:** lupa OK, `check_project.py` 통과. 게임 확인 전이다. 확인할 것: 숨김 시 머리와 헬멧이 보이지 않는지, F6 디버그가 파랑인지, 원점 0.73 m 근처인지, 흐름이 운동 방향을 따르는지.
+
+## 268n. 숨김 상태의 먼 b5 객체 판별 진단 (2026-12-10)
+
+- **사용자 확인:**
+  - 268m(뼈 스케일 우선)에서도 숨기면 거리가 똑같이 벌어지고 자홍이다. 최초 로드는 빨강이다.
+  - 과거 테스트에서 숨김을 쓸 때 목이 어떤 월드 지점에 붙어 늘어나는 현상을 본 적이 있다(뼈 스케일 숨김을 만들게 된 이슈).
+- **가설:**
+  - (a) 뼈 스케일이 의도대로 적용되지 않는다.
+  - (b) 숨김 처리 때문에 우리 헬멧 객체 자체가 먼 곳으로 밀려나 그려지고, 532 m 객체가 바로 그 헬멧이다(목이 늘어난 현상과 같은 계열).
+- **진단 추가(FRAME_MAIN 편집기, 디버그):**
+  - `b5 origin vs:` 줄. b5 객체 원점(메인 카메라 기준 월드)에서 다음까지의 거리를 보인다.
+    - head bone(`RIG_Head`) 월드 위치. 실제 뼈 스케일(로컬 side 길이)과 뼈-차량 거리도 함께.
+    - 숨김 대상 메쉬들의 월드 위치(최소 거리). 보이는 메쉬 수도 함께.
+    - 현재 숨김 방식(bone/mesh/off).
+  - `head hide method (test)` 라디오: auto / bone scale / mesh off. 저장되지 않는다.
+- **판단:**
+  - head bone이나 head meshes 거리가 약 0이면 (b): 먼 b5 객체는 밀려난 우리 헬멧이다.
+  - bone scale이 0.00001이 아니면 (a).
+- **검증:** lupa OK, `check_project.py` 통과.
+
+## 268o. 숨김은 항상 뼈 스케일: 래치 회전 허용 확대 (2026-12-10)
+
+- **사용자 확인:** 숨김 방식 테스트에서 어떤 선택지를 골라도 `hide: bone`이고, 모두 자홍과 거리 벌어짐이 계속된다.
+- **해석:**
+  - 이 드라이버 모델에는 머리·헬멧 이름을 가진 메쉬가 없다(`h.meshes` = nil). 그래서 mesh off도 뼈 스케일로 돌아가고, 이 차에서는 268m 이전에도 늘 뼈 스케일로 숨기고 있었다. 숨김 함수는 매 프레임 호출된다(의도한 동작이다. 엔진이 포즈를 다시 쓰기 때문).
+  - 숨김 방식을 바꿀 여지가 없으니 래치에서 해결해야 한다.
+  - 숨김 상태의 b5는 흐름 방향이 있는 우리 차 세트다. 원점(먼 카메라 기준)으로도, 268k의 회전 일치(0.999)로도 받아들여지지 않았다. 드라이버 모델 공간은 시트 각도만큼 기울어 있을 수 있다.
+- **수정:**
+  - 차가 한 대일 때 회전 일치 허용을 30°(`gRfxOrientMin` 0.866)로 넓혔다. 여러 대일 때는 0.9995(약 1.8°)로 유지한다.
+  - 진단 `last try`에 후보 세트의 최대 축 각도(`axis angle`)를 표시한다(진단 텍셀 3.w).
+  - 숨김 테스트 버튼의 mesh off에, 이 드라이버에서는 쓸 수 없다는 이유를 표시한다.
+- **남은 위험:** 여러 대일 때는 숨김 상태에서 여전히 래치되지 않을 수 있다. 그때는 `axis angle` 값을 보고 판단한다.
+- **검증:** lupa OK, `framerain OK`, `rainlatch OK`, `check_project.py` 통과.
+
+## 268p. 머리 숨김 대상: RIG_Head 하위 트리 우선 (2026-12-10)
+
+- **사용자 제안:** 이름 검색 전에 계층 구조를 탐색해 목록을 먼저 만든다. 지금까지는 상위(parent) 탐색만 했고 하위는 탐색하지 않았다.
+- **설명:**
+  - 헤드 뼈 노드(`DRIVER:RIG_Head`)는 원래부터 찾아지고 스케일로 숨겨진다(`hide: bone`).
+  - 비어 있던 것은 이름 검색으로 만든 숨김 메쉬 목록이다(`HELMET`/`HEAD`/`VISOR`/`FACE`/`BALACLAVA`).
+- **수정(`helmetHideRefs`):**
+  - `RIG_Head`부터 `getChildren()`으로 재귀 탐색한다(깊이 8, 60개까지). `class()`로 node/mesh/skin을 구분해 `h.subtree`에 기록한다.
+  - 그 아래의 메쉬(바이저 자체 메쉬 제외)가 있으면 이름 검색보다 먼저 숨김 메쉬 목록으로 쓴다(`meshSource = 'RIG_Head subtree'`). 없으면 이름 검색 결과를 쓴다.
+  - 스킨 메쉬는 뼈의 자식이 아니라 뼈를 참조만 하므로 이 탐색에 나오지 않는다. 스킨 머리는 여전히 이름 검색이 필요하다.
+  - 기본 숨김은 그대로 뼈 스케일이다. mesh off는 테스트 버튼으로만 고른다. 메쉬를 끄면 CSP 헬멧 비 그리기도 사라지기 때문이다.
+- **진단:** FRAME_MAIN 디버그에 `RIG_Head subtree (N meshes): ...` 줄과 `head meshes from:`을 추가했다.
+- **의미:** 헬멧이 `RIG_Head` 아래의 정적 메쉬라면, 뼈를 1e-5로 줄일 때 그 메쉬의 월드 변환도 함께 줄어든다. CSP가 그 메쉬로 만든 `extTransform`이 망가져, 숨김 상태의 먼 원점(307/532/578 m)이 될 수 있다. 트리 출력으로 확인한다.
+- **검증:** lupa OK, `check_project.py` 통과.
+
+## 268q. 원인 확정: 헬멧은 RIG_Head 아래의 정적 메쉬 (2026-12-10)
+
+- **사용자 확인(숨김 상태):**
+  - `RIG_Head subtree (12 meshes)`: `DRIVER:HELMET` 노드 아래 `bell_hp7_v4a:` sticker / visor / hans_screw / cap / air_front / helmet / wing / screws / air / hans_SUB0·SUB1 메쉬, 그리고 `DRIVER:GEO_Driver_FACE` 메쉬, `RIG_Head_end`.
+  - `head meshes from: RIG_Head subtree`.
+  - `last try: rejected: origin | offset 192.06 m | axis angle 35.7 deg | |dir0| 1.00 |dir1| 1.00`. 자홍.
+- **원인:**
+  - 헬멧과 얼굴은 `RIG_Head` 아래의 정적 메쉬다. 뼈를 1e-5로 줄이면 이 메쉬들의 월드 변환도 함께 줄어든다.
+  - CSP는 그 변환으로 헬멧 비 공간(`extTransform`)을 만들므로, 원점과 축이 망가진다(192/307/532/578 m, 35.7°). 숨김을 끄면 같은 헬멧 세트가 0.73 m로 정상이다.
+  - 과거의 "목이 월드 지점에 붙어 늘어나는 현상"도 같은 뼈 축소 때문이다(스킨 몸통의 목 정점이 축소된 머리 뼈 쪽으로 끌림).
+- **수정 1, 숨김 기본값:** 하위 트리에서 머리 메쉬를 찾았으면(`meshSource = 'RIG_Head subtree'`), 뼈는 건드리지 않고 그 메쉬들만 `setVisible(false)`로 끈다. 목이 늘어나지 않는다. 뼈 스케일은 테스트 버튼(bone scale)으로 남긴다. 이름 검색만 된 경우에는 기존 규칙(뼈 우선)을 따른다.
+- **수정 2, 래치(차가 한 대일 때):**
+  - 실패 이유가 원점·회전뿐이고 흐름 값(회전 단위, 방향 벡터, 배수 범위, 유한값)이 정상이면 값만 받는다(`values only`). 이때 비 공간은 차체 기준(Q = 단위 행렬, 기울기 없음)으로 둔다.
+  - Q는 항상 단위 길이로 정규화해 저장한다.
+  - 여러 대일 때는 받지 않는다(다른 차 값이 섞일 수 있음).
+- **진단:** `last try`에 `broken transform (values only, car frame)`을 표시한다.
+- **확인할 것:**
+  - 숨김 상태에서 머리와 헬멧이 안 보이고 목이 늘어나지 않는지.
+  - F6 디버그가 파랑인지, 흐름이 운동 방향을 따르는지.
+  - 메쉬를 끄면 헬멧 비 그리기가 빠진다. 그래서 `last try`가 어느 세트를 받는지(차체 다른 카메라 / values only) 본다.
+- **검증:** lupa OK, `framerain OK`, `rainlatch OK`, `check_project.py` 통과.
+
+## 268r. 숨김: RIG_Head 자식 노드 축소, Q 제거, 느슨한 수락 제거 (2026-12-10)
+
+- **사용자 확인(268q):**
+  1. 숨김 상태에서 머리와 헬멧은 가려졌다. 목 늘어남은 장기 관찰이 필요하다.
+  2. 최초 로드부터 파랑이다.
+  3. hide: 주행 중 흐름이 아래로만 떨어지고, 차가 회전하면 방울 패턴이 헬멧에 고정되지 않고 돈다.
+  4. show: 방향에 맞는 흐름이 나온다. 다만 패턴이 헬멧에 정확히 붙지 않고 움직일 때마다 약간 어긋난다.
+  5. `last try: b5 = this car, other camera (taken by orientation) | offset 241.69 m | axis angle 13.0 deg`.
+- **해석:**
+  - show는 CSP 드라이버 헬멧 세트(0.73 m)가 매 프레임 들어와서 흐름이 맞다. 이식한 계산은 정상이다.
+  - 어긋남은 Q 때문이다. 헬멧 세트의 비 공간은 헬멧 좌표이고, 우리 c는 이미 헬멧 고정이다. 여기에 Q(머리 대 차량 회전)를 다시 곱해 머리 움직임이 두 번 반영됐다.
+  - hide에서 받은 13° 세트는 이 차의 실시간 세트가 아니다(흐름 고정, 패턴이 차와 함께 돎). 268o의 30° 허용과 268q의 values-only가 이것을 받아들였다.
+- **수정:**
+  - `frameRainCSP.hlsl`: Q를 적용하지 않는다. `posL = c`, `normalL = cn`(헬멧 좌표 그대로).
+  - 래치: values-only 경로를 제거하고, 회전 허용을 항상 0.9995(약 1.8°)로 되돌렸다.
+  - 숨김(`updateHelmetVisibility`): `RIG_Head` 하위 트리에 머리 메쉬가 있으면, 그 메쉬를 가진 `RIG_Head` 직계 자식 노드(`DRIVER:HELMET`, `DRIVER:GEO_Driver_FACE`)의 로컬 변환 축을 `RAIN_VISOR_HEAD_SHRINK`(기본 0.05)배로 줄인다(각 노드의 원래 변환 기준, 매 프레임 재적용).
+    - 헬멧은 머리 피벗의 1.5 cm 점으로 접혀 우리 헬멧 안에 숨고, 그리기는 정상 변환으로 계속된다. 그래서 CSP 헬멧 비 세트가 b5에 남는다.
+    - 뼈는 건드리지 않으므로 목이 늘어나지 않는다. 메쉬 그림자는 끈다.
+    - 숨김을 끄거나 방식이 바뀌면 원래 변환과 그림자를 되돌린다(`helmetShrinkRestore`).
+  - 테스트 버튼: auto / shrink children / bone scale / mesh off. FRAME_MAIN 편집기에 배율 슬라이더(0.01–1)를 추가했다.
+- **확인할 것(hide 상태):**
+  - 머리와 헬멧이 보이지 않는지(바이저 너머 포함).
+  - `last try`가 `taken`이고 offset이 1 m 안팎인지.
+  - 흐름이 운동 방향을 따르는지.
+  - 패턴이 헬멧에 고정되는지(show에서의 어긋남도 사라져야 한다).
+- **검증:** lupa OK, `framerain OK`, `rainlatch OK`, `check_project.py` 통과.
+
+## 268s. 0.05배 축소도 헬멧 b5를 잃음: 배율 실험 (2026-12-10)
+
+- **사용자 확인(268r, hide, 0.05배):**
+  - 바이저 너머로 튀어나온 것은 보이지 않는다.
+  - 처음엔 파랑이지만 주행 중에는 대부분 자홍이다. 정해진 짧은 두 구역에서만 잠깐 파랑이 된다(원점 약 477 m).
+  - offset은 100–13000 m 사이에서 주행 위치에 따라 바뀐다(250 m → 9600 m로 튀기도 함). `last try`는 거의 늘 rejected다. 자홍 동안 흐름은 운동 방향을 따르지 않는다.
+- **해석:**
+  - 트랙 위치에 따라 바뀌는 먼 원점은 다른 카메라 패스(위치별 반사 큐브맵 등으로 추정)의 차체 세트다. 우리 헬멧 세트가 아니다.
+  - 축소된 헬멧이 정상 변환으로 그려졌다면 offset 0.73 m로 받아들여졌어야 한다. 그렇지 않으므로, CSP가 아주 작아진 헬멧을 그리기에서 빼거나(작은 객체 컬링 추정) 순서가 바뀐 것으로 본다.
+  - 지금까지 정리: 정상 크기로 그려짐(show) → 맞음. 0.05배 축소, 메쉬 끄기, 뼈 1e-5 → 모두 틀림.
+- **다음(코드 변경 없음, 슬라이더 실험):** FRAME_MAIN 편집기의 `hidden driver head: helmet / face node scale`을 1.0 / 0.85 / 0.6 / 0.3 등으로 바꾸며 본다.
+  - `last try`가 `taken`(offset 1 m 안팎)으로 유지되는 가장 작은 배율.
+  - 그 배율에서 헬멧과 얼굴이 우리 헬멧 밖이나 바이저 너머로 보이지 않는지.
+  - 1.0에서도 rejected라면 그림자 끄기(`setShadows(false)`)가 원인이다.
+- 적절한 배율이 없으면 다음 후보를 검토한다: 숨김 대상 메쉬를 투명 패스로 옮기기(`setTransparent`), 또는 1인칭에서만 숨기고 외부 시점에서는 표시.
+
+## 268t. 배율 1.0에서도 자홍: 숨김 방식 표시와 그림자 스위치 (2026-12-10)
+
+- **사용자 확인:** 슬라이더를 1.0으로 두어도 드라이버 헬멧이 보이지 않고 자홍이 유지된다.
+- **해석:** 1.0이면 헬멧은 원래 크기다. 우리 헬멧 껍데기와 같은 자리라 안 보일 수 있다. 자홍이라면 show와 다른 점은 둘 중 하나다.
+  - (a) 축소가 아닌 메쉬 끄기가 적용되고 있다(`shrinkNodes`를 못 찾음).
+  - (b) 축소와 함께 끈 그림자가 원인이다.
+  - 진단의 `hide:` 표시가 축소를 구분하지 못해 지금은 가릴 수 없다.
+- **수정:**
+  - 진단 `b5 origin vs:` 줄의 `hide:`에 축소 상태를 표시한다: `shrink xF (N nodes, shadows on/off)` / `bone` / `mesh off` / `off`, 그리고 `shrink nodes: N|none`.
+  - `RAIN_VISOR_HEAD_SHRINK_NO_SHADOWS`(기본 true) 스위치와, FRAME_MAIN 편집기의 숨김 상태 문구를 추가했다.
+  - 그림자는 상태가 바뀔 때만 다시 설정하고, 복원할 때는 우리가 끈 경우에만 켠다.
+- **확인:** hide + 배율 1.0에서 `hide:` 표시와 `head hide:` 문구를 본다. 그다음 no shadows를 끄고 디버그 색을 비교한다.
+- **검증:** lupa OK, `check_project.py` 통과.
+
+## 268u. 축소가 실제로는 적용되지 않았음: 축소 노드 탐색 수정 (2026-12-10)
+
+- **사용자 확인:**
+  - 배율 1.0이면 헬멧이 보여야 한다. 오프셋, 형태, 흔들림 축이 우리 헬멧과 달라서, show 상태에서는 튀어나온 부분이 확연히 보인다. 따라서 "우리 껍데기가 덮어서 안 보인다"는 가정은 배제한다.
+  - `hide: bone`.
+  - no shadows를 꺼도 자홍이다.
+- **원인:** 축소 방식이 적용되지 않았다. 축소 노드 목록이 비어 뼈 스케일(1e-5)로 넘어갔다. 그래서 268r–268t의 0.05/1.0 실험은 모두 뼈 스케일 결과였다. 268r은 `RIG_Head` 첫 단계 자식 노드마다 `findMeshes('*')`로 메쉬를 다시 찾았는데, 이것이 비었다(하위 트리 탐색에서는 메쉬가 나왔음).
+- **수정:** 하위 트리 재귀 탐색이 노드마다 아래의 머리 메쉬 수를 돌려준다. 첫 단계 자식 노드 중 그 수가 1 이상인 노드(`DRIVER:HELMET`, `DRIVER:GEO_Driver_FACE`)를 축소 대상으로 정한다. `findMeshes` 재탐색은 없앴다.
+- **진단:** `hide:` 뒤에 `shrink nodes: <이름들>`과 `test method: <auto|shrink|bone|mesh>`를 표시한다.
+- **확인:** hide에서 `hide: shrink x… (2 nodes …)`, `shrink nodes: DRIVER:HELMET, DRIVER:GEO_Driver_FACE`가 나오는지. 그다음 배율 실험(0.05 / 0.3 / 1.0: 1.0에서는 헬멧이 보여야 한다)과 디버그 색을 본다.
+- **검증:** lupa OK, `check_project.py` 통과.
+
+## 268v. 축소 동작 확인, 앞뒤 반전 수정 (2026-12-10)
+
+- **사용자 확인(268u):**
+  - `hide: shrink x0.050 (2 nodes, shadows off) | shrink nodes: DRIVER:HELMET, DRIVER:GEO_Driver_FACE | test method: auto`. 뼈 스케일 1.0, head meshes 12/12 visible.
+  - 0.05에서는 b5 원점이 410 m(자홍)이다. 배율 약 0.15에서 파랑이 켜지기 시작하고, 약 0.20부터는 테스트 트랙 전 구역, 모든 F6 카메라에서 파랑이 유지된다.
+  - 흐름 변화가 생긴다. 다만 앞쪽 방향만 거꾸로다.
+- **해석:**
+  - CSP는 일정 크기 아래(약 0.15배)의 헬멧을 그리기에서 뺀다(작은 객체 컬링으로 추정). 그 위에서는 헬멧 비 세트가 b5에 남는다.
+  - 앞뒤 반전: 받는 세트는 CSP 드라이버 헬멧의 것이고, 그 비 공간은 헬멧 메쉬의 로컬 축이다(`extTransform` = 메쉬 월드의 역). 그런데 268d부터 FRAME_MAIN 축을 차량 축에 대응시켰다. 헬멧 모델의 +Z가 차량 뒤를 향하면 흐름의 앞뒤가 뒤집힌다.
+- **수정:**
+  - 기준 축을 CSP 헬멧 메쉬(`*:helmet`, 없으면 하위 트리 첫 메쉬)의 월드 축(정규화, 축소되어 있어도 됨)으로 바꿨다. FRAME_MAIN 축은 그 축에 부호까지 맞춰 대응한다(dot > 0.6이면 유지, 기준이 바뀌면 다시 대응). 메쉬가 없으면 차량 축을 쓴다.
+  - 상태 문구에 `rain axes from <mesh|car>`를 표시한다.
+  - `RAIN_VISOR_HEAD_SHRINK` 기본값을 0.25로 올렸다(0.15 경계에서 여유를 둠).
+  - 정리: 268c에서 키를 끼워 넣을 때 밀려났던 `COAT_FILM_NORMAL` 줄의 266h 주석을 원래 줄로 되돌렸다.
+- **확인할 것:**
+  - 0.25에서 헬멧이나 얼굴이 우리 헬멧 밖이나 바이저 너머로 보이지 않는지.
+  - 흐름의 앞뒤가 차량과 같은지(가속하면 뒤로).
+  - 헬멧 자체 노드에 붙은 패턴은 머리와 목의 상대 움직임만큼 어긋날 수 있다.
+  - 상태 줄의 `rain axes from`이 `bell_hp7_v4a:helmet`인지.
+- **검증:** lupa OK, `check_project.py` 통과.
+
+## 268w. 배율 0.40, 비 공간 축 부호를 래치된 Q에서 계산 (2026-12-10)
+
+- **사용자 확인(268v):**
+  - 새 빌드에서는 0.352부터 파랑이 켜지고, 0.376부터 트랙 전체에서 파랑이 유지된다. 사용자가 0.40으로 두었고, 이 배율에서 헬멧은 우리 바이저 밖으로 나오지 않는다.
+  - 흐름은 여전히 반대 방향이다(뒤에서 앞으로). 방향만 바뀌면 완전하다.
+  - `rain axes from bell_hp7_v4a:helmet`.
+- **해석:**
+  - 배율 문턱이 빌드마다 달랐다(0.15 → 0.376). 화면상 크기 기준 컬링이라면 카메라 거리에 따라서도 달라질 수 있다.
+  - 헬멧 메쉬 축으로 바꿔도 앞뒤가 그대로다. 그러니 CSP 헬멧 비 공간과 메쉬 월드 축 사이에 부호(또는 순서) 차이가 있다. 예: 비 공간 z = 메쉬 −look.
+- **수정:**
+  - `RAIN_VISOR_HEAD_SHRINK` 기본값 0.40.
+  - 래치 1 Hz 읽기에서 Q(텍셀 8..10, 비 공간으로 간 차량 side/up/look의 상)를 받는다. 기준 축(헬멧 메쉬, 없으면 차량)을 차량 좌표로 나타낸 뒤 Q로 보내, 비 공간 축 j마다 어느 기준 축이 어떤 부호로 가는지(`fr.rainMap`)를 구한다.
+  - 그리기에서 비 공간 축 j = (기준 축 k에 대응한 FRAME_MAIN 축) × 부호. 아직 모를 때는 항등이다.
+  - FRAME_MAIN 편집기에 `rain axes (from latched Q): x=±… y=±… z=±…`를 표시한다.
+- **확인:** 흐름이 앞에서 뒤로(가속 시 뒤로) 흐르는지. `rain axes` 줄에 어떤 부호가 나오는지(예: `z=-look`).
+- **검증:** lupa OK, `check_project.py` 통과.
+
+## 268x. 기준 축을 차량으로 되돌리고 Q를 부호 있는 축 순서로 반올림 (2026-12-10)
+
+- **사용자 확인(268w):** 가속하면 흐름이 여전히 뒤에서 앞으로 흐른다. `rain axes (from latched Q): x=-side y=+up z=-look (bell_hp7_v4a:helmet)`.
+- **해석:**
+  - 방향이 맞았던 것은 268q의 show 상태뿐이다. 그때는 c를 **차량 축**에 맞추고 래치된 Q를 전부 곱했다.
+  - 268r에서 Q를 빼자 앞뒤가 뒤집혔다. 268v/268w처럼 헬멧 메쉬 축을 기준으로 두면, 메쉬 축과 Q가 같은 부호 반전을 두 번 적용해 서로 상쇄한다(z=-look이 이미 메쉬 축에 들어 있음).
+  - Q를 전부 곱하면 머리 회전도 들어가서 어긋난다(268q의 작은 어긋남).
+- **수정:**
+  - 기준 축을 다시 차량 축으로 둔다. 헬멧 메쉬는 표시용으로만 찾는다.
+  - Q를 가장 가까운 부호 있는 축 순서로 반올림해 적용한다. 268w 값이라면 x=-side, y=+up, z=-look이다.
+  - 방향은 268q와 같고, 머리 회전은 섞이지 않는다.
+- **확인:** 가속할 때 흐름이 앞에서 뒤로 흐르는지. `rain axes` 줄이 `x=-side y=+up z=-look (car axes, Q snapped)` 형태로 나오는지.
+- **검증:** lupa OK, `check_project.py` 통과.
+
+## 268y. 축 대응을 편집기 없이도 갱신 (2026-12-10)
+
+- **사용자 확인(268x):**
+  - 앱 리로드 후와 클린 재시작 후 모두 처음에는 뒤바뀐 방향이다. FRAME_MAIN UI를 여는 순간부터 올바른 방향이 된다.
+  - 패턴은 헬멧에 오차 없이 고정된다.
+  - `rain axes (from latched Q): x=-side y=+up z=-look (car axes, Q snapped)`.
+- **원인:** Q 읽기(1 Hz `accessData`)가 FRAME_MAIN 편집기 안에만 있었다. 편집기를 열기 전에는 `fr.rainMap`이 비어 있어 항등으로 그렸다.
+- **수정:** 축 대응 계산을 `rainDynamicSceneCopyState.frameRainQMap(fr, data, lf)`로 분리했다. `frameRainDraw`가 자체 1 Hz 래치 읽기(`fr.qT`/`fr.qBusy`)로 이를 호출하고, 편집기도 같은 함수를 쓴다.
+- **남은 점:** 래치를 처음 받기 전 첫 1초 정도는 항등이다(방향 반대).
+- **검증:** lupa OK, `check_project.py` 통과.
+
+## 268z. 방향 확정, 개발 흔적 정리 (2026-12-10)
+
+- **사용자 확인(268y):** 앱 리로드 직후 약 1초 동안 반대 방향으로 그려진 다음 바로 올바른 방향이 된다. 클린 시작도 같다. 패턴은 헬멧에 오차 없이 고정된다. 이것으로 CSP 차량 비 이식(방향, 고정, 머리 숨김)을 완료로 본다.
+- **정리:**
+  - 시작 직후 1초: 축 대응(`fr.rainMap`)을 알기 전에는 그리지 않는다(상태 `waiting for the rain axes`).
+  - FRAME_MAIN 편집기에는 그리기, 노출, 비 그림자, 머리 축소 배율, 디버그만 남긴다. 디버그를 켜면 숨김 상태, 래치 나이, 축 대응을 보여 준다.
+  - 제거한 것:
+    - 래치 진단 패스(4x1 캔버스, `gRfxDiagMode`)와 그 판독 줄(last try / b5 now / object origin / pass camera / head refs / RIG_Head 하위 트리).
+    - 훅별 프레임 줄, 숨김 방식 테스트 버튼(`forceMethod`), `RAIN_VISOR_HEAD_SHRINK_NO_SHADOWS`(축소 시 그림자는 늘 끈다).
+    - 그리기에서 표시용으로만 남았던 헬멧 메쉬 축 탐색.
+    - 268a/b 프로브(`rainProbe*`, `shaders/frameRainProbe.hlsl`, 검사기 `rainprobe` 항목, RainFX 탭 UI).
+  - 래치 셰이더: values-only 잔재와 30° 허용 주석을 정리했다. 텍셀 11(요약)과 12–16(훅별 프레임)은 그대로 쓴다.
+- **검증:** lupa OK, `check_project.py` 통과, `framerain OK`, `rainlatch OK`.
