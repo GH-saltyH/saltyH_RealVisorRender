@@ -6,6 +6,12 @@ Output: texture/GLASS/MRR/
   coat_normal_clean.png    GLASS_COAT_MRR txNormal : edge patterns kept, centre noise -> flat, a film lip bevel on the
                            outline (the film's thickness catches reflections / sun along its top and bottom edges)
   coat_detail_clean.png    GLASS_COAT_MRR txDetail : centre noise -> its median (edges kept, same weight as the normal)
+  sticker_film_mask.png    GLASS_STICKER_MRR film coverage (266b: diffuse alpha / its 95th percentile)
+  coat_film_mask.png       GLASS_COAT_MRR film (266c/h): R = sheet outline minus cut marks (266i), G = engraved print, B = shown (edge zones)
+  coat_adhesion.png        COAT centre adhesion (266h; from src/coat_adhesion_src.png, user-baked in COAT_MRR UV)
+  coat_film_normal.png     COAT film normal map (266h; from src/coat_normal_src.png)
+  coat_diffuse_film.png    GLASS_COAT_MRR txDiffuse with alpha 0 (the film shader draws the sheet)
+  sticker_diffuse_clear.png GLASS_STICKER_MRR txDiffuse with alpha 0 (the film shader draws the tabs instead)
   ext_diffuse_clear.png    GLASS_EXT_MRR txDiffuse : the band untouched, the glass alpha (0.7 black = dark smoke) -> 0;
                            the exterior tint pass (visorTintExterior.hlsl) draws the glass tone + reflection instead
   orig/<KN5 name>          the replaced originals, byte for byte (runtime A/B restore without reloading the KN5)
@@ -129,7 +135,9 @@ def main():
     OUT.mkdir(parents=True, exist_ok=True); (OUT / 'orig').mkdir(exist_ok=True)
     coat = k.material('GLASS_COAT_MRR')['slots']; ext = k.material('GLASS_EXT_MRR')['slots']
     intm = k.material('GLASS_INT_MRR')['slots']
-    for name in {coat['txDiffuse'], coat['txNormal'], coat['txDetail'], ext['txDiffuse'], intm['txDiffuse'], intm['txDetail'], intm['txMaps']}:
+    stk = k.material('GLASS_STICKER_MRR')['slots']
+    for name in {coat['txDiffuse'], coat['txNormal'], coat['txDetail'], ext['txDiffuse'], intm['txDiffuse'], intm['txDetail'], intm['txMaps'],
+                 stk['txDiffuse']}:
         (OUT / 'orig' / name).write_bytes(k.textures[name])
     ui, uc = riser_ends(k)
     FADE = .045   # measured: the pattern is gone ~0.04 inside the riser end (u .29 / .71)
@@ -219,6 +227,50 @@ def main():
     out[..., 0] *= 1 - band; out[..., 2] *= 1 - band   # no specular / reflection under the band
     Image.fromarray(np.clip(out + .5, 0, 255).astype(np.uint8)).save(OUT / 'int_maps_band.png', optimize=True)
     meta['int_maps_rgba'] = mp.tolist(); meta['int_band_fraction'] = float(band[band > 0].size / band.size)
+    # 266b: STICKER (the clear tear-off tabs at the pivots). The KN5 paints them white at alpha ~0.3 on an additive material
+    # -> an opaque-looking matte white over the band. The film is drawn by shaders/visorStickerFilm.hlsl (outside view and
+    # car mirrors) from this mask; the native diffuse gets alpha 0 (and its light props 0 in Lua) so only the film shows.
+    sd = img(k, stk['txDiffuse'])
+    sa = sd[..., 3]; peak = float(np.percentile(sa[sa > 8], 95)) if (sa > 8).any() else 255.0
+    mask = np.clip(sa / max(peak, 1.0), 0, 1)
+    rgb = np.zeros(mask.shape + (3,)); rgb[..., 0] = mask; rgb[..., 2] = 1   # R = coverage, G = print (none), B = shown
+    Image.fromarray((rgb * 255 + .5).astype(np.uint8)).save(OUT / 'sticker_film_mask.png', optimize=True)
+    clear = sd.copy(); clear[..., 3] = 0
+    Image.fromarray(np.clip(clear + .5, 0, 255).astype(np.uint8)).save(OUT / 'sticker_diffuse_clear.png', optimize=True)
+    meta['sticker_alpha_peak'] = peak; meta['sticker_fraction'] = float((mask > .02).mean())
+
+    # 266c / 266h: COAT is the same clear tear-off film (one sheet over the visor, tabs at the pivots, a printed logo).
+    # 266h: the user baked the sheet maps in this model's COAT_MRR UV (src/coat_*_src.png, 2000 x 500 RGBA, outline IoU
+    # 0.995 with the KN5 alpha): adhesion (white = film shown at the edges, dark centre: pressed circles 3/255 in a lifted
+    # field 9/255), print (grey letters on white) and a normal map. Film mask: R = the sheet outline (src alpha), G = the
+    # engraved print, B = shown (the adhesion map's white edge zones). coat_adhesion.png = the centre field normalised
+    # (1 = lifted, 0 = pressed; 1 under the edge zones). coat_film_normal.png = the src normal, flat outside the sheet.
+    SRC = OUT / 'src'
+    def src(name):
+        return np.asarray(Image.open(SRC / name).convert('RGBA').resize((2048, 512), Image.LANCZOS)).astype(np.float64)
+    ad = src('coat_adhesion_src.png'); pr = src('coat_print_src.png'); nm = src('coat_normal_src.png')
+    sheet = ad[..., 3] / 255
+    # 266i: cut marks (src/coat_cut_src.png: white = cut out of the sheet: the slits at the outer tab holes and small
+    # notches) -> no film there, as if cut
+    cut = src('coat_cut_src.png'); cutL = cut[..., :3].mean(2) / 255 * (cut[..., 3] / 255)
+    cover = ndi.gaussian_filter((sheet > .5).astype(np.float64) * (1 - np.clip((cutL - .25) / .5, 0, 1)), .7)
+    adL = ad[..., :3].mean(2)
+    shown = np.clip((adL - 20) / 230, 0, 1) * (sheet > .5)
+    prL = pr[..., :3].mean(2); inside = pr[..., 3] > 128
+    lo = np.percentile(prL[inside], .2)
+    ink = np.clip((250 - prL) / max(250 - lo, 1), 0, 1) * inside
+    rgb = np.zeros(adL.shape + (3,)); rgb[..., 0] = cover; rgb[..., 1] = ink; rgb[..., 2] = shown
+    Image.fromarray((rgb * 255 + .5).astype(np.uint8)).save(OUT / 'coat_film_mask.png', optimize=True)
+    adS = ndi.gaussian_filter(adL, 1.5)   # the centre has 7 grey levels (3..9): smooth the steps before stretching
+    lift = np.where(adL < 40, np.clip((adS - 3) / 6, 0, 1), 1.0)
+    Image.fromarray((lift * 255 + .5).astype(np.uint8)).save(OUT / 'coat_adhesion.png', optimize=True)
+    n3 = nm[..., :3].copy(); out_ = nm[..., 3] < 128; n3[out_] = (128, 128, 255)
+    Image.fromarray(np.clip(n3 + .5, 0, 255).astype(np.uint8)).save(OUT / 'coat_film_normal.png', optimize=True)
+    cd = np.asarray(Image.open(OUT / 'coat_diffuse_clean.png').convert('RGBA')).astype(np.float64); cd[..., 3] = 0
+    Image.fromarray(np.clip(cd + .5, 0, 255).astype(np.uint8)).save(OUT / 'coat_diffuse_film.png', optimize=True)
+    meta['coat_film_fraction'] = float((cover > .5).mean()); meta['coat_ink_fraction'] = float((ink > .2).mean())
+    meta['coat_lift_centre_mean'] = float(lift[(adL < 40) & (sheet > .5)].mean())
+
     (OUT / 'mrr_clean.json').write_text(json.dumps(meta, indent=1))
     print(json.dumps(meta, indent=1))
 

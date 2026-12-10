@@ -42,5 +42,10 @@
   236.0,
   255.0
  ],
- "int_band_fraction": 0.18036746978759766
+ "int_band_fraction": 0.18036746978759766,
+ "sticker_alpha_peak": 76.0,
+ "sticker_fraction": 0.0781097412109375,
+ "coat_film_fraction": 0.6470737457275391,
+ "coat_ink_fraction": 0.005919456481933594,
+ "coat_lift_centre_mean": 0.4988519897061146
 }
