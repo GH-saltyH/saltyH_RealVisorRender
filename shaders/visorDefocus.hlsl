@@ -241,7 +241,8 @@ float4 main(PS_IN pin)
     float lod = clamp(log2(max(spacing, 1.0)) - 0.5 + gVDLodBias, 0.0, gVDMaxLod);   // section 207: A/B mip bias (0 = as before)
     float rot = vdHash(pin.PosH.xy) * 6.2831853;
     float tapArea = R * R / n;                         // (pi R^2 / n) / pi
-    float3 nearSum = 0.0, farSum = 0.0, diffSum = 0.0;
+    float3 nearSum = 0.0, farSum = 0.0;
+    float3 srcSum = 0.0, uncBSum = 0.0, uncSSum = 0.0;   // section 270b: S, (1 - a) B, (1 - a) S over the visor taps
     float nearW = 0.0, farN = 0.0, coverSum = 0.0, visN = 0.0;
     if (centreNear)
     {
@@ -277,7 +278,9 @@ float4 main(PS_IN pin)
                 ai = housingTap ? 1.0 : saturate(txVDGeom.SampleLevel(samLinearClamp, uvi, lod).z);
             }
             else ai = vdCover(di, ci, si);
-            diffSum += di + ai * ci;
+            srcSum += si;
+            uncBSum += (1.0 - ai) * ci;
+            uncSSum += (1.0 - ai) * si;
             coverSum += ai;
             visN += 1.0;
         }
@@ -308,10 +311,21 @@ float4 main(PS_IN pin)
     float3 bgAll = visorSeen ? txVDBack.SampleLevel(samLinearClamp, uv, lod + 1.0).rgb
                              : txVDSource.SampleLevel(samLinearClamp, uv, lod + 1.0).rgb;
     float3 bg = centreNear ? (farN > 0.5 ? farSum / farN : bgAll) : b0;
-    float3 opaque = lerp(bg, nearC, alpha);
     if (gVDDebug > 2.5 && gVDDebug < 3.5) return float4(alpha.xxx, 1.0);
-    float3 visor = visN > 0.5 ? diffSum / visN : d0;
     float cover = visN > 0.5 ? coverSum / visN : 0.0;
+    // section 270b: the uncovered glass darkens the background by a smooth transmission T (tint, water film: S = T B + added
+    // light). The plain layer S - B + a B blurred (T - 1) B -- the background's own detail -- over the visor CoC beside the
+    // sharp b0: a bright red tail light left a cyan ring. T is taken from the uncovered taps (light-weighted ratio, <= 1); the
+    // layer becomes S - (1 - a) T B (covered drops unchanged: exactly the old layer when T = 1) and the sharp background T b0.
+    // (270, sign split of S - B, made drops darker than a bright sky sharp at mip-fractional coverage: replaced)
+    float3 T = 1.0;
+    if (visN > 0.5)
+    {
+        float3 eps = 1e-4 + 1e-3 * vdLum(uncBSum / visN);
+        T = saturate((uncSSum + eps) / (uncBSum + eps));
+    }
+    float3 visor = visN > 0.5 ? (srcSum - T * uncBSum) / visN : d0;
+    float3 opaque = lerp(bg * T, nearC, alpha);   // the housing in front of the visor is not behind its glass
     // rim lens body: both layers sharp (its refraction image is part of the visor layer)
     float3 result = lerp(opaque * (1.0 - cover) + visor, c0, excl);
     return float4(max(result, 0.0), 1.0);

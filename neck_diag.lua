@@ -106,13 +106,46 @@ return function(appFolder)
                 self.lag[pair[1]] = { lag = bestL, energy = energy }
             end
         end
+        -- 269: NeckFX inputs (what the cockpit-camera script reads: car.acceleration, wheel suspensionTravel, steer,
+        -- speed), 1 s windows. Compare live vs replay: an input that holds the same value over several frames arrives
+        -- at replay rate (stair steps), a small RMS means the drive is weak at the source.
+        do
+            local sim = ac.getSim()
+            local w = self.inW or { n = 0, held = 0, sHeld = 0, ax = 0, ay = 0, az = 0, sv = 0, st = 0, dt = 0, t0 = os.preciseClock() }
+            self.inW = w
+            if car then
+                local a = car.acceleration
+                local su = (car.wheels[0].suspensionTravel + car.wheels[1].suspensionTravel
+                    + car.wheels[2].suspensionTravel + car.wheels[3].suspensionTravel) * 0.25
+                local d = sim.dt or 0
+                w.n = w.n + 1
+                if w.pa and a.x == w.pa.x and a.y == w.pa.y and a.z == w.pa.z then w.held = w.held + 1 end
+                if w.ps and su == w.ps then w.sHeld = w.sHeld + 1 end
+                w.ax, w.ay, w.az = w.ax + a.x * a.x, w.ay + a.y * a.y, w.az + a.z * a.z
+                if w.ps and d > 0 then w.sv = w.sv + math.abs(su - w.ps) / d end
+                w.st, w.dt = w.st + math.abs(car.steer or 0), w.dt + d
+                w.pa, w.ps = a:clone(), su
+                self.inRow = string.format('%.5f,%.5f,%.5f,%.6f,%.3f,%.5f,%s,%s', a.x, a.y, a.z, su, car.steer or 0, d,
+                    tostring(car.physicsAvailable), tostring(sim.isReplayActive))
+            end
+            if os.preciseClock() - w.t0 >= 1 and w.n > 0 then
+                local n = w.n
+                self.inStat = string.format('frames %d | accel RMS x %.3f y %.3f z %.3f g (held %d%%) | susp speed %.4f m/s (held %d%%) | '
+                    .. '|steer| %.1f deg | sim dt %.4f s', n, math.sqrt(w.ax / n), math.sqrt(w.ay / n), math.sqrt(w.az / n),
+                    math.floor(100 * w.held / n), w.sv / n, math.floor(100 * w.sHeld / n), w.st / n, w.dt / n)
+                self.inSrc = string.format('physicsAvailable %s | replay %s | replay frame %s ms | playback x%s',
+                    tostring(car and car.physicsAvailable), tostring(sim.isReplayActive), tostring(sim.replayFrameMs),
+                    tostring(sim.replayPlaybackRate))
+                self.inW = nil
+            end
+        end
         if self.rec then
             local sim = ac.getSim()
             local car = ac.getCar(self.car)
             local function v3(v) return string.format('%.5f,%.5f,%.5f', v.x, v.y, v.z) end
             self.rows[#self.rows + 1] = table.concat({ tostring(sim.frame), string.format('%.4f', os.preciseClock() - self.t0),
                 string.format('%.2f', car and car.speedKmh or 0), tostring(sim.cameraMode),
-                v3(cE), v3(cL), v3(cU), v3(nP), v3(nL), v3(nU), v3(hP), v3(hL), v3(hU) }, ',')
+                v3(cE), v3(cL), v3(cU), v3(nP), v3(nL), v3(nU), v3(hP), v3(hL), v3(hU), self.inRow or '0,0,0,0,0,0,nil,nil' }, ',')
             if #self.rows >= 30000 then self:stopRec() end
         end
     end
@@ -124,7 +157,7 @@ return function(appFolder)
     function M:stopRec()
         if not self.rec then return end
         self.rec = false
-        local head = 'frame,t,speedKmh,cameraMode,cEx,cEy,cEz,cLx,cLy,cLz,cUx,cUy,cUz,nPx,nPy,nPz,nLx,nLy,nLz,nUx,nUy,nUz,hPx,hPy,hPz,hLx,hLy,hLz,hUx,hUy,hUz'
+        local head = 'frame,t,speedKmh,cameraMode,cEx,cEy,cEz,cLx,cLy,cLz,cUx,cUy,cUz,nPx,nPy,nPz,nLx,nLy,nLz,nUx,nUy,nUz,hPx,hPy,hPz,hLx,hLy,hLz,hUx,hUy,hUz,accX,accY,accZ,susp,steer,simDt,physicsAvailable,replay'
         local ok, err = pcall(io.save, self.file, head .. '\n' .. table.concat(self.rows, '\n') .. '\n')
         self.status = ok and string.format('saved %d rows: %s', #self.rows, self.file) or ('save failed: ' .. tostring(err))
         self.rows = {}
@@ -145,6 +178,10 @@ return function(appFolder)
         end
         if self.status then ui.textWrapped('  ' .. self.status) end
         if self.names then ui.textWrapped('  ' .. self.names) end
+        -- 269: NeckFX inputs, raw car.acceleration x / y / z (SDK: x sideways, z forward; the cockpit script reads
+        -- y for head roll and lateral shift, x for head pitch, z for the forward shift)
+        ui.textWrapped('  NeckFX inputs: ' .. tostring(self.inStat or 'measuring'))
+        ui.textWrapped('  input source: ' .. tostring(self.inSrc or '-'))
         local s, p = self.cur, self.peak
         if not s then ui.text('  waiting for driver bones'); return end
         ui.text(string.format('  camera vs model eye (head bone): %.1f mm, %.2f deg   (peak %.1f mm, %.2f deg)', s.posHead, s.angHead, p.posHead or 0, p.angHead or 0))

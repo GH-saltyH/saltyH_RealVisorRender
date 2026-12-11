@@ -9080,3 +9080,41 @@ change, an anchor change (cameraConfigUpdate re-applies once when the anchor fli
     - 268a/b 프로브(`rainProbe*`, `shaders/frameRainProbe.hlsl`, 검사기 `rainprobe` 항목, RainFX 탭 UI).
   - 래치 셰이더: values-only 잔재와 30° 허용 주석을 정리했다. 텍셀 11(요약)과 12–16(훅별 프레임)은 그대로 쓴다.
 - **검증:** lupa OK, `check_project.py` 통과, `framerain OK`, `rainlatch OK`.
+
+## 269. 리플레이 NeckFX 입력 측정 (2026-12-10)
+
+- **사용자 보고:** 리플레이에서는 NeckFX 흔들림이 약하고 모델이 달라 보인다. NeckFX 시점 자체는 유지되므로 모듈은 동작한다.
+- **입력** (`RealVisorCameras/cockpit.lua` `script.update`):
+  - `car.acceleration` y → 머리 롤과 좌우 이동, x → 머리 피치, z → 가속/제동 앞뒤 이동.
+  - 네 바퀴 `suspensionTravel`의 변화율 → 상하 흔들림.
+  - `car.steer` → 머리 yaw. `speedMs < 1` 또는 `justJumped`이면 모두 초기화.
+- **가설:** 리플레이 차량은 물리 엔진이 돌지 않는다(`physicsAvailable = false`). 값은 기록된 프레임에서 재구성되므로, G는 매끄러워지고 서스펜션은 계단처럼 끊길 수 있다.
+- **측정 추가** (`neck_diag.lua`):
+  - `NeckFX inputs:` 1초 창마다 가속도 x/y/z RMS, 값 정체 비율(held %), 서스펜션 평균 속도와 정체 비율, 평균 |steer|, 평균 sim dt.
+  - `input source:` physicsAvailable, isReplayActive, replayFrameMs, replayPlaybackRate.
+  - CSV 끝에 열 추가: accX..Z, susp, steer, simDt, physicsAvailable, replay.
+- **별도 발견:** SDK 기준 `acceleration`은 x가 좌우, z가 앞뒤다. 스크립트는 y(상하)로 롤과 좌우 이동을, x(좌우)로 피치를 만든다. 의도한 축인지 확인이 필요하다.
+
+## 270. V-D: 맑은 유리 감쇠를 선명하게 적용 (후미등 청록 번짐) (2026-12-10)
+
+- **사용자 보고:** 앞차 빨간 후미등 둘레가 청록으로 번진다.
+  - GLASS_RAINFX를 숨기거나, 바이저 밖이거나, F7 프리캠이거나, V-D를 끄면 사라진다.
+  - V-D를 거친 물방울이 겹친 곳은 원래 색으로 돌아온다.
+- **원인:** 합성은 `b0 (1 - cover) + 평균(S - B + a B)`다. 맑은 유리(a≈0)의 감쇠층은 `S = T B`(T<1)라서 `S - B = (T-1) B`가 음수다. 이 값을 바이저 CoC 원판으로 흐리면, 선명한 `b0` 옆의 어두운 배경에서도 밝은 광원의 빨강이 빠져 청록 고리가 생긴다. a=1이면 `b0` 항이 빠져 문제가 없다(사용자 관찰과 일치).
+- **수정** (`visorDefocus.hlsl` 주 합성):
+  - 탭마다 덮이지 않은 부분(1 - a)은 더해지는 빛(양수)만 모은다: `diffSum += di + ai ci - (1 - ai) min(di, 0)`.
+  - 그 픽셀 자신의 감쇠는 선명하게 더한다: `visor = diffSum / n + (1 - cover) min(d0, 0)`. 맑은 유리에서는 `T b0`가 된다.
+  - 물방울(a>0)과 하우징 탭(a=1)은 이전과 같다.
+- **확인할 것:** 후미등 둘레 청록이 사라졌는지. 바이저 틴트와 물막의 어두워짐은 그대로인지. 물방울 가장자리가 이전과 같은지.
+- **검증:** `vdefocus OK` (sunvis/fill 실패는 기존 문제).
+
+## 270b. V-D: 부호 분리 대신 투과율 추정 (2026-12-10)
+
+- **사용자 확인(270):** 청록 번짐은 사라졌고 틴트도 문제없다. 하지만 밝은 쪽(하늘)의 물방울은 V-D 효과가 빠져 선명하게 보이고, 일부 흐린 물방울에는 보라색 테두리가 생겼다.
+- **원인:** 밉 샘플에서 물방울 커버리지 a는 0과 1 사이 값이다. 밝은 배경보다 어두운 물방울의 S - B 음수 중 (1 - a) 몫이 흐림에서 빠지고, 중심의 `min(d0, 0)`으로 선명하게 들어갔다. 채널별 min 때문에 색 테두리도 생겼다.
+- **수정** (270의 부호 분리를 대체):
+  - 덮이지 않은 유리의 감쇠는 공간적으로 고른 투과율 T로 본다(S = T B + 더해지는 빛). 탭에서 `T = saturate(Σ(1 - a) S / Σ(1 - a) B)`를 채널별로 구한다(빛 가중 비율, eps 포함).
+  - 바이저 층 = `(ΣS - T Σ(1 - a) B) / n`. T = 1이면 이전 식(S - B + a B)과 정확히 같아서 물방울 표현은 원래대로다.
+  - 선명한 배경 = `bg · T`. 바이저 앞 하우징(nearC)에는 T를 곱하지 않는다.
+- **확인할 것:** 후미등 청록 고리가 없는지, 밝은 하늘 앞 물방울이 다시 흐려지는지, 보라 테두리가 사라졌는지, 틴트와 물막의 어두워짐이 그대로인지.
+- **검증:** `vdefocus OK`, `vdgbuf OK`.
