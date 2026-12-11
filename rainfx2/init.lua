@@ -1318,6 +1318,9 @@ function R2:drawParams(depth)
   v.gR2FrameNoise = self.drawCount                -- D-A tap rotation (TAA/DLSS resolves it)
   v.gR2Glint = p.glint
   v.gR2LensPhys = p.lensPhys
+  -- 271: eye outside the visor (RealVisor external cameras): a drop's transmitted image is the helmet interior behind the
+  -- visor, so lens lookups that land off the visor read the interior seen through the visor at the drop instead
+  v.gR2EyeOutside = (self.ctx.eyeOutside and self.ctx.eyeOutside() and p.outsideInteriorOnly ~= false) and 1 or 0
   self.camLook = self.camLook or vec3(); self.camSide = self.camSide or vec3(); self.camUp = self.camUp or vec3()
   self.camLook:set(simNow.cameraLook or vec3(0, 0, 1))
   self.camSide:set(simNow.cameraSide or vec3(1, 0, 0))
@@ -1930,6 +1933,7 @@ function R2:ui()
     s.wfSceneMip = uiSlider('##rfx2wsm', s.wfSceneMip, 0, 6, 'Image blur in the drop (scene mip): %.1f')
     s.wobbleAmp = uiSlider('##rfx2wb', s.wobbleAmp, 0, 0.3, 'Wobble in airflow: %.2f')
     self.p.housingM = uiSlider('##rfx2hm', self.p.housingM, 0.00, 0.6, 'Refraction source: remove housing closer than %.2f m')
+    if ui.checkbox('Outside views: drops show only the helmet interior behind the visor (no outer shell; section 271)', self.p.outsideInteriorOnly ~= false) then self.p.outsideInteriorOnly = self.p.outsideInteriorOnly == false end
     if ui.checkbox('Refraction source: remove the housing by its own coverage shot (H-mask; depth rule below stays as a floor)', self.p.housingMask ~= false) then self.p.housingMask = self.p.housingMask == false end
     ui.text('  ' .. tostring(self.housingMaskStatus or '-'))
     if ui.checkbox('Hide water behind the helmet housing (depth test)', self.p.depthTest) then self.p.depthTest = not self.p.depthTest end

@@ -511,6 +511,8 @@ float2 r2Proj(float3 D, R2View w) {          // tangent-plane coordinates of a d
 float r2OffFrame(float2 uvC, float lo) {
     return lo < 0.05 ? 1.0 : smoothstep(0.42, 0.62, max(abs(uvC.x), abs(uvC.y)));
 }
+// 271: visor texture coordinate of the pixel being shaded (set in main; r2DropLens maps its screen lookup back onto the visor)
+static float2 r2CurT = float2(0, 0);
 float3 r2EnvDir(float3 d) {
     return txReflectionCubemap.SampleLevel(samLinearSimple, float3(-d.x, d.y, d.z), gR2CubeMip).rgb * gR2CubeK;
 }
@@ -605,6 +607,35 @@ float3 r2DropLens(float U, float2 G, float Rmm, float sth, float2 pxU, float2 px
         float3 cW = r2Scene(saturate(uvW), mipW);
         float offW = r2OffFrame(uvA, lo);
         if (offW > 1e-3) cW = lerp(cW, r2EnvDir(Vo), offW);      // R-steep2: off-frame exit -> world cubemap
+        // 271/271b: from OUTSIDE the helmet the camera ray enters the cap and leaves through the contact face into the helmet:
+        // the transmitted image is the interior behind the visor (balaclava, face, inner shell), never the outer shell around
+        // it, nor the world (the cubemap of off-frame exits). The in-drop image is strongly defocused, but a high scene mip
+        // also averages the screen AROUND the visor (271a only replaced off-visor lookups and still read mip 5-7: the
+        // fluorescent shell filled every small drop, more so with mip + 1). So the image is gathered from 9 points around the
+        // lens lookup at a low mip, each mapped back onto the visor (screen px x the screen -> visor-mm Jacobian) and kept only
+        // where the visor boundary mask says visor.
+        if (gR2EyeOutside > 0.5) {
+            float2 invT = 1.0 / max(gR2TexMM, 1e-6);
+            float2 dPix = (uvW - spT) / max(gR2InvRT, 1e-9);
+            float2 tW = r2CurT + float2(dot(pxU, dPix), dot(pxV, dPix)) * invT;
+            float2 uvB = (lo >= 0.05 && offW < 0.5 && r2VisorTap(txR2Mask, tW).a > 0.5) ? uvW : spT;
+            float2 dB = (uvB - spT) / max(gR2InvRT, 1e-9);
+            float rPix = clamp(exp2(mipW) * 1.5, 2.0, 48.0);          // the blur footprint of the in-drop image (full-res px)
+            float mipL = clamp(mipW - 2.0, 0.0, 2.0);
+            float3 acc = 0.0;
+            float nAcc = 0.0;
+            [unroll] for (int k = 0; k < 9; ++k) {
+                float ang = (float)k * 2.39996323;
+                float2 o = k == 0 ? float2(0, 0) : float2(cos(ang), sin(ang)) * rPix * sqrt(((float)k) / 8.0);
+                float2 pPix = dB + o;
+                float2 tk = r2CurT + float2(dot(pxU, pPix), dot(pxV, pPix)) * invT;
+                if (r2VisorTap(txR2Mask, tk).a > 0.5) {
+                    acc += r2Scene(saturate(spT + pPix * gR2InvRT), mipL);
+                    nAcc += 1.0;
+                }
+            }
+            cW = nAcc > 0.5 ? acc / nAcc : r2Scene(saturate(spT), 0.0);
+        }
         // Fresnel sky highlight on the part of the cap facing world-up (reflection, not a second image)
         float up = saturate(dot(-dUp, float3(0, 1, 0)));
         float glw = gR2Glint * up * up * up * up * smoothstep(0.8, 2.0, capS) * (1.0 - tir);
@@ -667,6 +698,7 @@ float2 r2TailDebug(float2 pc) {
 float4 main(PS_IN pin) {
     float2 t = float2(pin.Tex.x, pin.Tex.y + 1.0);
     clip(r2VisorTap(txR2Mask, t).a - 0.5);
+    r2CurT = t;   // 271
 
     // Screen <-> visor-mm Jacobian (outside the loop: derivatives need uniform flow).
     // rev32: FINE derivatives. Coarse ddx is constant per 2x2 quad: the screen<->surface Jacobian then
