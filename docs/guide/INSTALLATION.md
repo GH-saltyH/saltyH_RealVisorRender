@@ -34,7 +34,7 @@
   shaders/
   texture/
   visors/
-    visor_lando_2025Champion_maxquality_diet_face.kn5
+    visor_release_include_face&valaklava.kn5
   docs/
     runtime/                   현재 제품 코드 포함
     prototypes/                현재 코드가 가져오는 모듈 포함
@@ -52,17 +52,16 @@ shaders, texture, visors와 docs의 위 세 코드 트리를 같은 소스 스�
 Git에는 다음 분할 RAR가 제공된다. `.gitignore`는 `.kn5`를 제외한다.
 
 ```text
-visors/extract_here_visor_lando_2025Champion_maxquality_diet_face.part1.rar
-visors/extract_here_visor_lando_2025Champion_maxquality_diet_face.part2.rar
-visors/extract_here_visor_lando_2025Champion_maxquality_diet_face.part3.rar
+visors/visor_release_include_face&valaklava.part1.rar
+visors/visor_release_include_face&valaklava.part2.rar
 ```
 
-세 파일을 같은 폴더에 두고, 분할 RAR를 지원하는 도구에서 **part1만 시작점으로**
+두 파일을 같은 폴더에 두고, 분할 RAR를 지원하는 도구에서 **part1만 시작점으로**
 압축 해제한다. 최종 KN5를 위 경로에 둔다. 파일 확장자를 RAR→KN5로 바꾸면 안 된다.
 현재 자산 manifest가 기대하는 모델 SHA-256은 다음과 같다.
 
 ```text
-2596f63e20a02bc0608bfc11270f892d500f45b499a1b2331045b361d83031b9
+b31a155d8e06855b5fbcb7043744509f67ed886ab8890f9187017f68f927c488
 ```
 
 모델을 바꾸면 자산도 함께 재생성·검증해야 한다. 다른 KN5를 같은 이름으로 바꾸는
