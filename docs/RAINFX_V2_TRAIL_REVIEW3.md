@@ -9251,3 +9251,288 @@ change, an anchor change (cameraConfigUpdate re-applies once when the anchor fli
   - 즉 local × parent 계산 뒤에 월드 행렬에 직접 적용되는 오프셋이다. 리플레이 여부와는 무관하고, 세션마다 크기가 다르다.
   - 앱 단계에서 잰 위치 오차를 적분해 쓰기에 반영하면 교란이 0으로 수렴한다(sd 1 mm). 교란이 느리게 변하므로 0.2/프레임 적분으로 충분히 따라간다.
 - **미확정:** 렌더가 이 월드 행렬을 쓰는지는 아직 눈으로 확인하지 않았다. 보정을 켰을 때 외부 시점에서 넥 단면과 바이저/헬멧의 관계가 나아지는지(또는 5 cm 어긋나는지) 확인한 뒤 기본 경로로 옮긴다.
+
+## 274. 재질 개선(E-1 천 셰이더)을 광학 스위치와 분리 (2026-12-12)
+
+- **사용자 요청:** 광학을 꺼도 밴드, 패브릭, 외부 유리가 원래 텍스처로 돌아가지 않아야 한다. 재질 개선 셰이더 변경은 광학과 관계없이 유지한다.
+- **이전 동작:** 광학을 끄면(`RAIN_VISOR_OPTICS_ENABLED` 끔) onSceneReady가 `optics:dispose()` 뒤에 return했다. `dispose`가 `restoreAllCsp()`로 패브릭과 발라클라바를 원래 셰이더·텍스처로 되돌렸고, `updateCspCloth`는 return 뒤에 있어서 실행되지 않았다.
+- **수정:**
+  - `updateCspCloth`를 광학 확인보다 먼저 실행한다.
+  - `dispose`에서 `restoreAllCsp()`를 뺐다.
+  - 원래 텍스처로 돌아가는 경우는 `CSP_CLOTH` 또는 `CSP_BALAKLAVA`를 끌 때뿐이다.
+- **영향 없는 부분:**
+  - 외부 유리(*_MRR) 텍스처 교체(`mrrCleanUpdate`)는 원래 광학과 무관했다. `MRR_CLEAN`과 Enable만 확인한다.
+  - H2a의 네이티브 태양 값 복원(`restoreNativeSun`)은 텍스처가 아니라 조명 항이다. 광학을 끄면 fill pass가 없으므로 복원이 맞다.
+- **경량화 근거:** 이 변경과 "BODY_FABRIC_CULL은 모든 시야에서 가려짐"(사용자 확인)으로 KN5 텍스처 4장(32.74 MB)이 대체됨 목록에 추가됐다. 릴리즈 계획 2.3 A2, `kn5_slim_check.py` ALLOWED에 반영했다.
+- **검증:** lupa OK, `check_project.py` 통과. 게임 확인은 아직이다(광학 끔에서 패브릭 외형이 유지되는지).
+
+## 275. 릴리즈 KN5 적용: `visor_release_include_face&valaklava.kn5` (2026-12-12)
+
+- **새 파일:** 사용자가 경량 KN5를 구웠다. 심볼릭 링크가 아니라 `visors/`에 직접 둔 파일이다(67.3 MB, 원본 110.6 MB). `.gitignore`의 `*.kn5` 규칙 때문에 git에는 들어가지 않는다.
+- **`kn5_slim_check.py` 결과: 통과.**
+  - 메시 26개의 정점, 인덱스, 변환과 재질 16개의 셰이더, 속성, 플래그가 원본과 바이트 단위로 같다.
+  - 바뀐 것은 대체 목록(2.3 A1·A2)에 있는 10개 슬롯뿐이다. 텍스처는 128×32~256×256 DDS(DX10 헤더)이고, `GLASS_INT_txDetail`은 `NULL.dds`로 바뀌었다. 텍스처 절감은 43.3 MB다.
+  - `balaclava_txMaps.png`(2.16 MB)는 줄이지 않았다. 허용 목록에 있으므로 다음에 줄여도 된다.
+  - 도구가 이제 이름이 바뀐 텍스처도 받아들인다. 조건은 원래 텍스처가 대체 목록에 있는 슬롯이어야 한다는 것이다.
+- **참조 교체:**
+
+  | 파일 | 바꾼 내용 |
+  |---|---|
+  | `realvisor.lua` | `MODEL_PATH`를 새 KN5로 |
+  | `texture/GLASS/MRR/mrr_clean.json` | `kn5` 이름 |
+  | `RAIN_GEOMETRY/surface.verify`, `spawn.verify`, `GLASS/FX/atlas.verify` | 첫 줄 KN5 해시 |
+  | `E1_GEOMETRY/manifest.verify` | 경로와 해시 |
+  | `E1_GEOMETRY/optics.verify` | 해시. 광학 자산 확인용이고, 형상이 같으므로 해시만 바꿨다 |
+  | `E1_GEOMETRY/manifest.json`, `optics_materials.json`, `RAIN_GEOMETRY/manifest.json` | 기록용 경로와 해시 |
+  | 도구 기본 모델 | `bake_rain_surface.py`, `build_e1_housing_bvh.py`(둘 다 형상만 읽음), `check_installation.py` |
+  | `build_glass_mrr_clean.py` | 텍스처 원본은 고해상도 KN5를 계속 읽는다. `mrr_clean.json`에 적는 `kn5`만 런타임 KN5 이름(`RUNTIME_KN5`)으로 바꿨다 |
+
+  - 새 해시: `b31a155d8e06855b5fbcb7043744509f67ed886ab8890f9187017f68f927c488`.
+- **알려진 영향:** 광학 베이크 캐시 키에 모델 경로와 해시가 들어 있다. 그래서 처음 한 번은 다시 베이크한다.
+- **검증:**
+  - `check_installation.py --check-hashes` 통과(해시 2개 일치)
+  - lupa OK, `check_project.py` 통과
+  - 게임 확인은 사용자 몫이다. 항목은 RainFX 상태 "verified", E-1 BVH "SHA256 verified", 광학 베이크, 외부 유리·패브릭·발라클라바 외형, 광학 끔 상태(§274).
+
+## 276. 넥 A/B 1랩 분석, opening fill 분리, 광학 품질 등급, Clear tone (2026-12-12)
+
+- **넥 A/B (`neck_diag_20261212_191044_AB.csv`, 7510프레임, 1랩, A/B 켬):**
+  - 원래 오프셋(앱 단계 오차 + 적용 보정량)은 차량 좌표에서 X 평균 +165 mm(sd 313), Z 평균 +23 mm(sd 251)이다. 최대치는 X 611 mm, Z 524 mm다. Y는 16 mm 수준이다.
+  - 프레임당 변화는 중앙값 1 mm, 최대 17 mm로 느리다.
+  - 크기(130~610 mm)와 방향이 트랙 구간에 따라 바뀐다. 그래서 같은 지점에서 반복된다.
+  - 고정된 월드 벡터는 아니다. 한 랩 동안 방향이 한 바퀴 돌지 않는다.
+  - 오프셋이 0.2 m 안쪽이면 적분기가 잔차를 약 5 mm로 잡는다. 0.2 m 상한을 넘는 구간에서는 남은 양(최대 약 0.4 m)이 그대로 보였다. 고개를 숙였을 때 목이 앞으로 나와 보인 원인이다.
+  - 조치: `neck_diag.lua`의 A/B 상한을 1.0 m로 올렸다. 게인 0.2/프레임은 그대로다.
+  - 근본 원인은 아직 모른다. 엔진이 neck 월드 행렬을 parent×local과 다르게 만든다. 이 앱 단계 측정을 제품 경로(realvisor 앱 단계)로 옮기는 일은 A/B 재확인 뒤에 한다.
+- **opening fill 분리:** H1 fill, H2a 태양, E-A1, 그림자 프로브는 하우징 재질의 일부다. 그래서 `RAIN_VISOR_OPTICS_ENABLED`와 떼어냈다.
+  - 새 `st:bakeWanted()` = (optics 켬 그리고 TIER≥1) 또는 `H1_FILL`≠false.
+  - 이 조건을 쓰는 곳: bake 갱신과 dispose, onSceneReady 반환, fill/E-A1 그리기, opticsProbe 노드 표시, `h2Active`.
+  - 광학을 끄면 이제 내부 반사 합성(`needsComposite`)만 멈춘다.
+- **광학 품질 등급(`RAIN_VISOR_OPTICS_QUALITY`, `st.QUALITY` / `st:applyQuality`):**
+
+  | 등급 | bake | taps | smooth px | rough px | H2 sun scale |
+  |---|---|---|---|---|---|
+  | Low | 512 | 12 | 11 | 1 | 0.30 |
+  | Medium | 1024 | 16 | 21 | 1 | 0.15 |
+  | **High (기준, 현재값 그대로)** | 1536 | 24 | 32 | 1 | 0.10 |
+  | Very High | 2048 | 32 | 43 | 1.33 | 0.10 |
+  | Ultra | 4096 | 48 | 85 | 2.67 | 0.10 |
+
+  - smooth px와 rough px는 bake 픽셀 단위로 물리 크기를 나타낸다. 그래서 해상도에 비례시켜 외형을 유지한다.
+  - taps는 타원 안의 radiance MIP를 한 단계 더 세밀하게 쓴다. 높은 등급에서는 블록이 줄어든다.
+  - H2 sun 버퍼는 High의 폭(154 px) 이상을 유지한다.
+  - 비용 측정(Render Stats)은 P1에서 한다.
+- **Clear tone (blue):** tint를 `.86 .90 .97`에서 `.93 .95 .985`로 바꿨다. 흡수가 절반이고 색조는 같다. 이 프리셋 행만 바꿨고 공통 스택 값은 그대로다.
+- **확인:** lupa OK(realvisor, visor_optics, visor_stack, neck_diag), `check_project` 통과. 게임 확인은 아직이다.
+
+## 277. 품질 기본값, DOF 강도 범위, clear 바이저 tint amount (2026-12-12)
+
+- **광학 품질:** 사용자가 단계 구성에 동의했다. High(1536)를 권장값이자 기본값으로 둔다. `RAIN_VISOR_OPTICS_QUALITY = 2`이고 라벨은 "High (recommended)"다.
+- **V-D 강도:**
+  - 번짐은 렌더 해상도 배율에 따라 다르다. DLSS Ultra Performance(33%)에서는 바로 앞 물방울이 의도대로 크게 번진다. Quality(67%)나 네이티브에서는 거의 번지지 않는다. max CoC가 업스케일 전 렌더 타깃의 픽셀 단위이기 때문이다.
+  - 사용자 실험 결과 0~40이면 모든 배율에서 충분하다. 그래서 `RAIN_VISOR_LAYER_VD_MAX_PX` 슬라이더 범위를 0~40으로 바꿨다(이전 2~120). 기본값은 5다.
+  - 0이면 셰이더의 `min(CoC, max)`가 0이 되어 번짐이 없다. 0으로 나누는 곳은 디버그 출력의 `max(.,1)`뿐이다.
+  - 릴리즈 Config 탭에 넣을 슬라이더로 계획(§4)에 반영했다.
+- **Clear 바이저:** 외부 tint pass의 공통 `TINT_EXT_AMOUNT`(1.0, 미러 바이저에 맞는 값)는 그대로 둔다. 프리셋 행의 `extAmount=.9`를 곱한다.
+  - 대상은 Clear (baseline)와 Clear tone (blue)이다.
+  - 경로: `stack.exterior()`가 `amount`를 넘기고, `gTintAmount = 공통 x amount`가 된다.
+  - mirror gain(`TINT_EXT_GAIN`)의 코드 기본값은 이미 1.0이다(사용자 저장값을 1.0으로 올림).
+- **넥 A/B:** 재현에 시간이 걸린다. 사용자가 상황이 생길 때마다 관찰하기로 했다(§276의 1 m 상한).
+- **확인:** lupa OK(realvisor, visor_optics, visor_stack).
+
+## 278. "INT_FX가 개구부에 그림자를 드리운다" 조사: H2a 태양의 bake 눈 범위 (2026-12-12)
+
+- **사용자 관찰:**
+  - 메쉬를 모두 숨겨도 개구부와 빛이 지나는 면 전체에 해 각도와 거의 무관한 그림자가 남는다.
+  - GLASS_INT_FX를 숨긴 채 리로드하면 정상이다. 그 뒤 INT를 다시 켜도 정상이지만, 바이저 안으로 들어가 내부 패스가 돌면 다시 생긴다.
+  - 광학을 꺼도 생긴다.
+  - 스크린샷은 얼굴과 발라클라바를 앞에서 본 free 카메라다(바이저 0.3 m 안).
+- **INT_FX는 원인이 아니다.**
+  - INT_FX의 그림자 플래그는 매 프레임 꺼진다(`visorLayerSceneHide`).
+  - INT_FX는 H2 BVH(8메쉬 + EXT 밴드)에 들어 있지 않다.
+  - INT_FX의 역할은 광학 갱신의 관문뿐이다(`onSceneReady`: INT_FX가 숨겨지면 `optics.idle` → bake와 H2가 돌지 않아 엔진 태양이 그대로 남음).
+- **실제 원인:**
+  - H2a는 fill 메쉬(frame, rubber, fabric, face, balaclava)의 엔진 태양(ksDiffuse, ksSpecular)을 0으로 만든다. 그리고 BVH 태양을 **bake 눈(기준 눈)에서 보이는 면**(direct bake `dirHit`)에만 그린다.
+  - 카메라가 눈 위치가 아니어도 바이저 0.3 m 안에 있으면 `eyeOutside`가 false다. 이때 눈에서 보이지 않는 면은 태양이 전혀 없이 그려진다. 해당 면은 얼굴과 발라클라바의 바깥면, 다른 부품 뒤의 하우징이다.
+  - 그래서 해 각도와 거의 무관한 "그림자"가 생겼다. 위쪽 경계가 날카로운 밝은 부분은 fill 메쉬가 아닌 메쉬다(엔진 태양을 받음).
+  - INT 숨김(idle)과 바깥 시점(H2 일시정지, 엔진 태양 복원)에서는 사라지고 안쪽에서 다시 나타나는 것도 이것으로 설명된다.
+- **수정:** `st:h2EyeOK()`를 추가했다.
+  - 조건: 헬멧 좌표에서 카메라와 bake 눈(`eyeLocal`)의 거리가 `RAIN_VISOR_LAYER_H2_EYE_MAX_M`(0.08 m) 이하.
+  - 이 조건이 아니면 엔진 태양을 복원하고 fill의 H2 sun 항(`gH2SunOn`)을 끈다. 상태 줄에 거리가 나온다.
+  - E-A1은 sun 버퍼 갱신이 멈추면 원래대로 일시정지한다.
+  - 운전자 시점(눈 = bake 눈 + 머리 리그)은 바뀌지 않는다.
+- **남는 질문:** 운전자 시점의 하단 하우징에 그림자가 넓게 지고 가는 빛만 드는 것은 H2 BVH의 셸 그림자와 인쇄 밴드(T 0.05)를 계산한 결과다. 엔진 태양은 이 그림자를 모른다(§122).
+  - 이 결과가 틀렸는지는 H1 debug 4(R = 태양 가시성)로 메쉬별 Visible을 바꿔 가며 확인한다. 셸과 밴드를 끄면 해당 그림자가 빠져야 한다.
+- **확인:** lupa OK, `check_project` 통과.
+
+## 279. INT 그림자 재조사: Opening fill 끈 상태에서도 생김 → 엔진 그림자맵 쪽 (2026-12-13)
+
+- **사용자 반증:**
+  1. INT를 끄고 리로드하면 안쪽 시점에서 넓은 햇빛 영역이 나온다.
+  2. INT를 켜고 Opening fill을 끄면 어두운 그림자가 생긴다.
+  3. INT를 켜고 fill을 켜면 (1)과 같은 영역이 밝게 재가공될 뿐이다.
+  - (2)에서는 H2a가 꺼진다(`h2Active`는 H1_FILL을 요구). 그래서 §278의 설명(H2 범위 밖의 면)은 이 현상의 원인이 아니다. 엔진 태양 그림자맵에 무언가가 들어간다.
+  - §278의 눈 범위 게이트 자체는 free 카메라 경우의 별도 문제로 유지한다.
+- **INT 표시가 바꾸는 것:** INT_FX가 숨겨지면 optics가 idle이 되어 bake, probe, sun이 돌지 않는다. INT가 보이면 `updateExternalProbe`가 opticsProbe 사본(KN5를 다시 불러온 흰색 사본)을 만든다.
+- **유력 후보:**
+  - 캡처용 KN5 사본(opticsProbe, source, housing)은 `nativeCapturePrepare`(script.update)에서 보이게 되고, `main.root.opaque`(`nativeCaptureHide`)에서야 숨겨진다.
+  - 엔진 태양 그림자 패스는 그 사이에 그려진다.
+  - opticsProbe는 생성할 때 `setShadows(false)`를 한다. source와 housing은 생성 뒤 `assignMaterialFrom`을 거친다(`casterCount`를 따로 세던 걸 보면 캐스터 플래그가 다시 켜질 수 있다).
+- **조치 1, 방어:**
+  - `assignMaterialFrom` 뒤에 `copy:setShadows(false)`를 한다.
+  - prepare에서 보이게 하는 captureRefs(occluder 제외)도 매번 `setShadows(false)`로 만든다.
+- **조치 2, 진단:** "Snapshot shadow casters" 버튼(Model Config의 INT 항목, 그림자 캐스터 상태 아래)을 추가했다.
+  - `nativeCaptureHide`보다 먼저 등록한 `main.root.opaque` 콜백이다. 그림자 패스 직후, 숨기기 직전의 헬멧 트리(본 바이저 + 사본별)에서 보이고 그림자를 드리우는 메쉬를 나열한다.
+  - 결과는 UI와 `ac.log`에 남는다.
+- **다음 단계:**
+  - 조치 1로 그림자가 사라지면 사본이 원인으로 확정된다.
+  - 남으면 INT 켬/끔 각각의 스냅샷을 비교한다. 헬멧 트리 밖이면(운전자 모델 등) 범위를 넓힌다.
+- **확인:** lupa OK, `check_project` 통과.
+- **279 결과 1(사용자):**
+  - 조치 1 뒤에도 그림자가 남았다(INT 켬, fill 끔).
+  - 스냅샷: INT 켬 "main visor (root hidden): 0 casting || copy opticsProbe (root hidden): 0 casting", INT 끔 "main visor (root hidden): 0 casting".
+  - 해석: 이 시점에 헬멧 트리에는 그림자를 드리우는 것이 없다. 사본이 캐스터라는 가설은 약해졌다.
+  - 다만 main visor의 root가 "hidden"으로 나와서 스냅샷 시점이 그림자 패스와 같은지 확실하지 않다.
+- **279a A/B 토글**(스냅샷 버튼 위):
+  - `RAIN_VISOR_DIAG_OPTICS_IDLE`: INT를 보인 채로 optics를 idle로 만든다(bake, probe, H2 sun 갱신 없음).
+  - `RAIN_VISOR_DIAG_NO_PROBE`: 10 Hz 엔진 그림자 프로브만 끈다. 이 프로브는 헬멧의 태양 쪽 0.5 m에서 Main 셰이더와 원본 조명으로 그리는 GeometryShot이다. 이 shot이 엔진 그림자 캐스케이드를 자기 시점으로 다시 그리면 메인 화면이 엉뚱한 캐스케이드를 쓸 수 있다는 가설을 확인한다.
+- **279a 결과(사용자):**
+  - INT를 끈 채 리로드하면 그림자가 없다. idle 토글을 켜도 없다.
+  - INT를 켠 채 리로드하면 리로드 때 생긴 그림자가 idle 토글이나 probe 토글을 켜도 **그대로 남는다**.
+  - 해석: 매 프레임 갱신 작업이 아니다. INT가 보일 때 처음 한 번 생기고 계속 남는 상태가 원인이다.
+  - 유력 후보는 opticsProbe의 KN5 사본이다. INT를 끈 채 로드하면 이 사본은 만들어지지 않는다.
+  - `nativeCapturePrepare`는 idle 여부와 상관없이 매 프레임 이 사본의 root와 captureRefs **메쉬**를 보이게 둔다. 그래서 엔진 그림자 패스 동안 사본 메쉬가 보이는 상태다.
+- **279b A/B:**
+  - `RAIN_VISOR_DIAG_NO_PROBE`가 이제 opticsProbe 사본의 root도 숨긴다.
+  - `RAIN_VISOR_DIAG_COPY_MESH_HIDDEN`: 캡처 사본은 root만 보이게 두고(월드 행렬 갱신용) 메쉬는 숨긴다. 캡처 안에서는 `nativeCaptureUpdate`가 메쉬를 다시 보이게 한다.
+  - 이 토글에서 그림자가 사라지면 수정 후보가 된다.
+- **279b 결과(사용자):**
+  - 그림자가 있는 상태에서 `DIAG_NO_PROBE`(probe 갱신을 건너뛰고 사본 root도 숨김)를 켜면 **그림자가 사라진다**.
+  - `DIAG_COPY_MESH_HIDDEN`(root만 보이고 메쉬는 숨김)은 효과가 없다.
+  - 279a에서는 probe 갱신만 건너뛰었을 때 그림자가 남았다.
+  - 결론: **opticsProbe 사본의 root가 그림자 패스 동안 보이는 것**이 원인이다. 메쉬 단위 visible/shadows 플래그와는 무관하다. KN5에 skinned 노드는 없다(파서가 kind 1/2만 허용하고 slim check가 통과함).
+- **279c A/B:** `RAIN_VISOR_DIAG_PROBE_ROOT_CAPTURE_ONLY`.
+  - prepare에서 probe 사본의 root를 숨긴다. `prepared`는 유지해서 probe는 계속 돈다. 캡처 안에서는 `nativeCaptureUpdate`가 root를 보이게 한다.
+  - 확인할 것: 그림자가 사라지는지, probe가 ready를 유지하고 반사 쪽 월드 그림자(헤일로·건물)가 정상인지.
+  - 우려: 숨겨진 root의 월드 행렬이 캡처 시점에 갱신되는지(§ 10300 주석: 월드 행렬은 update 뒤에 갱신됨).
+  - 정상이면 이 방식을 기본으로 한다.
+
+## 280. INT 그림자 수정 확정(279c 기본값), 미러의 엔진 태양 복원 (2026-12-13)
+
+- **279c 결과(사용자):**
+  - 279c만 켜도 그림자가 사라진다. probe는 "...10 Hz) | ready"를 유지한다.
+  - Opening fill을 켜면 내부 반사가 실제 메쉬의 그림자 영역과 비슷하게 맞는다. 끄면 조금 다른 각도의 빛과 그림자를 받는다. 이 차이는 H2a의 BVH 태양과 엔진 태양의 차이다.
+  - 결론: probe 사본의 root는 촬영하는 동안에만 보이면 충분하다. 월드 행렬 걱정은 probe가 ready를 유지하는 것으로 해소됐다.
+- **기본값:** `RAIN_VISOR_DIAG_PROBE_ROOT_CAPTURE_ONLY = true`. 토글은 비교용으로 남긴다(끄면 INT 그림자가 재현된다).
+  - root가 보이면 왜 그림자가 생기는지(메쉬는 모두 숨김과 그림자 끔 상태)는 CSP 내부 동작이라 미확인이다.
+- **미러에 남은 그림자:**
+  - Opening fill을 켜면 H2a가 fill 메쉬(frame, rubber, face 등. E-1 CSP cloth 메쉬는 제외)의 엔진 태양을 0으로 만든다. 그런데 우리 태양은 메인 패스에서만 그린다.
+  - 그래서 차량 미러에 비친 얼굴과 하우징은 태양 없이 그려졌다.
+  - 수정: `st:nativeSunPass(authored)`를 추가했다.
+    - `mirror.track.opaque`에서 원래 값(authored)으로 되돌린다.
+    - `main.root.opaque`에서 applyNativeSun이 정한 값으로 다시 0으로 만든다.
+    - 상태가 바뀔 때만 쓴다(메쉬 5개 × 키 4개).
+  - 토글: `RAIN_VISOR_LAYER_H2_MIRROR_ENGINE_SUN`(기본 on).
+- **확인:** lupa OK, `check_project` 통과. 미러 확인은 아직이다.
+
+## 281. 279c의 부작용(fill 깜빡임)과 대안: probe 뒤에 root 숨기기 (2026-12-13)
+
+- **미러(사용자 판단):** 해 각도에 따라 미러에도 그림자가 어느 정도는 있다. 실제 월드와 다른 최적화로 보이며 감당할 비용으로 둔다. §280의 미러 엔진 태양 복원은 유지한다.
+- **279c 부작용(사용자):**
+  - Opening fill을 켰을 때 밴드와 패브릭의 재질 효과가 반쯤만 적용되고 주기적으로 깜빡인다. 밴드는 순간 정상으로 보였다가 흐려지고, 패브릭은 fill이 없을 때처럼 어둡다.
+  - 원인 추정: 숨긴 root의 월드 행렬은 갱신되지 않는다(엔진이 script.update 뒤에 보이는 노드만 갱신). 그래서 probe가 오래된 자세의 사본을 찍었다.
+  - 그 결과 엔진 그림자 스칼라(sunA, `txH2External`)가 틀어져 H2 sun과 fill이 10 Hz로 흔들렸다. probe가 "ready"로 나온 것은 자세가 맞는지와 무관했다.
+- **281 (기본 on):** `RAIN_VISOR_DIAG_PROBE_HIDE_AFTER_READY`.
+  - root는 update 동안 보이게 둔다(월드 행렬 갱신).
+  - optics의 onSceneReady에서 probe를 찍는다.
+  - 바로 다음 onSceneReady 콜백(등록 순서)에서 root를 숨긴다.
+  - 엔진이 그림자 목록을 onSceneReady 뒤에 만들면 그림자와 probe가 둘 다 맞는다. 그 전에 만들면 그림자가 남는다. 그 경우 그림자 원인 자체(root가 보이면 왜 캐스터가 되는지)를 다시 봐야 한다.
+- 279c의 기본값을 false로 되돌렸다(비교용 토글은 유지). 저장된 설정에 279c가 켜져 있으면 끄고 확인한다.
+- **확인:** lupa OK, `check_project` 통과.
+
+## 282. 밴드 깜빡임의 원인은 §280 미러 태양 복원 시점, 279c 기본값 복귀 (2026-12-13)
+
+- **사용자 결과:**
+  - 281만으로는 바깥 장면에서 INT 그림자가 다시 생긴다. onSceneReady 뒤에 숨기는 것은 늦다. 그래서 281은 기본 off로 바꾸고 279c를 다시 기본값으로 했다.
+  - 281에서 패브릭과 밴드의 대비는 돌아왔다. 하지만 엔진 태양이 비추는 영역의 BAND_INNER만 주기적으로 깜빡인다. 프로브와는 관계없고, 그림자 영역과 패브릭(E-1 cloth, nativeSaved 대상 아님)에서는 깜빡이지 않는다.
+  - 깜빡이는 프레임에만 정상(어둡고 대비 선명)이고 나머지는 흐린 중간 상태다.
+- **원인:**
+  - §280은 `mirror.track.opaque`에서 원래 엔진 태양을 켜고 `main.root.opaque`에서만 다시 0으로 만들었다.
+  - 그래서 대부분의 프레임에서 메인 화면의 밴드가 엔진 태양과 우리 fill 태양을 함께 받았다(이중 태양이라 흐린 상태). 순서가 맞은 프레임만 정상으로 보였다.
+  - 279c 직후에 보인 깜빡임도 같은 시점(§280과 함께 적용)이었다. §281의 "프로브 자세" 추정은 철회한다.
+- **수정:** 다시 0으로 만드는 지점을 늘렸다.
+  - `mirror.root.transparent`: 미러의 불투명 형상이 끝난 직후
+  - `main.track.opaque`, `main.root.opaque`, onSceneReady
+  - nativeSunPass는 상태가 바뀔 때만 쓰므로 추가 비용은 거의 없다.
+- **확인:** lupa OK, `check_project` 통과.
+
+## 283. 이마 빛샘: FRAME_MAIN 그림자를 막는 구현이 있는지 검토 (2026-12-13)
+
+- **§282 결과(사용자):**
+  - 밴드 깜빡임과 대비 문제가 해결됐다.
+  - 안쪽과 바깥 모두에서 INT 그림자가 없다.
+  - 미러는 이전과 같다.
+- **남은 문제:**
+  - 얼굴을 넣는 과정에서 눈썹 위와 이마 일부가 내부 하우징보다 앞으로 나왔다.
+  - 바깥 시점에서 그 부위에 들쭉날쭉한(그림자맵 텍셀 모양) 빛샘이 보인다.
+  - 사용자 판단: 바깥쪽 FRAME_MAIN이 빛을 막지 못하는 것 같다.
+- **검토 결과(코드가 FRAME_MAIN 그림자를 끄는 곳은 없다):**
+  - KN5 플래그(새 파서로 확인): FRAME_MAIN은 `cast=1 vis=1 transp=0`이다. 26개 메쉬가 모두 cast=1이다.
+  - `nativeHousingEnsure`: FRAME_MAIN을 `CullMode.None`(양면)으로 둔다. 그림자를 끄지 않는다.
+  - `shadowCasterAudit`: 숨긴 메쉬와 trim(나사, 윙 7개)만 끈다.
+  - `visorLayerSceneHide`: 오버레이가 그리는 유리 메쉬만 끈다.
+  - 그 밖의 경로:
+    - 헤드 숨김(`helmetHide`)은 차 운전자 모델의 RIG_Head 메쉬만 다룬다.
+    - 사본(source / housing / opticsProbe)은 원래 그림자를 끈다.
+    - occluder 사본(NATIVE_SHELL_SHADOW)은 은퇴했다. 원본과 같은 위치라 켜도 깊이가 같아 효과가 없다.
+  - 결론: FRAME_MAIN 원본은 엔진 그림자맵에 그려진다. 빛샘은 그림자맵의 한계로 추정한다(얇은 껍데기와 얼굴 사이 간격이 바이어스와 텍셀 크기 수준). 또는 개구부(유리는 그림자를 끔)를 통과한 정상 광일 수 있다. 확인이 필요하다.
+  - 바깥 시점은 §278 eye 게이트 때문에 우리 BVH 태양(H2)이 꺼지고 엔진 그림자만 쓴다.
+- **A/B 진단:** `RAIN_VISOR_DIAG_FRAME_NO_SHADOW`(기본 off)를 추가했다. FRAME_MAIN을 trim에 넣어 그림자를 끈다.
+  - 이마의 빛샘 모양이 바뀌면 FRAME_MAIN이 막고 있는 것이다. 이 경우 정밀도 문제이고 대책은 caster 보강이다.
+  - 바뀌지 않으면 그 빛은 FRAME_MAIN을 지나지 않는 경로(개구부)로 들어온다.
+- `docs/tools`에 없는 임시 KN5 플래그 파서는 scratchpad에만 있다(커밋 대상 아님).
+
+## 284. FRAME_MAIN이 얼굴에 그림자를 드리우지 않는 원인: CSP 그림자 패스는 한 면만 그린다 (2026-12-13)
+
+- **사용자 결과(§283 가설 기각):**
+  - 다른 요소를 모두 끄고 FRAME_MAIN과 얼굴만 남겼다.
+  - 해 각도로 보면 눈과 코를 덮는 그림자가 생겨야 하는 구도인데, 얼굴에 그림자가 전혀 없다.
+  - 그러므로 빛샘은 정밀도 문제가 아니다. FRAME_MAIN 자체가 헬멧 안쪽을 가리지 못한다.
+- **원인(추정, 강함):**
+  - CSP 그림자 패스는 메쉬 한 면만 그린다. 그래서 CSP도 휠 안쪽에 `DOUBLE_FACE_SHADOW_BIASED = 1`을 쓴다(`cars/generic/generic.ini`, `DOUBLESIDED_SHADOWS_WHEELS`).
+  - `setCullMode(None)`은 색 패스에만 적용된다.
+  - 열린 껍데기(한 겹, 바깥을 향한 면)는 해 쪽 면이 그림자맵에서 빠진다. 반대편 면만 남으면 깊이가 얼굴보다 멀어져 안쪽을 가리지 못한다.
+  - 얼굴에 생긴 들쭉날쭉한 검은 조각은 반대편 껍데기가 일부 맞물린 결과로 보인다.
+- **수정 284:**
+  - `nativeHousingEnsure`에서 FRAME_MAIN에 `applyShaderReplacements('DOUBLE_FACE_SHADOW_BIASED = 1')`를 적용한다.
+  - 토글: `RAIN_VISOR_FRAME_DOUBLE_SHADOW`(기본 on, 끄면 `= 0`). UI에 적용 상태 줄을 추가했다.
+- **영향:**
+  - 바깥 시점(엔진 그림자)에서 얼굴과 내부가 껍데기 그림자를 받는다.
+  - 안쪽 시점은 fill이 켜져 있으면 H2(BVH)가 이미 FRAME_MAIN을 포함한다. CSP cloth(패브릭)는 엔진 태양을 그대로 쓰므로 이번 수정으로 패브릭의 그림자도 맞아질 수 있다.
+  - 같은 재질을 쓰는 사본은 그림자를 끈 상태라 영향이 없다.
+- **확인:** lupa OK, `check_project` 통과.
+
+## 285. §284 결과와 clear visor 기준점 재설정 (2026-12-13)
+
+- **§284 결과(사용자):**
+  - FRAME_MAIN 근처 메쉬(얼굴, 이마)에 그림자가 없던 문제가 해결됐다. 바깥 시점에서 이마 빛샘도 사라졌다.
+  - 프레임 바깥 표면에 자기 그림자 글리치(셀프 섀도 아크네)는 아직 관찰되지 않는다.
+- **clear visor:** `extAmount`를 다시 잡았다(사용자가 `visor_stack.lua`에 직접 기록). Clear tone(blue)은 0.9에서 0.99로, Clear(baseline)는 0.9에서 1.0으로 바꿨다.
+  - §277의 0.9는 INT 그림자와 껍데기 그림자 누락 때문에 어두운 상태에서 튜닝한 값이다. 그림자 문제가 풀려 기준점을 다시 잡았다.
+- 이로써 §278–§284 그림자 계열 문제는 현재 관찰 가능한 조건에서 모두 해결됐다.
+- **남은 정리 후보:** 진단용 토글(279(1) idle, NO_PROBE, 279b, 281, 283 A/B)은 필요 없어지면 제거한다.
+
+## 286. 진단용 토글 정리 (2026-12-13)
+
+- **제거:**
+  - `RAIN_VISOR_DIAG_OPTICS_IDLE`, `_NO_PROBE`(279)
+  - `_COPY_MESH_HIDDEN`(279b)
+  - `_PROBE_HIDE_AFTER_READY`(281, onSceneReady 콜백 포함)
+  - `_FRAME_NO_SHADOW`(283)
+  - 그림자 캐스터 스냅샷 버튼과 `casterSnap` 리스너(279)
+- **고정:** 279c를 토글 없이 고정했다. opticsProbe 사본의 root는 촬영할 때만 보인다.
+- **유지:**
+  - probe 상태 줄
+  - `RAIN_VISOR_LAYER_H2_MIRROR_ENGINE_SUN`(§280, §282)
+  - `RAIN_VISOR_FRAME_DOUBLE_SHADOW`(§284)
+- **확인:** lupa OK, `check_project` 통과.

@@ -21,7 +21,7 @@ def main():
  args=p.parse_args();root=args.root.resolve()
  runtime=json.loads((SOURCE/'docs/development/runtime_dependencies.json').read_text(encoding='utf-8'))['files']
  geo='texture/RAIN_GEOMETRY/';mask='texture/RAINFX_ObjNormal_BoundaryMask.dds'
- model='visors/visor_lando_2025Champion_maxquality_diet_face.kn5'
+ model='visors/visor_release_include_face&valaklava.kn5'
  required=['manifest.ini','icon.png',model,mask,'texture/GLASS/FX/atlas.verify']+runtime
  required+=[geo+n for n in('du.dds','dv.dds','position.dds','surface_bounds.lua','spawn_sites.dds','surface.verify','spawn.verify')]
  missing=[]

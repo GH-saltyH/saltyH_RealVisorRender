@@ -33,7 +33,10 @@ sys.path.insert(0, str(Path(__file__).parent))
 from kn5_assets import KN5
 
 ROOT = Path(__file__).resolve().parents[2]
+# 275: the TEXTURE source stays the full-resolution original (the release KN5 has these slots slimmed); mrr_clean.json
+# names the KN5 the app loads (realvisor.lua MODEL_PATH), which is what mrrCleanUpdate matches
 KN5_PATH = Path(sys.argv[1]) if len(sys.argv) > 1 else ROOT / 'visors/visor_lando_2025Champion_maxquality_diet_face.kn5'
+RUNTIME_KN5 = 'visor_release_include_face&valaklava.kn5'
 OUT = ROOT / 'texture/GLASS/MRR'
 
 
@@ -141,7 +144,7 @@ def main():
         (OUT / 'orig' / name).write_bytes(k.textures[name])
     ui, uc = riser_ends(k)
     FADE = .045   # measured: the pattern is gone ~0.04 inside the riser end (u .29 / .71)
-    meta = {'kn5': KN5_PATH.name, 'int_riser_u': ui, 'coat_riser_u': uc, 'fade_u': FADE}
+    meta = {'kn5': RUNTIME_KN5, 'int_riser_u': ui, 'coat_riser_u': uc, 'fade_u': FADE}
 
     # COAT diffuse: centre colour flat, alpha (the coating's transparency gradient) untouched
     d = img(k, coat['txDiffuse']); H, W = d.shape[:2]

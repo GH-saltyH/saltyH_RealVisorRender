@@ -74,7 +74,8 @@ return function(d)
         self.reflSunReady=false;self.reflSunLight=nil   -- section 220
     end
     function st:dispose()
-        self:restoreAllCsp()   -- section 131
+        -- 274: the CSP cloth replacement is no longer undone here (optics off keeps the material improvements); it is
+        -- restored only by its own switches (updateCspCloth -> restoreCspCloth) or restoreAllCsp called explicitly
         self:restoreNativeSun()
         self:disposeBake()
         self.statsGeneration=(self.statsGeneration or 0)+1;self.statsPending=false;self.statsRequested=false
@@ -249,8 +250,13 @@ return function(d)
         self.bakeLook=sim.cameraLook:clone();self.bakeUp=sim.cameraUp:clone();self.bakeFov=sim.cameraFOV
         self.bakes=self.bakes+1;self.status='Baking reflection hit/material buffers'
     end
+    -- 276: the bake also feeds the H1 opening fill / H2a sun / E-A1, which belong to the housing material: they keep
+    -- running with the cached optics (interior reflection composite) off. Optics off now only stops the composite.
+    function st:bakeWanted()
+        return r.RAIN_VISOR_OPTICS_ENABLED and r.RAIN_VISOR_OPTICS_TIER>=1 or r.RAIN_VISOR_LAYER_H1_FILL~=false
+    end
     function st:updateBake()
-        if not r.RAIN_VISOR_OPTICS_ENABLED or r.RAIN_VISOR_OPTICS_TIER<1 then
+        if not self:bakeWanted() then
             if self.hit then self:disposeBake() end;return
         end
         self.ready=false
@@ -615,7 +621,7 @@ return function(d)
     -- multi-bounce floor.
     local NATIVE_SUN_KEYS={'ksDiffuse','ksSpecular','sunSpecular','ksAmbient'}   -- ksAmbient: section 236 keep factor
     local function h2Active()
-        return r.RAIN_VISOR_LAYER_H2_SUN~=false and r.RAIN_VISOR_LAYER_H1_FILL~=false and r.RAIN_VISOR_OPTICS_ENABLED~=false
+        return r.RAIN_VISOR_LAYER_H2_SUN~=false and r.RAIN_VISOR_LAYER_H1_FILL~=false   -- 276: not tied to the optics switch
     end
     -- section 128: the authored value of a runtime-zeroed native term (nil when H2 does not hold it). The material editor's
     -- "Reload from material" reads the LIVE material; without this it read the runtime 0 and "Apply & save" wrote it to
@@ -849,6 +855,19 @@ return function(d)
         end
         self.cspStatus='E-1 CSP cloth: '..table.concat(parts,' | ')..(self.cspError and (' | '..self.cspError) or '')
     end
+    -- 280: per-pass switch while H2a holds the native terms: authored=true -> authored values (car mirrors, no fill pass
+    -- there), false -> the values applyNativeSun set. Only writes when the state flips.
+    function st:nativeSunPass(authored)
+        if not self.nativeSunOff then self.nativeSunPassAuthored=nil;return end
+        if self.nativeSunPassAuthored==authored or (not authored and self.nativeSunPassAuthored==nil) then return end
+        for _,s in pairs(nativeSaved) do
+            for key,value in pairs(s.values) do
+                local v=authored and value or (s.set and s.set[key])
+                if v then pcall(function() s.ref:setMaterialProperty(key,v) end) end
+            end
+        end
+        self.nativeSunPassAuthored=authored
+    end
     function st:restoreNativeSun()
         for name,s in pairs(nativeSaved) do
             for key,value in pairs(s.values) do pcall(function() s.ref:setMaterialProperty(key,value) end) end
@@ -905,15 +924,33 @@ return function(d)
         end
         self.nativeSunOff=true
     end
+    -- 278: the H2a sun exists only for what the BAKE EYE sees (direct bake from the canonical eye). The engine sun of the
+    -- fill meshes is zeroed while it runs, so a camera elsewhere but still within EYE_INSIDE_M of the visor (free /
+    -- F5 camera at the face, the eye-outside gate does not trip) saw every surface the eye cannot see -- the outer face,
+    -- balaclava front, housing behind other parts -- with no sun at all: a hard 'shadow' over the opening that hardly
+    -- moved with the sun and went away with GLASS_INT_FX hidden (optics idle -> engine sun). The camera must be within
+    -- H2_EYE_MAX_M of the bake eye (helmet space); otherwise the engine sun stays on.
+    function st:h2EyeOK()
+        if not self.eyeLocal then return false end
+        local pose=d.pose();if not pose then return false end
+        local cam=pose:inverse():transformPoint(ac.getSim().cameraPosition)
+        self.h2EyeDist=(cam-self.eyeLocal):length()
+        return self.h2EyeDist<=(r.RAIN_VISOR_LAYER_H2_EYE_MAX_M or .08)
+    end
     function st:updateSunVis()
         local sim=ac.getSim()
         -- only while the fill pass is actually drawing (glass 'pre' stack ran in the last frames): otherwise the engine
         -- sun would be off with nothing replacing it
         local drawing=self.fillDrawFrame and sim.frame-self.fillDrawFrame<=3
         local want=h2Active() and self.ready and self.fillReady and self.dirHit and self.dirSurface and drawing
-        if not want then
+        local eyeOK=want and self:h2EyeOK()
+        self.h2EyeOn=eyeOK
+        if not eyeOK then
             if self.nativeSunOff then self:restoreNativeSun() end
-            self.sunVisStatus=h2Active() and 'H2 sun: waiting for the interior bake (engine sun on)' or 'H2 sun off (engine sun on)'
+            self.sunVisStatus=not h2Active() and 'H2 sun off (engine sun on)'
+                or not want and 'H2 sun: waiting for the interior bake (engine sun on)'
+                or string.format('H2 sun: camera %.0f mm from the bake eye (> %.0f mm): engine sun on (section 278)',
+                    (self.h2EyeDist or 0)*1000,(r.RAIN_VISOR_LAYER_H2_EYE_MAX_M or .08)*1000)
             return
         end
         local pose=d.pose();if not pose then return end
@@ -1109,7 +1146,7 @@ return function(d)
                 v.gFillWiden=self.fillWiden or 1.6
                 v.gFillGamma=r.RAIN_VISOR_LAYER_H1_GAMMA or 1.0
                 -- H2a sun (section 122): authored native terms (property() returns them while the engine copy is 0)
-                local sunOn=h2Active() and self.sunVisReady and self.sunVisA
+                local sunOn=h2Active() and self.h2EyeOn and self.sunVisReady and self.sunVisA   -- 278: eye gate
                 p.textures.txH2SunVis=sunOn and self.sunVisA or false
                 p.textures.txH2External=(sunOn and self.sunReady and self.sunA) or false
                 v.gH2SunOn=sunOn and 1 or 0
@@ -1743,12 +1780,43 @@ return function(d)
             data:dispose()
         end)
     end
+    -- 276: image quality presets. High (1536) is the tuned reference and keeps every current value. Other levels change
+    -- the bake width; the values measured in BAKE PIXELS that stand for physical sizes (lens covariance smoothing, visor
+    -- roughness floor) scale with it, so the look stays the same and only the sampling gets finer / coarser. Higher levels
+    -- spend more blur taps (finer radiance MIP inside the ellipse: less blockiness on the sharper bake), lower ones fewer.
+    -- The H2a sun buffer is relative to the bake; it keeps at least the High buffer's width (its cost is ~0.03 ms there).
+    st.QUALITY={
+        {name='Low',width=512,taps=12},{name='Medium',width=1024,taps=16},{name='High (recommended)',width=1536,taps=24},
+        {name='Very High',width=2048,taps=32},{name='Ultra',width=4096,taps=48}}
+    function st:applyQuality(level)
+        level=math.max(0,math.min(#st.QUALITY-1,math.floor((level or 2)+.5)))
+        local q=st.QUALITY[level+1];local k=q.width/1536
+        r.RAIN_VISOR_OPTICS_QUALITY=level
+        r.RAIN_VISOR_OPTICS_WIDTH=q.width
+        r.RAIN_VISOR_OPTICS_LENS_TAPS=q.taps
+        r.RAIN_VISOR_OPTICS_LENS_SMOOTH_PX=math.floor(32*k+.5)
+        r.RAIN_VISOR_OPTICS_LENS_ROUGH_PX=math.max(1,math.floor(100*k+.5)/100)
+        r.RAIN_VISOR_LAYER_H2_SUN_SCALE=math.max(.1,math.floor(15360/q.width+.5)/100)
+        return q
+    end
     function st:ui()
         ui.separator();ui.text('Cached visor optics (HDR)')
         local changed=false
+        do   -- 276: quality preset (sets bake width, lens taps / smoothing / roughness floor, H2a sun buffer scale)
+            local level=math.max(0,math.min(#st.QUALITY-1,math.floor((r.RAIN_VISOR_OPTICS_QUALITY or 2)+.5)))
+            ui.text('Image quality:');ui.sameLine()
+            for i,q in ipairs(st.QUALITY) do
+                if i>1 then ui.sameLine() end
+                if ui.radioButton(q.name..'##rvOptQ',level==i-1) then self:applyQuality(i-1);changed=true end
+            end
+            local q=st.QUALITY[level+1]
+            if r.RAIN_VISOR_OPTICS_WIDTH~=q.width or r.RAIN_VISOR_OPTICS_LENS_TAPS~=q.taps then
+                ui.textWrapped(string.format('  (custom: bake %d px, %d taps differ from the %s preset)',r.RAIN_VISOR_OPTICS_WIDTH,r.RAIN_VISOR_OPTICS_LENS_TAPS or 24,q.name))
+            end
+        end
         if ui.checkbox('Enable cached visor optics',r.RAIN_VISOR_OPTICS_ENABLED) then
             r.RAIN_VISOR_OPTICS_ENABLED=not r.RAIN_VISOR_OPTICS_ENABLED;changed=true
-            if not r.RAIN_VISOR_OPTICS_ENABLED then self:dispose() end
+            if not self:bakeWanted() then self:dispose() end   -- 276: the fill keeps the bake
         end
         if not r.RAIN_VISOR_OPTICS_ENABLED then if changed then d.dirty() end;return end
         for _,item in ipairs({{'External ghost: visor double internal reflection (physical; section 245)','GHOST'}}) do
@@ -2055,7 +2123,7 @@ return function(d)
     function st:housingUI(name)
         if not HOUSING[name] then return end
         ui.text('Housing lighting / material (RealVisor runtime keys, section 175)')
-        if not r.RAIN_VISOR_OPTICS_ENABLED then ui.textWrapped('Cached visor optics are off (INT_FX editor): H1 / H2a / E-A need them.') end
+        if not self:bakeWanted() then ui.textWrapped('Opening fill is off: H2a / E-A1 need its bake.') end   -- 276
         local changed=false
         if name=='BAND_INNER' then
             ui.textWrapped('Band: lit by the common H1 opening fill / H2a sun below; its texture is the KN5 material above.')

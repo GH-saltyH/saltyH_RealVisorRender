@@ -12,7 +12,7 @@ from mathutils import Vector
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'docs/tools'))
 from kn5_assets import KN5
-MODEL = ROOT / 'visors/visor_lando_2025Champion_maxquality_diet_face.kn5'
+MODEL = ROOT / 'visors/visor_release_include_face&valaklava.kn5'
 OUT = ROOT / 'texture/RAIN_GEOMETRY'
 W, H = 2048, 512
 

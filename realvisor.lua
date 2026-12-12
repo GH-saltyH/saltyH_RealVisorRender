@@ -234,17 +234,17 @@ local cfg = scriptSettings:mapConfig({
     --------------------------------------------------------
 
     PROFILE_1 = {
-        PITCH = 0.0000,
+        PITCH = 1.5600,
         YAW   = 0.0000,
         ROLL  = 0.0000,
 
         OFFSET_X = 0.0000,
-        OFFSET_Y = 0.0000,
-        OFFSET_Z = -0.1033,
-        
+        OFFSET_Y = 0.0433,
+        OFFSET_Z = -0.0792,
+
         SCALE = 1.0000,
 
-        NEARCLIP = 0.0181,
+        NEARCLIP = 0.0031,
         
         ENABLE_MOTION   = 1,
         
@@ -267,24 +267,24 @@ local cfg = scriptSettings:mapConfig({
     -- Profile 2
     --  F1 TV Visor Cam
     --  46 Inch 16:9    
-    --  FOV 39°
+    --  FOV 45°
     --  60cm    
     --------------------------------------------------------
 
     PROFILE_2 = {
-        PITCH = -4.65,
-        YAW   = -20.55,
-        ROLL  = 0.000,
+        PITCH = -6.76,
+        YAW   = 0.0000,
+        ROLL  = 0.0000,
 
-        OFFSET_X = 0.1077,
-        OFFSET_Y = 0.0326,
-        OFFSET_Z = -0.0351,
+        OFFSET_X = 0.0000,
+        OFFSET_Y = 0.0433,
+        OFFSET_Z = 0.03040,
 
         SCALE = 1.0000,
 
-        NEARCLIP = 0.0081,
+        NEARCLIP = 0.0080,
 
-        ENABLE_MOTION   = 1,
+        ENABLE_MOTION   = 0,
         
         MOTION_GAIN_X   = 0.00009,
         MOTION_GAIN_Y   = 0.00006,
@@ -307,19 +307,19 @@ local cfg = scriptSettings:mapConfig({
     --------------------------------------------------------
 
     PROFILE_3 = {
-        PITCH = -3.15,
-        YAW   = 180.0000,
+        PITCH = -6.76,
+        YAW   = 0.0000,
         ROLL  = 0.0000,
 
         OFFSET_X = 0.0000,
-        OFFSET_Y = 0.1123,
-        OFFSET_Z = 0.4150,
+        OFFSET_Y = 0.0433,
+        OFFSET_Z = 0.03040,
 
         SCALE = 1.0000,
 
-        NEARCLIP = 0.0081,
+        NEARCLIP = 0.0010,
 
-        ENABLE_MOTION   = 1,
+        ENABLE_MOTION   = 0,
         
         MOTION_GAIN_X   = 0.00009,
         MOTION_GAIN_Y   = 0.00006,
@@ -345,7 +345,7 @@ local cfg = scriptSettings:mapConfig({
         ENABLED = true,
         
         MODEL_PATH =
-        'visors/visor_lando_2025Champion_maxquality_diet_face.kn5',      -- include face mesh
+        'visors/visor_release_include_face&valaklava.kn5',      -- 275: release KN5 (face + balaclava), 11 runtime-replaced textures slimmed
         
 
         --------------------------------------------------------
@@ -471,12 +471,14 @@ local cfg = scriptSettings:mapConfig({
         RAIN_VISOR_LAYER_E1_COLOUR_TOLERANCE = 0.0055, -- source metric-depth agreement, metres
         RAIN_VISOR_LAYER_OPTICS = true, -- E2/E3 prototype, inner glass only
         RAIN_VISOR_CASTER_TRIM = true, -- section 254: screws / wings cast no shadow
+        RAIN_VISOR_FRAME_DOUBLE_SHADOW = true, -- 284: FRAME_MAIN casts from both faces (shell shadows its interior)
         RAIN_VISOR_CASTER_CLEANUP = true, -- section 252: hidden native meshes and helper copies cast no shadow
         RAIN_VISOR_LAYER_RIM_SRC_VD = false, -- section 252 / 254: true = rim reads the V-D background (one copy less, but no water / band in the rim)
         RAIN_VISOR_OPTICS_ENABLED = true,
         RAIN_VISOR_OPTICS_TIER = 1,
         RAIN_VISOR_OPTICS_DEBUG = 0,
         RAIN_VISOR_OPTICS_WIDTH = 1536,
+        RAIN_VISOR_OPTICS_QUALITY = 2,   -- 276: 0 Low 512 / 1 Medium 1024 / 2 High 1536 (reference) / 3 Very High 2048 / 4 Ultra 4096
         RAIN_VISOR_OPTICS_AMBIENT_AO = 0.48,
         RAIN_VISOR_OPTICS_TRACE_RANGE = 0.33,
         RAIN_VISOR_OPTICS_MATERIAL_NORMAL = 1,
@@ -743,6 +745,8 @@ local cfg = scriptSettings:mapConfig({
         -- H2a HOUSING SUN (TRAIL_REVIEW3 section 122): per-frame BVH sun visibility at direct-bake resolution; the fill pass
         -- draws the sun on the fill meshes and their native sun terms are zeroed at runtime (needs H1_FILL)
         RAIN_VISOR_LAYER_H2_SUN = true,
+        RAIN_VISOR_LAYER_H2_MIRROR_ENGINE_SUN = true,     -- 280: car mirrors get the engine sun back (no fill pass there)
+        RAIN_VISOR_LAYER_H2_EYE_MAX_M = 0.08,         -- 278: camera farther than this from the bake eye -> engine sun
         RAIN_VISOR_LAYER_H2_NATIVE_SUN_OFF = true,   -- off = A/B (engine sun AND ours: double sun, diagnostic only)
         RAIN_VISOR_LAYER_H2_NIGHT_HANDOVER = true,   -- section 234: low sun -> native terms back (engine dynamic lights at night)
         RAIN_VISOR_LAYER_H2_NIGHT_LUM_LO = 0.05,     -- sun luminance at / below which the engine draws everything
@@ -924,19 +928,19 @@ local cfg = scriptSettings:mapConfig({
 
 local DEFAULT_PROFILE1 = {
     
-    PITCH = 0.0000,
+    PITCH = 1.5600,
     YAW   = 0.0000,
     ROLL  = 0.0000,
 
     OFFSET_X = 0.0000,
-    OFFSET_Y = 0.0397,
-    OFFSET_Z = -0.0832,
+    OFFSET_Y = 0.0433,
+    OFFSET_Z = -0.0792,
 
     SCALE = 1.0000,
 
-    NEARCLIP = 0.0050,
+    NEARCLIP = 0.0031,
 
-    ENABLE_MOTION   = 1,
+    ENABLE_MOTION   = 0,
     
     MOTION_GAIN_X   = 0.00009,
     MOTION_GAIN_Y   = 0.00006,
@@ -954,19 +958,19 @@ local DEFAULT_PROFILE1 = {
 
 
 local DEFAULT_PROFILE2 = {
-    PITCH = -4.65,
-    YAW   = -20.55,
-    ROLL  = 0.000,
+    PITCH = -6.76,
+    YAW   = 0.0000,
+    ROLL  = 0.0000,
 
-    OFFSET_X = 0.1077,
-    OFFSET_Y = 0.0326,
-    OFFSET_Z = -0.0351,
+    OFFSET_X = 0.0000,
+    OFFSET_Y = 0.0433,
+    OFFSET_Z = 0.03040,
 
     SCALE = 1.0000,
 
-    NEARCLIP = 0.0081,
+    NEARCLIP = 0.0080,
     
-    ENABLE_MOTION   = 1,
+    ENABLE_MOTION   = 0,
     
     MOTION_GAIN_X   = 0.00009,
     MOTION_GAIN_Y   = 0.00006,
@@ -984,19 +988,19 @@ local DEFAULT_PROFILE2 = {
 
 
 local DEFAULT_PROFILE3 = {
-    PITCH = -3.15,
-    YAW   = 180.0000,
+    PITCH = -6.76,
+    YAW   = 0.0000,
     ROLL  = 0.0000,
 
     OFFSET_X = 0.0000,
-    OFFSET_Y = 0.1123,
-    OFFSET_Z = 0.4150,
+    OFFSET_Y = 0.0433,
+    OFFSET_Z = 0.03040,
 
     SCALE = 1.0000,
 
-    NEARCLIP = 0.0050,
+    NEARCLIP = 0.0010,
     
-    ENABLE_MOTION   = 1,
+    ENABLE_MOTION   = 0,
     
     MOTION_GAIN_X   = 0.00009,
     MOTION_GAIN_Y   = 0.00006,
@@ -5291,7 +5295,11 @@ rainDynamicSceneCopyState.visorLayerParamUI = function(editor, item)
         ck('  rim source = V-D background (one copy less; no water / band in the rim)', 'RAIN_VISOR_LAYER_RIM_SRC_VD')
         ck('Hidden meshes cast no shadow (section 252)', 'RAIN_VISOR_CASTER_CLEANUP')
         ck('  screws / wings cast no shadow (section 254)', 'RAIN_VISOR_CASTER_TRIM')
+        ck('  284: FRAME_MAIN double-face shadow (shell shadows the face / interior)', 'RAIN_VISOR_FRAME_DOUBLE_SHADOW')
+        ui.textWrapped(rainDynamicSceneCopyState.nativeHousing.dblShadowStatus or 'FRAME_MAIN double-face shadow: pending')
         ui.textWrapped(rainDynamicSceneCopyState.casterAudit.status or 'Shadow casters: pending')
+        ui.textWrapped('  probe: ' .. tostring(rainDynamicSceneCopyState.cachedOptics.shadowStatus or '-')
+            .. (rainDynamicSceneCopyState.cachedOptics.probeReady and ' | ready' or ' | not ready'))
         ui.separator()
         ck('V-D0 whole-visor defocus (image-space bokeh, our thin-lens CoC; TRAIL_REVIEW3 section 142)', 'RAIN_VISOR_LAYER_VD')
         if r.RAIN_VISOR_LAYER_VD ~= true then
@@ -5302,7 +5310,7 @@ rainDynamicSceneCopyState.visorLayerParamUI = function(editor, item)
             sl('  entrance pupil A (mm)', 'RAIN_VISOR_LAYER_VD_APERTURE_MM', 0.0, 4.0, '%.2f')
             sl('  focus distance zf (m)', 'RAIN_VISOR_LAYER_VD_FOCUS_M', 0.03, 2.0, '%.3f')
             sl('  strength (x CoC)', 'RAIN_VISOR_LAYER_VD_GAIN', 0.0, 3.0, '%.2f')
-            sl('  max CoC radius (px)', 'RAIN_VISOR_LAYER_VD_MAX_PX', 2.0, 120.0, '%.0f')
+            sl('  max CoC radius (px; DOF strength, 0 = off)', 'RAIN_VISOR_LAYER_VD_MAX_PX', 0.0, 40.0, '%.0f')   -- 277: user range 0-40
             sl('  taps', 'RAIN_VISOR_LAYER_VD_TAPS', 4.0, 48.0, '%.0f')
             sl('  near-content depth slack (x visor distance)', 'RAIN_VISOR_LAYER_VD_NEAR_SLACK', 1.0, 4.0, '%.2f')
             sl('  housing range without visor (m; beyond = far, kept sharp)', 'RAIN_VISOR_LAYER_VD_OPEN_NEAR_M', 0.1, 2.0, '%.2f')
@@ -5419,6 +5427,27 @@ rainDynamicSceneCopyState.visorLayerPassSwitch = function()
     rainDynamicSceneCopyState.visorLayerSceneHide(true)
 end
 render.on('mirror.track.opaque',rainDynamicSceneCopyState.visorLayerPassSwitch)
+-- 280: H2a zeroes the engine sun of the fill meshes and draws its own sun in the MAIN pass only; car mirrors showed the
+-- face / housing unlit (the 'shadow' left in the mirror). Authored values for the mirror pass, zeroed again for the main.
+render.on('mirror.track.opaque', function()
+    if cfg.RUNTIME.RAIN_VISOR_LAYER_H2_MIRROR_ENGINE_SUN == false then return end
+    local o = rainDynamicSceneCopyState.cachedOptics
+    if o and o.nativeSunPass then pcall(o.nativeSunPass, o, true) end
+end)
+-- 282: zeroed again as soon as the mirror's opaque geometry is done (mirror.root.transparent), plus main.track.opaque /
+-- main.root.opaque / onSceneReady as fallbacks. With only main.root.opaque the main view kept the authored (engine) sun
+-- on most frames: BAND_INNER (the fill mesh with engine sun; the E-1 cloth is not held) flickered between the correct
+-- dark / contrasty look and a hazy double-sun look, only where the engine sun lights it.
+do
+    local function rezero()
+        local o = rainDynamicSceneCopyState.cachedOptics
+        if o and o.nativeSunPass then pcall(o.nativeSunPass, o, false) end
+    end
+    render.on('mirror.root.transparent', rezero)
+    render.on('main.track.opaque', rezero)
+    render.on('main.root.opaque', rezero)
+    render.onSceneReady(rezero)
+end
 rainDynamicSceneCopyState.visorLayerDrawItem = function(item, ov)
     local r = cfg.RUNTIME
     if item.mat and not ov.internalSource then return end -- native KN5 main-camera draw
@@ -5762,12 +5791,20 @@ rainDynamicSceneCopyState.nativeCapturePrepare = function()
                     or kind=='housing' and r.RAIN_VISOR_LAYER_NATIVE_SCENE_PASS
                         and r.RAIN_VISOR_SCENE_STACK and r.RAIN_VISOR_LAYER
                     or kind=='occluder' and r.RAIN_VISOR_LAYER_NATIVE_SHELL_SHADOW and (st.count or 0)>0
-                    or kind=='opticsProbe' and r.RAIN_VISOR_OPTICS_ENABLED)
-            st.root:setVisible(enabled or false,false)
+                    or kind=='opticsProbe' and rainDynamicSceneCopyState.cachedOptics:bakeWanted())   -- 276: fill sun shadow too
+            -- 279c / 282: the probe copy's ROOT being visible through the sun-shadow pass brings the INT shadow (its meshes
+            -- hidden and shadows off did not help; hiding it after onSceneReady is too late). Root hidden outside the
+            -- capture (nativeCaptureUpdate shows it inside); still 'prepared' so the probe keeps running.
+            local rootOnlyInCapture=kind=='opticsProbe'
+            st.root:setVisible((enabled and not rootOnlyInCapture) or false,false)
             if kind~='occluder' then (st.all or st.root:findMeshes('*')):setVisible(false,false) end
             if enabled then
                 st.root:getTransformationRaw():set(visor:getTransformationRaw())
-                if st.captureRefs then st.captureRefs:setVisible(true,false) end
+                if st.captureRefs then
+                    st.captureRefs:setVisible(true,false)
+                    -- 279: visible from here until main.root.opaque, i.e. DURING the engine sun-shadow pass
+                    if kind~='occluder' then st.captureRefs:setShadows(false) end
+                end
             end
             st.prepared=enabled or false
         end
@@ -5831,6 +5868,7 @@ rainDynamicSceneCopyState.nativeCaptureRefs = function(includeActors,captureKind
             -- Preserve the KN5 shader, textures, blend/depth/cull states.
             -- Share explicit material-editor changes without rebuilding a material.
             copy:assignMaterialFrom(ed.targetMesh)
+            copy:setShadows(false)   -- 279: the material copy may bring the caster flag; copies never cast
             if item.mesh=='FRAME_MAIN' then copy:setCullMode(render.CullMode.None) end
             for i=1,#copy do
                 meshCount=meshCount+1
@@ -6790,6 +6828,17 @@ rainDynamicSceneCopyState.nativeHousingEnsure = function()
             end
             visibilityKey=visibilityKey..item.mesh..tostring(ed.visible~=false)
             ref:setVisible(ed.visible~=false,false)
+            if item.mesh=='FRAME_MAIN' then
+                -- 284: the CSP shadow pass is single-sided whatever setCullMode says, so the open shell put only its far
+                -- (lee) side into the shadow map and never shadowed its own interior (face lit through the frame).
+                -- Same fix CSP uses for inner wheels: DOUBLE_FACE_SHADOW_BIASED.
+                local want=r.RAIN_VISOR_FRAME_DOUBLE_SHADOW~=false and 1 or 0
+                if st[item.mesh].dblShadow~=want then
+                    local ok=pcall(function() ref:applyShaderReplacements('DOUBLE_FACE_SHADOW_BIASED = '..want) end)
+                    st[item.mesh].dblShadow=want
+                    st.dblShadowStatus=(ok and 'FRAME_MAIN double-face shadow = ' or 'FRAME_MAIN double-face shadow FAILED = ')..want
+                end
+            end
             if ed.visible~=false then union=union and union:append(ref) or ref:clone() end
         else
             missing[#missing+1]=item.mesh
@@ -7304,15 +7353,19 @@ end
 render.onSceneReady(rainDynamicSceneCopyState.nativeGlassPrepare)
 render.onSceneReady(function()
     local optics=rainDynamicSceneCopyState.cachedOptics
-    if not cfg.RUNTIME.RAIN_VISOR_OPTICS_ENABLED then
+    -- E-1 (TRAIL_REVIEW3 section 131): CSP cloth shader on the fabric / balaclava -- material only, so it runs before the
+    -- idle return below (the A/B toggle must also restore while the INT glass is hidden).
+    -- 274: and before the optics switch: the material improvements stay with the optics off (release plan 2.3; the
+    -- authored KN5 fabric / balaclava textures are slimmed and must never come back). Only CSP_CLOTH / CSP_BALAKLAVA off
+    -- restores them.
+    local okC,errC=pcall(optics.updateCspCloth,optics)
+    if not okC then optics.cspError=tostring(errC) end
+    -- 276: the bake / sun / probe also serve the H1 opening fill (housing material), kept with the optics off
+    if not optics:bakeWanted() then
         if optics.mask or optics.hit then optics:dispose() end
         return
     end
     optics.pending=false
-    -- E-1 (TRAIL_REVIEW3 section 131): CSP cloth shader on the fabric / balaclava -- material only, so it runs before the
-    -- idle return below (the A/B toggle must also restore while the INT glass is hidden)
-    local okC,errC=pcall(optics.updateCspCloth,optics)
-    if not okC then optics.cspError=tostring(errC) end
     -- PERF-8: bake / probe / native source feed only optics:draw, which returns before drawing for exactly this
     -- condition (visor_optics.lua st:draw) -> no updates (nothing disposed: showing the mesh resumes from the cache).
     local ed=rainDynamicSceneCopyState.e1SourceEditor('GLASS_INT_FX')
@@ -7328,7 +7381,8 @@ render.onSceneReady(function()
         if not okS then pcall(optics.restoreNativeSun,optics);optics.sunVisStatus='H2 sun error: '..tostring(errS) end
         return
     end
-    local ok,err=pcall(function() m('E7/bake',optics.updateBake,optics);m('E7/probe',optics.updateExternalProbe,optics) end)   -- PERF-13: measure adds CPU to the profile table
+    local ok,err=pcall(function() m('E7/bake',optics.updateBake,optics)
+        m('E7/probe',optics.updateExternalProbe,optics) end)   -- PERF-13: measure adds CPU to the profile table
     -- H2a (TRAIL_REVIEW3 section 122): housing sun visibility; its own pcall so a failure leaves the engine sun restored
     local okS,errS=pcall(m,'E7/H2 sun visibility',optics.updateSunVis,optics)
     if not okS then pcall(optics.restoreNativeSun,optics);optics.sunVisStatus='H2 sun error: '..tostring(errS) end
@@ -7511,7 +7565,7 @@ rainDynamicSceneCopyState.visorSceneStack = function(phase)
             if rainDynamicSceneCopyState.visorLayerDrawItem(item, sov)==false then drawReady=false end
         end
         -- H1 opening fill (section 114): additive light through the opening on the native housing
-        if r.RAIN_VISOR_LAYER_H1_FILL ~= false and r.RAIN_VISOR_OPTICS_ENABLED then
+        if r.RAIN_VISOR_LAYER_H1_FILL ~= false then   -- 276: independent of the cached optics switch
             local co = rainDynamicSceneCopyState.cachedOptics
             local okF, errF = pcall(rainDynamicSceneCopyState.measure, 'Glass/H1 opening fill', co.drawFill, co)
             co.fillError = not okF and tostring(errF) or nil
@@ -7519,7 +7573,7 @@ rainDynamicSceneCopyState.visorSceneStack = function(phase)
             render.setDepthMode(render.DepthMode.Normal)
         end
         -- E-A1 (section 169): additive sun on the E-1 housing where the engine shadow map is wrong
-        if r.RAIN_VISOR_LAYER_EA1 == true and r.RAIN_VISOR_OPTICS_ENABLED then
+        if r.RAIN_VISOR_LAYER_EA1 == true and rainDynamicSceneCopyState.cachedOptics:bakeWanted() then   -- 276
             local co = rainDynamicSceneCopyState.cachedOptics
             local okA, errA = pcall(rainDynamicSceneCopyState.measure, 'Glass/E-A1 sun fill', co.drawSunFillEA1, co)
             if not okA then co.ea1Status = 'E-A1 error: ' .. tostring(errA) end
@@ -9083,7 +9137,7 @@ rainDynamicSceneCopyState.tintExtDraw = function(mirror)
         v.gTintUseBand = r.RAIN_VISOR_OPTICS_TINT_EXT_USE_BAND == false and 0 or 1
         v.gTintDebug = r.RAIN_VISOR_OPTICS_TINT_EXT_DEBUG and 1 or 0
         v.gTintNormalSign = (r.RAIN_VISOR_OPTICS_TINT_EXT_NORMAL_SIGN or 1) < 0 and -1 or 1
-        v.gTintAmount = r.RAIN_VISOR_OPTICS_TINT_EXT_AMOUNT or 1
+        v.gTintAmount = (r.RAIN_VISOR_OPTICS_TINT_EXT_AMOUNT or 1) * (ex.amount or 1)   -- 277: clear presets x 0.9
         v.gTintGain = r.RAIN_VISOR_OPTICS_TINT_EXT_GAIN or 1
         v.gTintMip = r.RAIN_VISOR_OPTICS_TINT_EXT_MIP or 0.5
         v.gTintNativeSub = clearExt and (r.RAIN_VISOR_OPTICS_TINT_EXT_NATIVE_SUB_CLEAR or 0)

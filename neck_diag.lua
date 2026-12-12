@@ -190,8 +190,10 @@ return function(appFolder)
                 if fx then
                     fx.beat = (fx.beat + 1) % 1000000
                     if self.fixOn then
+                        -- 276: the 1-lap A/B (191044) showed the raw offset reaching 0.61 m; the old 0.2 m cap left up to
+                        -- 0.4 m of it (the forward neck seen when looking down). Same gain, 1 m cap.
                         local c = fx.corr + aE * 0.2
-                        if c:length() > 0.2 then c = c:normalize() * 0.2 end
+                        if c:length() > 1.0 then c = c:normalize() * 1.0 end
                         fx.corr, fx.enabled = c, 1
                     else
                         fx.corr, fx.enabled = vec3(), 0

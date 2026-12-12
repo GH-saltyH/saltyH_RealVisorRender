@@ -7,7 +7,7 @@ return function(d)
     -- Presets: tint = normal transmittance of the tinted body (RGB, whole thickness); mirrorOut / mirrorIn = normal
     -- reflectance of the outer mirror coating seen from outside / from inside (through the PC). New coating = one row.
     M.PRESETS={
-        {name='Clear (baseline)'},
+        {name='Clear (baseline)',extAmount=1.0},   -- 277: exterior tint amount x this (clear visors read too dark at 1)
         {name='Light smoke',tint={.5,.5,.5}},
         {name='Dark smoke',tint={.2,.2,.2}},
         {name='Iridium blue',tint={.45,.45,.45},mirrorOut={.10,.16,.34},mirrorIn={.05,.06,.08}},
@@ -18,7 +18,7 @@ return function(d)
         {name='Iridium red',tint={.28,.22,.22},mirrorOut={.34,.08,.12},mirrorIn={.06,.04,.04}},
         {name='Golden rose',tint={.38,.30,.26},mirrorOut={.42,.24,.15},mirrorIn={.07,.06,.05},
             ext={top={.48,.34,.10},bottom={.40,.13,.20}}},
-        {name='Clear tone (blue)',tint={.86,.90,.97}},
+        {name='Clear tone (blue)',tint={.93,.95,.985},extAmount=0.99},   -- 276: half the absorption of the first cut (.86 .90 .97), same hue
     }
     -- Config tab order (UX): clear first, then light -> dark, then mirrors, user last
     M.ORDER={1,9,2,3,4,7,5,8,6}
@@ -49,7 +49,7 @@ return function(d)
         local tint=p.tint or {1,1,1}
         local top=p.ext and p.ext.top or p.mirrorOut or bare
         local bottom=p.ext and p.ext.bottom or top
-        return {tint={t*tint[1],t*tint[2],t*tint[3]},top=top,bottom=bottom,bare=f,n=n}
+        return {tint={t*tint[1],t*tint[2],t*tint[3]},top=top,bottom=bottom,bare=f,n=n,amount=p.extAmount or 1}
     end
     -- swatch colour for the Config tab: the mirror (as seen from outside) if any, else the tint
     function M.swatch(i)

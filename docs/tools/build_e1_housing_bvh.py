@@ -12,7 +12,7 @@ import argparse
 import numpy as np
 
 ROOT = Path(__file__).resolve().parents[2]
-MODEL = ROOT / 'visors/visor_lando_2025Champion_maxquality_diet_face.kn5'
+MODEL = ROOT / 'visors/visor_release_include_face&valaklava.kn5'
 OUT = ROOT / 'texture/GLASS/E1_GEOMETRY'
 WIDTH = 1024
 MESHES = [('FRAME_MAIN', 'frame'), ('BAND_INNER', 'rubber'),
