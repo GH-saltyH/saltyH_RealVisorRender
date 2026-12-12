@@ -139,13 +139,85 @@ return function(appFolder)
                 self.inW = nil
             end
         end
+        -- 273: NeckFX probe from the cockpit-camera script (written neck joint, its readback, overwrite / parent lag,
+        -- both bob sources). Same layout as cockpit.lua's rvNeckProbe.
+        do
+            if not self.probe then
+                local ok, link = pcall(ac.connect, {
+                    ac.StructItem.key('RealVisorNeckProbe_v2'),
+                    beat = ac.StructItem.int32(), valid = ac.StructItem.int32(),
+                    written = ac.StructItem.vec3(), rendered = ac.StructItem.vec3(),
+                    localOver = ac.StructItem.vec3(), localOverRot = ac.StructItem.float(),
+                    parentLag = ac.StructItem.vec3(), parentLagRot = ac.StructItem.float(),
+                    suspPhys = ac.StructItem.float(), suspWheel = ac.StructItem.float(),
+                    bobSrc = ac.StructItem.int32(), heaveVel = ac.StructItem.float(),
+                    writtenLook = ac.StructItem.vec3(), localPos = ac.StructItem.vec3(), localLook = ac.StructItem.vec3(),
+                    parentPos = ac.StructItem.vec3(), parentLook = ac.StructItem.vec3(),
+                }, false, ac.SharedNamespace.Shared)
+                self.probe = ok and link or false
+                local ok2, fix = pcall(ac.connect, {
+                    ac.StructItem.key('RealVisorNeckFix_v1'),
+                    beat = ac.StructItem.int32(), enabled = ac.StructItem.int32(), corr = ac.StructItem.vec3(),
+                }, false, ac.SharedNamespace.Shared)
+                self.fix = ok2 and fix or false
+            end
+            local q = self.probe
+            if q and q.beat ~= self.probeBeat then self.probeBeat, self.probeT = q.beat, os.preciseClock() end
+            local alive = q and os.preciseClock() - (self.probeT or -1) < 0.5
+            if q and alive and q.valid == 1 then
+                local function f3(v) return string.format('%.5f,%.5f,%.5f', v.x, v.y, v.z) end
+                self.probeRow = table.concat({ f3(q.written), f3(q.rendered), f3(q.localOver), string.format('%.5f', q.localOverRot),
+                    f3(q.parentLag), string.format('%.5f', q.parentLagRot), string.format('%.6f,%.6f,%d,%.5f', q.suspPhys,
+                    q.suspWheel, q.bobSrc, q.heaveVel) }, ',')
+                -- 273b: the app-phase pose against what the camera script wrote this frame. a = neck (car frame),
+                -- lo = neck LOCAL matrix vs the written local (overwritten later), pa = parent vs the parent the write used
+                local P = self.nek:getParent()
+                local Lm = self.nek:getTransformationRaw()
+                local Pm = P and P:getWorldTransformationRaw():clone():mul(toCar)
+                local aE = nP - q.written
+                local aA = ang(nL, q.writtenLook:clone():normalize())
+                local loE = Lm and (Lm.position - q.localPos) or vec3()
+                local loA = Lm and ang(Lm.look:clone():normalize(), q.localLook:clone():normalize()) or 0
+                local paE = Pm and (Pm.position - q.parentPos) or vec3()
+                local paA = Pm and ang(Pm.look:clone():normalize(), q.parentLook:clone():normalize()) or 0
+                self.appRow = string.format('%.5f,%.5f,%.5f,%.3f,%.5f,%.5f,%.5f,%.3f,%.5f,%.5f,%.5f,%.3f', aE.x, aE.y, aE.z, aA,
+                    loE.x, loE.y, loE.z, loA, paE.x, paE.y, paE.z, paA)
+                self.appStat = string.format('app-phase neck - written (%.1f %.1f %.1f) mm %.2f deg | local changed after write (%.1f %.1f %.1f) mm %.2f deg | '
+                    .. 'parent moved after write (%.1f %.1f %.1f) mm %.2f deg', aE.x * 1000, aE.y * 1000, aE.z * 1000, aA,
+                    loE.x * 1000, loE.y * 1000, loE.z * 1000, loA, paE.x * 1000, paE.y * 1000, paE.z * 1000, paA)
+                -- A/B: integrate the app-phase position error into the joint correction the camera script applies
+                local fx = self.fix
+                if fx then
+                    fx.beat = (fx.beat + 1) % 1000000
+                    if self.fixOn then
+                        local c = fx.corr + aE * 0.2
+                        if c:length() > 0.2 then c = c:normalize() * 0.2 end
+                        fx.corr, fx.enabled = c, 1
+                    else
+                        fx.corr, fx.enabled = vec3(), 0
+                    end
+                end
+                local e = q.rendered - q.written
+                self.probeStat = string.format('rendered - written (%.1f %.1f %.1f) mm | local overwritten (%.1f %.1f %.1f) mm %.4f | '
+                    .. 'parent lag (%.1f %.1f %.1f) mm %.4f | bob %s, heave %.4f m/s', e.x * 1000, e.y * 1000, e.z * 1000,
+                    q.localOver.x * 1000, q.localOver.y * 1000, q.localOver.z * 1000, q.localOverRot,
+                    q.parentLag.x * 1000, q.parentLag.y * 1000, q.parentLag.z * 1000, q.parentLagRot,
+                    q.bobSrc == 1 and 'wheel height (replay)' or 'suspension travel', q.heaveVel)
+            else
+                self.probeRow = string.rep('nil,', 17) .. 'nil'
+                self.appRow, self.appStat = string.rep('nil,', 11) .. 'nil', nil
+                if self.fix then self.fix.enabled = 0 end
+                self.probeStat = q and (q.valid == 1 and 'cockpit script not running' or 'head rig off') or 'no link'
+            end
+        end
         if self.rec then
             local sim = ac.getSim()
             local car = ac.getCar(self.car)
             local function v3(v) return string.format('%.5f,%.5f,%.5f', v.x, v.y, v.z) end
             self.rows[#self.rows + 1] = table.concat({ tostring(sim.frame), string.format('%.4f', os.preciseClock() - self.t0),
                 string.format('%.2f', car and car.speedKmh or 0), tostring(sim.cameraMode),
-                v3(cE), v3(cL), v3(cU), v3(nP), v3(nL), v3(nU), v3(hP), v3(hL), v3(hU), self.inRow or '0,0,0,0,0,0,nil,nil' }, ',')
+                v3(cE), v3(cL), v3(cU), v3(nP), v3(nL), v3(nU), v3(hP), v3(hL), v3(hU), self.inRow or '0,0,0,0,0,0,nil,nil', self.probeRow,
+                self.appRow or (string.rep('nil,', 11) .. 'nil'), self.fixOn and '1' or '0' }, ',')
             if #self.rows >= 30000 then self:stopRec() end
         end
     end
@@ -158,6 +230,8 @@ return function(appFolder)
         if not self.rec then return end
         self.rec = false
         local head = 'frame,t,speedKmh,cameraMode,cEx,cEy,cEz,cLx,cLy,cLz,cUx,cUy,cUz,nPx,nPy,nPz,nLx,nLy,nLz,nUx,nUy,nUz,hPx,hPy,hPz,hLx,hLy,hLz,hUx,hUy,hUz,accX,accY,accZ,susp,steer,simDt,physicsAvailable,replay'
+            .. ',wX,wY,wZ,rX,rY,rZ,loX,loY,loZ,loRot,plX,plY,plZ,plRot,suspPhys,suspWheel,bobSrc,heaveVel'
+            .. ',aX,aY,aZ,aDeg,lcX,lcY,lcZ,lcDeg,pmX,pmY,pmZ,pmDeg,fixOn'
         local ok, err = pcall(io.save, self.file, head .. '\n' .. table.concat(self.rows, '\n') .. '\n')
         self.status = ok and string.format('saved %d rows: %s', #self.rows, self.file) or ('save failed: ' .. tostring(err))
         self.rows = {}
@@ -182,6 +256,11 @@ return function(appFolder)
         -- y for head roll and lateral shift, x for head pitch, z for the forward shift)
         ui.textWrapped('  NeckFX inputs: ' .. tostring(self.inStat or 'measuring'))
         ui.textWrapped('  input source: ' .. tostring(self.inSrc or '-'))
+        ui.textWrapped('  neck probe: ' .. tostring(self.probeStat or '-'))   -- 273
+        ui.textWrapped('  neck (app phase): ' .. tostring(self.appStat or '-'))   -- 273b
+        if ui.checkbox('A/B: correct the neck joint by the app-phase error (section 273b)', self.fixOn == true) then
+            self.fixOn = not self.fixOn
+        end
         local s, p = self.cur, self.peak
         if not s then ui.text('  waiting for driver bones'); return end
         ui.text(string.format('  camera vs model eye (head bone): %.1f mm, %.2f deg   (peak %.1f mm, %.2f deg)', s.posHead, s.angHead, p.posHead or 0, p.angHead or 0))

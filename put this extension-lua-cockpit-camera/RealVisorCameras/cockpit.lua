@@ -333,6 +333,9 @@ local filteredPitch = 0.0
 local filteredRoll  = 0.0
 
 local prevSusp = nil
+local prevSuspSrc = nil   -- 273: bob source of prevSusp (physics travel / wheel-height proxy)
+local suspHeldT = 0       -- 273: time since the bob source last changed
+local lastHeaveVel = 0
 
 -- Suspension bob
 local suspensionBob = 0.0
@@ -386,6 +389,41 @@ local rvFovLink = ac.connect({
   rvCamLook = ac.StructItem.vec3(),
   rvCamUp = ac.StructItem.vec3(),
 }, false, ac.SharedNamespace.Shared)
+-- 273: NeckFX probe for neck_diag (replay vs live). Written neck joint and its readback in the car-root frame, plus
+-- the two ways the bone can leave the written place: the bone's LOCAL matrix changed by someone after our write
+-- (overwritten), or the parent chain rendered somewhere else than the parent pose the write was built on (parent lag).
+-- Also both bob sources: physics suspension travel and the wheel-height proxy used in replays.
+local rvNeckProbe = ac.connect({
+  ac.StructItem.key('RealVisorNeckProbe_v2'),
+  beat = ac.StructItem.int32(),
+  valid = ac.StructItem.int32(),
+  written = ac.StructItem.vec3(),
+  rendered = ac.StructItem.vec3(),
+  localOver = ac.StructItem.vec3(),
+  localOverRot = ac.StructItem.float(),
+  parentLag = ac.StructItem.vec3(),
+  parentLagRot = ac.StructItem.float(),
+  suspPhys = ac.StructItem.float(),
+  suspWheel = ac.StructItem.float(),
+  bobSrc = ac.StructItem.int32(),
+  heaveVel = ac.StructItem.float(),
+  -- 273b: the camera-phase readback above is a cache (it always equals the write); the app compares these with the
+  -- pose it reads later in the frame: written look, written LOCAL matrix (pos / look), parent pose the write used
+  writtenLook = ac.StructItem.vec3(),
+  localPos = ac.StructItem.vec3(),
+  localLook = ac.StructItem.vec3(),
+  parentPos = ac.StructItem.vec3(),
+  parentLook = ac.StructItem.vec3(),
+}, false, ac.SharedNamespace.Shared)
+-- 273b: A/B position correction measured by the app (neck_diag): the app reads the neck where it ends up later in the
+-- frame, integrates (app - written) and sends it here; the joint is written that much the other way.
+local rvNeckFix = ac.connect({
+  ac.StructItem.key('RealVisorNeckFix_v1'),
+  beat = ac.StructItem.int32(),
+  enabled = ac.StructItem.int32(),
+  corr = ac.StructItem.vec3(),
+}, false, ac.SharedNamespace.Shared)
+local rvNeckFixSeen = { beat = -1, t = -1 }
 -- 258a: hand the driver model back to CSP's sync when this script unloads (camera script switched, AC closed)
 if ac.onRelease and ac.disableDriverModelSync then
   ac.onRelease(function () ac.disableDriverModelSync(false) end)
@@ -427,11 +465,28 @@ local function hrWriteNek(nekC, lC, uC)
   -- (car-root frame). The sweeps showed the bone 5-19 cm away from the written joint and slowly drifting.
   local got = W0:clone():mul(R0:clone():inverse()).position
   if pv.nekPos then pv.nekErr = got - pv.nekPos end
+  -- 273: split the error. (a) our local matrix overwritten after the write; (b) parent rendered elsewhere than used.
+  do
+    local Lnow = nek:getTransformationRaw()
+    if pv.nekLocal and Lnow then
+      pv.localOver = Lnow.position - pv.nekLocal.position
+      pv.localOverRot = math.max((Lnow.look - pv.nekLocal.look):length(), (Lnow.up - pv.nekLocal.up):length())
+    end
+    local Pnow = parent:getWorldTransformationRaw():clone():mul(R0:clone():inverse())
+    if pv.parentUsed then
+      pv.parentLag = Pnow.position - pv.parentUsed.position
+      pv.parentLagRot = math.max((Pnow.look - pv.parentUsed.look):length(), (Pnow.up - pv.parentUsed.up):length())
+    end
+    rvNeckProbe.rendered = got
+  end
   local pIn = parent:getWorldTransformationRaw():clone():mul(R0:clone():inverse()).position
   pv.parentMove = pv.parentPos and (pIn - pv.parentPos):length() or 0
   pv.parentPos = pv.parentPos or pIn
   -- optional closed loop: shift the written joint against the measured steady error
-  if (cfg.HEADRIG.FIX_DRIFT or 0) >= 0.5 and pv.nekErr then
+  if rvNeckFix.beat ~= rvNeckFixSeen.beat then rvNeckFixSeen.beat, rvNeckFixSeen.t = rvNeckFix.beat, os.preciseClock() end
+  if rvNeckFix.enabled == 1 and os.preciseClock() - rvNeckFixSeen.t < 0.5 then
+    pv.nekCorr = rvNeckFix.corr:clone()   -- 273b: app-measured (the camera-phase readback below can't see the error)
+  elseif (cfg.HEADRIG.FIX_DRIFT or 0) >= 0.5 and pv.nekErr then
     pv.nekCorr = (pv.nekCorr or vec3()) + pv.nekErr * 0.3
     if pv.nekCorr:length() > 0.3 then pv.nekCorr = pv.nekCorr:normalize() * 0.3 end
   else
@@ -455,8 +510,21 @@ local function hrWriteNek(nekC, lC, uC)
   W.look:set(lC * kl)
   W.position:set(nekC)
   local parentInCar = parent:getWorldTransformationRaw():clone():mul(R0:clone():inverse())
-  nek:getTransformationRaw():set(W:mul(parentInCar:inverse()))
+  pv.parentUsed = parentInCar:clone()
+  local Lw = W:mul(parentInCar:inverse())
+  nek:getTransformationRaw():set(Lw)
+  pv.nekLocal = Lw:clone()
   pv.nekPos = target
+  rvNeckProbe.written = target
+  rvNeckProbe.writtenLook = lC
+  rvNeckProbe.localPos = Lw.position
+  rvNeckProbe.localLook = Lw.look
+  rvNeckProbe.parentPos = parentInCar.position
+  rvNeckProbe.parentLook = parentInCar.look
+  rvNeckProbe.localOver = pv.localOver or vec3()
+  rvNeckProbe.localOverRot = pv.localOverRot or 0
+  rvNeckProbe.parentLag = pv.parentLag or vec3()
+  rvNeckProbe.parentLagRot = pv.parentLagRot or 0
   return true
 end
 
@@ -567,7 +635,12 @@ function script.update(dt, mode, turnMix)
   -- 259: head rig, first-person cockpit camera only (not VR / TrackIR, not other camera modes)
   local hrOn = (cfg.HEADRIG.ENABLED or 0) >= 0.5 and sim.cameraMode == ac.CameraMode.Cockpit
     and (mode == nil or mode == ac.CockpitCameraMode.Base)
-  if hrOn then pvOn = false else pv.nekPos, pv.nekErr, pv.nekCorr, pv.parentPos = nil, nil, nil, nil end
+  if hrOn then pvOn = false else
+    pv.nekPos, pv.nekErr, pv.nekCorr, pv.parentPos = nil, nil, nil, nil
+    pv.nekLocal, pv.parentUsed, pv.localOver, pv.parentLag = nil, nil, nil, nil
+  end
+  rvNeckProbe.beat = (rvNeckProbe.beat + 1) % 1000000
+  rvNeckProbe.valid = hrOn and 1 or 0
   hr.inPos = neck.position:clone()
   pv.inLook, pv.inUp = neck.look:clone(), neck.up:clone()
   if ac.disableDriverModelSync then
@@ -611,7 +684,7 @@ function script.update(dt, mode, turnMix)
   -- SUSPENSION → HEAD BOB
   -- ============================================================
 
-  local suspNow =
+  local suspPhys =
     (
       car.wheels[0].suspensionTravel
       + car.wheels[1].suspensionTravel
@@ -619,18 +692,33 @@ function script.update(dt, mode, turnMix)
       + car.wheels[3].suspensionTravel
     ) * 0.25
 
+  -- 273: replays do not record suspensionTravel (constant for the whole replay: no bob). The wheels' world positions
+  -- are recorded; their mean height in the car frame moves with the suspension (wheel up = compressed). Replays also
+  -- repeat a sample on ~1/3 of the frames, so the rate is taken between CHANGED samples over the time in between.
+  local w2l = car.worldToLocal
+  local suspWheel = (w2l:transformPoint(car.wheels[0].position).y + w2l:transformPoint(car.wheels[1].position).y
+    + w2l:transformPoint(car.wheels[2].position).y + w2l:transformPoint(car.wheels[3].position).y) * 0.25
+  local useWheel = sim.isReplayActive
+  local suspNow = useWheel and suspWheel or suspPhys
+  rvNeckProbe.suspPhys, rvNeckProbe.suspWheel, rvNeckProbe.bobSrc = suspPhys, suspWheel, useWheel and 1 or 0
 
   local heaveVel = 0.0
 
-  if prevSusp ~= nil then
-
-    heaveVel =
-      (suspNow - prevSusp)
-      / (rdt + 1e-8)
-
+  if prevSusp ~= nil and prevSuspSrc == useWheel then
+    suspHeldT = suspHeldT + rdt
+    if suspNow ~= prevSusp then
+      heaveVel = (suspNow - prevSusp) / (suspHeldT + 1e-8)
+      suspHeldT = 0
+      prevSusp = suspNow
+      lastHeaveVel = heaveVel
+    elseif suspHeldT < 0.1 then
+      heaveVel = lastHeaveVel   -- repeated sample: keep the last rate (no 0 / 2x alternation)
+    end
+  else
+    prevSusp, suspHeldT, lastHeaveVel = suspNow, 0, 0
   end
-
-  prevSusp = suspNow
+  prevSuspSrc = useWheel
+  rvNeckProbe.heaveVel = heaveVel
 
 
   local rawBob =

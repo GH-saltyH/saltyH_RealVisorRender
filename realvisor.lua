@@ -4549,84 +4549,45 @@ local function updateHelmetVisibility()
         return
     end
     if not rainDynamicSceneCopyState.helmetHideRefs() then return end
-    -- 268m (superseded by 268r below when the RIG_Head subtree holds the head meshes): bone scale first. A hidden mesh (setVisible false) is not drawn at all, so CSP's driver-helmet rain draw
-    -- (the last _cbRainParams of this car before our hooks, origin 0.73 m) drops out and b5 is left with a set from
-    -- another camera pass: the FRAME_MAIN rain latch then never updates in F6. A head bone scaled ~0 still draws
-    -- (zero-size triangles), so b5 keeps the helmet set. Mesh hiding stays for a visor anchored on RIG_Head (it
-    -- would shrink with the bone) and for drivers without the bone.
-    local cs = rainDynamicSceneCopyState.camStore
-    local useBones = h.bones ~= nil and not (cs and (cs.anchorBone or 1) == 2)
-    -- 268r: head meshes in the RIG_Head subtree: their parent nodes are shrunk (RAIN_VISOR_HEAD_SHRINK) at the head
-    -- pivot, inside our helmet (268w: x0.40; CSP stops drawing it below ~0.38). Still drawn with a sound transform, so CSP's helmet rain params stay in b5 (0.73 m,
-    -- live flow); the bone is untouched (no stretched neck); shadows off. Switching the meshes off loses that draw,
-    -- the bone at 1e-5 breaks the helmet transform numerically (192 m, 35.7 deg).
-    local method = h.shrinkNodes and 'shrink' or useBones and 'bone' or h.meshes and 'mesh' or 'bone'
-    if method ~= 'shrink' and h.shrunk then rainDynamicSceneCopyState.helmetShrinkRestore() end
-    if method == 'shrink' then
-        if h.meshHidden and h.meshes then pcall(function() h.meshes:setVisible(true) end); h.meshHidden = false end
-        if h.boneHidden then
-            for i = 1, #(h.bones or {}) do
-                local t = h.bones:at(i):getTransformationRaw()
-                if t and h.orig[i] and t.side:length() < 0.01 then t:set(h.orig[i]) end
-            end
-            h.orig, h.boneHidden = {}, false
-        end
-        local f = math.max(cfg.RUNTIME.RAIN_VISOR_HEAD_SHRINK or 0.40, 0.001)
-        for i = 1, #h.shrinkNodes do
-            local t = h.shrinkNodes:at(i):getTransformationRaw()
-            if t then
-                if not h.shrinkOrig[i] then h.shrinkOrig[i] = t:clone() end
-                local o = h.shrinkOrig[i]
-                local m = o:clone()
-                m.side:set(o.side * f); m.up:set(o.up * f); m.look:set(o.look * f)
-                t:set(m)
-            end
-        end
-        if h.meshes and not h.shrinkShadowsOff then
-            pcall(function() h.meshes:setShadows(false) end)
-            h.shrinkShadowsOff = true
-        end
-        h.shrunk = true
-        h.status = string.format('driver head hidden by shrinking %d RIG_Head child node(s) x%.3f (still drawn: CSP helmet '
-            .. 'rain params stay in b5, section 268r)', #h.shrinkNodes, f)
-        return
-    end
-    useBones = method == 'bone'
-    if h.meshes and not useBones then
-        if h.boneHidden then   -- switched from bone scale (anchor moved to RIG_Head): put the bones back first
-            for i = 1, #(h.bones or {}) do
-                local t = h.bones:at(i):getTransformationRaw()
-                if t and h.orig[i] and t.side:length() < 0.01 then t:set(h.orig[i]) end
-            end
-            h.orig, h.boneHidden = {}, false
-        end
-        h.meshes:setVisible(false)   -- re-applied every frame (cheap), in case something else shows them
-        h.meshHidden = true
-        h.status = string.format('driver head hidden by mesh (%s: %d; %d skinned + %d static under %s): %s', h.meshSource or '?',
-            #h.names, h.nSkinned or 0, h.nStatic or 0, h.top or '?', table.concat(h.names, ', '))
-        return
-    end
-    if not h.bones then return end
+    -- 272: the SCALE method only, in every view (cockpit and outside). The 268m bone scale (RIG_Head x1e-5) stretched the
+    -- skinned neck to a world point, and switching the meshes off (setVisible) dropped CSP's helmet rain draw; both were
+    -- fallbacks when no shrink node was found and are gone. A head left over from them is put back here.
+    -- 268r: the RIG_Head child nodes holding the head meshes (helmet, face) are shrunk (RAIN_VISOR_HEAD_SHRINK, 268w: x0.40;
+    -- CSP stops drawing it below ~0.38) at the head pivot, inside our helmet: still drawn with a sound transform, so CSP's
+    -- helmet rain params stay in b5 (0.73 m, live flow); the bone is untouched (no stretched neck); shadows off.
     if h.meshHidden and h.meshes then pcall(function() h.meshes:setVisible(true) end); h.meshHidden = false end
-    for i = 1, #h.bones do
-        local t = h.bones:at(i):getTransformationRaw()
+    if h.boneHidden then
+        for i = 1, #(h.bones or {}) do
+            local t = h.bones:at(i):getTransformationRaw()
+            if t and h.orig[i] and t.side:length() < 0.01 then t:set(h.orig[i]) end
+        end
+        h.orig, h.boneHidden = {}, false
+    end
+    if not h.shrinkNodes then
+        if h.shrunk then rainDynamicSceneCopyState.helmetShrinkRestore() end
+        h.status = 'driver head NOT hidden: no RIG_Head child node holds a head mesh (scale method only, section 272; '
+            .. 'head meshes from: ' .. tostring(h.meshSource or '-') .. ')'
+        return
+    end
+    local f = math.max(cfg.RUNTIME.RAIN_VISOR_HEAD_SHRINK or 0.40, 0.001)
+    for i = 1, #h.shrinkNodes do
+        local t = h.shrinkNodes:at(i):getTransformationRaw()
         if t then
-            -- a fresh engine pose this frame (axes not ~0) becomes the original; our own last write keeps the old one
-            if t.side:length() >= 0.01 or not h.orig[i] then h.orig[i] = t:clone() end
-            local o = h.orig[i]
+            if not h.shrinkOrig[i] then h.shrinkOrig[i] = t:clone() end
+            local o = h.shrinkOrig[i]
             local m = o:clone()
-            m.side:set(o.side * 1e-5); m.up:set(o.up * 1e-5); m.look:set(o.look * 1e-5)
+            m.side:set(o.side * f); m.up:set(o.up * f); m.look:set(o.look * f)
             t:set(m)
         end
     end
-    h.boneHidden = true
-    h.status = h.meshes and string.format('driver head hidden by bone scale (DRIVER:RIG_Head x%d; still drawn, so the CSP '
-        .. 'helmet rain params stay in b5 for the FRAME_MAIN rain, section 268m)', h.nBones or 0)
-        or string.format('driver head hidden by bone scale in place: DRIVER:RIG_Head found x%d; no head / helmet mesh name '
-        .. 'under %s (%d skinned + %d static meshes): %s', h.nBones or 0, h.top or '?', h.nSkinned or 0, h.nStatic or 0,
-        (#(h.all or {}) > 0) and table.concat(h.all, ', ') or '(none)')
+    if h.meshes and not h.shrinkShadowsOff then
+        pcall(function() h.meshes:setShadows(false) end)
+        h.shrinkShadowsOff = true
+    end
+    h.shrunk = true
+    h.status = string.format('driver head hidden by shrinking %d RIG_Head child node(s) x%.3f: %s (scale method, sections 268r / 272)',
+        #h.shrinkNodes, f, table.concat(h.shrinkNames or {}, ', '))
 end
-
 
 ------------------------------------------------------------
 -- Find Driver Head
